@@ -323,6 +323,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
 
 [[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1671,7 +1677,7 @@ version = "0.13.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
 dependencies = [
- "base16ct",
+ "base16ct 0.2.0",
  "crypto-bigint",
  "digest 0.10.7",
  "ff",
@@ -3939,7 +3945,7 @@ version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fc9e2161f1f215afdfce23677034ae137bbd45016a880c2eb3ba8eb95f085b2"
 dependencies = [
- "base16ct",
+ "base16ct 0.2.0",
  "ecdsa",
  "elliptic-curve",
  "primeorder",
@@ -4753,6 +4759,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ro-crate-rs"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f635b7c4fac2d62ef02490da1a52ae4343164323747c9341273f2f7977969e8a"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "log",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+ "walkdir",
+ "zip 8.6.0",
+]
+
+[[package]]
 name = "rowan"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4993,7 +5020,7 @@ version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
 dependencies = [
- "base16ct",
+ "base16ct 0.2.0",
  "der",
  "generic-array",
  "pkcs8",
@@ -5433,6 +5460,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base16ct 1.0.0",
  "blake3",
  "bon",
  "bytesize",
@@ -5447,6 +5475,7 @@ dependencies = [
  "crankshaft-events",
  "criterion",
  "dialoguer",
+ "digest-io",
  "dirs 7.0.0",
  "docker_credential",
  "futures",
@@ -5470,10 +5499,12 @@ dependencies = [
  "rand 0.10.4",
  "regex",
  "reqwest",
+ "ro-crate-rs",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2 0.11.3",
  "shellexpand",
  "shlex",
  "similar 3.2.1",
@@ -5502,7 +5533,7 @@ dependencies = [
  "wdl-modules",
  "whoami",
  "windows-sys 0.61.2",
- "zip",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -6114,7 +6145,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
- "zip",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -6576,6 +6607,12 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "typed-path"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
+
+[[package]]
+name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
@@ -6747,7 +6784,7 @@ dependencies = [
  "url",
  "utoipa",
  "utoipa-swagger-ui-vendored",
- "zip",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -7761,6 +7798,20 @@ dependencies = [
 
 [[package]]
 name = "zip"
+version = "8.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "indexmap 2.14.2",
+ "memchr",
+ "typed-path 0.12.4",
+ "zopfli",
+]
+
+[[package]]
+name = "zip"
 version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
@@ -7773,7 +7824,7 @@ dependencies = [
  "libc",
  "memchr",
  "nix 0.32.0",
- "typed-path",
+ "typed-path 0.13.0",
  "windows-sys 0.61.2",
  "zeroize",
  "zopfli",

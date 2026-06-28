@@ -262,6 +262,25 @@ pub struct Args {
     #[clap(long, value_name = "SUFFIX", display_order = 101)]
     pub suffix: Option<String>,
 
+    /// Emit a Workflow Run RO-Crate (`ro-crate-metadata.json`) into the run
+    /// directory on success.
+    #[clap(long)]
+    pub ro_crate: bool,
+
+    /// Fail the command if requested RO-Crate emission fails.
+    #[clap(long, requires = "ro_crate")]
+    pub ro_crate_strict: bool,
+
+    /// Skip SHA-256 digests for files in the RO-Crate (faster on large
+    /// outputs).
+    #[clap(long, requires = "ro_crate")]
+    pub no_ro_crate_checksums: bool,
+
+    /// Do not localize input/output data values into stable crate-relative
+    /// paths.
+    #[clap(long, requires = "ro_crate")]
+    pub no_ro_crate_localize: bool,
+
     /// Print help information.
     // See `show_task_stderr` for why an explicit `display_order` is set.
     #[arg(
@@ -1181,6 +1200,16 @@ pub async fn run(
         overrides.set_failure_mode(ImageOverrideResolutionFailureMode::Error);
     }
 
+    let ro_crate = crate::system::v1::rocrate::RoCrateOptions {
+        include_log_contents: config.run.ro_crate.logs.include_contents,
+        ..crate::system::v1::rocrate::RoCrateOptions::from_flags(
+            args.ro_crate,
+            args.ro_crate_strict,
+            args.no_ro_crate_checksums,
+            args.no_ro_crate_localize,
+        )
+    };
+
     let mut execute = Box::pin(execute_target(
         db.clone(),
         &ctx,
@@ -1194,6 +1223,7 @@ pub async fn run(
         &run_dir,
         &base_dir,
         args.index_on.as_ref(),
+        ro_crate,
     ));
 
     loop {
@@ -1503,5 +1533,30 @@ mod tests {
                 .and_then(JsonValue::as_str),
             Some("2 GB")
         );
+    }
+
+    // A URL source parses without a filesystem-existence check, isolating the
+    // flag behavior under test.
+    const SOURCE: &str = "https://example.com/wf.wdl";
+
+    #[test]
+    fn parses_ro_crate_flags() {
+        let args = Args::parse_from([
+            "run",
+            SOURCE,
+            "--ro-crate",
+            "--no-ro-crate-checksums",
+            "--no-ro-crate-localize",
+        ]);
+        assert!(args.ro_crate);
+        assert!(args.no_ro_crate_checksums);
+        assert!(args.no_ro_crate_localize);
+        assert!(!args.ro_crate_strict);
+    }
+
+    #[test]
+    fn strict_requires_ro_crate() {
+        let res = Args::try_parse_from(["run", SOURCE, "--ro-crate-strict"]);
+        assert!(res.is_err(), "strict without --ro-crate should error");
     }
 }
