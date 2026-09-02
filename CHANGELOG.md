@@ -2,13 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
-adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The `wdl` and
+`wdl-*` Rust crates and any separately released Python bindings follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). The `sprocket` executable and its root
+Rust library do not; executable compatibility is defined by the
+[Sprocket compatibility policy](COMPATIBILITY.md).
 
 ## Unreleased
 
 ### Added
 
+* Added the Sprocket 1.x compatibility and deprecation policy
+  ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
 * Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
   appends the selected task's or workflow's required inputs and their types to the help output
   ([#1086](https://github.com/stjude-rust-labs/sprocket/issues/1086)).
@@ -25,6 +30,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+* `sprocket config init` now references the `sprocket.toml` schema from its release tag instead of
+  the changing `main` branch ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).

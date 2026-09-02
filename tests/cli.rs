@@ -337,6 +337,7 @@ fn normalize_string(input: &str, temp_dir: &Path, normalize_container_images: bo
     let mut s = normalize_temp_dir(input, temp_dir)
         .replace("\r\n", "\n")
         .replace("\\r\\n", "\\n")
+        .replace(env!("CARGO_PKG_VERSION"), "_VERSION_")
         .replace("sprocket.exe", "sprocket");
 
     // Normalize Windows OS error messages to their Unix equivalents.
