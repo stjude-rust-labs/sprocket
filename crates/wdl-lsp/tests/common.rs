@@ -32,14 +32,17 @@ use async_lsp::lsp_types::CreateFilesParams;
 use async_lsp::lsp_types::DeleteFilesParams;
 use async_lsp::lsp_types::FileCreate;
 use async_lsp::lsp_types::FileDelete;
+use async_lsp::lsp_types::FileRename;
 use async_lsp::lsp_types::InitializeParams;
 use async_lsp::lsp_types::InitializedParams;
+use async_lsp::lsp_types::RenameFilesParams;
 use async_lsp::lsp_types::TextDocumentItem;
 use async_lsp::lsp_types::WorkspaceDiagnosticParams;
 use async_lsp::lsp_types::WorkspaceDiagnosticReportResult;
 use async_lsp::lsp_types::WorkspaceFolder;
 use async_lsp::lsp_types::notification::DidCreateFiles;
 use async_lsp::lsp_types::notification::DidDeleteFiles;
+use async_lsp::lsp_types::notification::DidRenameFiles;
 use async_lsp::lsp_types::request::WorkspaceDiagnosticRequest;
 use async_lsp::router::Router;
 use fs_extra::copy_items;
@@ -301,6 +304,11 @@ impl TestContext {
             })
     }
 
+    /// Gets the content of the file within the temporary workspace.
+    pub fn doc_content(&self, path: &str) -> String {
+        fs::read_to_string(self.doc_path(path)).unwrap()
+    }
+
     /// Creates a file URI for the temporary workspace.
     pub fn workspace_uri(&self) -> Url {
         Url::from_file_path(self.workspace.path()).unwrap()
@@ -313,7 +321,7 @@ impl TestContext {
             uri: self.doc_uri(path),
             language_id: String::from(language),
             version: 0,
-            text: fs::read_to_string(self.doc_path(path)).unwrap(),
+            text: self.doc_content(path),
         }
     }
 
@@ -409,6 +417,25 @@ impl TestContext {
         self.notify::<DidDeleteFiles>(DeleteFilesParams {
             files: vec![FileDelete {
                 uri: test_uri.to_string(),
+            }],
+        })
+        .unwrap();
+    }
+
+    /// Rename a file on disk and notify the server
+    pub async fn rename_file(&self, old_filename: &str, new_filename: &str) {
+        let old_uri = self.doc_uri(old_filename);
+        let old_path = self.doc_path(old_filename);
+
+        let new_uri = self.doc_uri(new_filename);
+        let new_path = self.doc_path(new_filename);
+
+        fs::rename(old_path, new_path).unwrap();
+
+        self.notify::<DidRenameFiles>(RenameFilesParams {
+            files: vec![FileRename {
+                old_uri: old_uri.to_string(),
+                new_uri: new_uri.to_string(),
             }],
         })
         .unwrap();

@@ -1,10 +1,12 @@
 //! Implementation of the LSP server.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt::Formatter;
 use std::mem;
 use std::ops::ControlFlow;
 use std::path::Component;
+use std::path::Path;
 use std::path::PathBuf;
 use std::path::Prefix;
 use std::str::FromStr;
@@ -67,7 +69,8 @@ use wdl_lint::RuleSeverity;
 use crate::handlers;
 use crate::proto;
 use crate::test::SprocketTestCache;
-use crate::test::is_sprocket_test_file;
+use crate::test::possible_associated_wdl_paths;
+use crate::test::to_yaml_file_path;
 
 /// Normalizes the path of a URI.
 ///
@@ -178,7 +181,7 @@ impl ClientSupport {
 
 /// Represents a progress token for displaying work progress in the client.
 #[derive(Debug, Clone, Default)]
-struct ProgressToken(Option<String>);
+pub(crate) struct ProgressToken(Option<String>);
 
 impl ProgressToken {
     /// Constructs a new progress token.
@@ -412,11 +415,15 @@ pub(crate) struct ServerState<S> {
     /// The current set of workspace folders.
     folders: Vec<WorkspaceFolder>,
     /// Mutable configuration fields.
-    config: ServerConfig,
+    pub(crate) config: ServerConfig,
     /// Level filter reload handle.
     log_handle: Option<FilterReloadHandle<S>>,
     /// Known `sprocket test` YAML files.
     pub(crate) test_yamls: SprocketTestCache,
+    /// Manually opened WDL documents.
+    ///
+    /// See [`Server::did_open()`]
+    pub(crate) open_wdls: HashSet<Url>,
 }
 
 impl<S> ServerState<S> {
@@ -463,11 +470,11 @@ pub struct Server<S> {
 
 /// The server config and dependent fields.
 #[derive(Debug)]
-struct ServerConfig {
+pub(crate) struct ServerConfig {
     /// User-controlled options for the server.
     options: UserOptions,
     /// The analyzer used to analyze documents.
-    analyzer: Analyzer<ProgressToken>,
+    pub(crate) analyzer: Analyzer<ProgressToken>,
 }
 
 /// Gets the rule configuration with the server's excepted rules turned off.
@@ -793,6 +800,7 @@ impl<S: 'static> Server<S> {
             },
             log_handle,
             test_yamls: SprocketTestCache::default(),
+            open_wdls: Default::default(),
         }));
 
         let state_clone = state.clone();
@@ -939,32 +947,32 @@ impl<S: 'static> Server<S> {
             match message {
                 Message::Notification(notification) => match notification {
                     Notification::DidOpen(params) => {
-                        let state = state.read().await;
-                        Self::did_open(params, &state).await;
+                        let mut state = state.write().await;
+                        Self::did_open(params, &mut state).await;
                     }
                     Notification::DidChange(params) => {
                         let state = state.read().await;
                         Self::did_change(params, &state).await;
                     }
                     Notification::DidClose(params) => {
-                        let state = state.read().await;
-                        Self::did_close(params, &state).await;
+                        let mut state = state.write().await;
+                        Self::did_close(params, &mut state).await;
                     }
                     Notification::DidChangeWorkspaceFolders(params) => {
-                        let state = state.read().await;
-                        Self::did_change_workspace_folders(params, &state).await;
+                        let mut state = state.write().await;
+                        Self::did_change_workspace_folders(params, &mut state).await;
                     }
                     Notification::DidCreate(params) => {
-                        let state = state.read().await;
-                        Self::did_create_files(params, &state).await;
+                        let mut state = state.write().await;
+                        Self::did_create_files(params, &mut state).await;
                     }
                     Notification::DidRenameFiles(params) => {
-                        let state = state.read().await;
-                        Self::did_rename_files(params, &state).await;
+                        let mut state = state.write().await;
+                        Self::did_rename_files(params, &mut state).await;
                     }
                     Notification::DidDelete(params) => {
-                        let state = state.read().await;
-                        Self::did_delete_files(params, &state).await;
+                        let mut state = state.write().await;
+                        Self::did_delete_files(params, &mut state).await;
                     }
                     Notification::DidChangeConfiguration(params) => {
                         let mut state = state.write().await;
@@ -977,8 +985,8 @@ impl<S: 'static> Server<S> {
                         .await;
                     }
                     Notification::DidChangeWatchedFiles(params) => {
-                        let state = state.read().await;
-                        Self::did_change_watched_files(params, &state).await;
+                        let mut state = state.write().await;
+                        Self::did_change_watched_files(params, &mut state).await;
                     }
                 },
                 Message::Request(request) => match request {
@@ -1086,12 +1094,10 @@ impl<S: 'static> Server<S> {
 
     /// `textDocument/completion` request handler.
     async fn completion(
-        mut params: CompletionParams,
+        params: CompletionParams,
         tx: RequestResponseSender<Option<CompletionResponse>>,
         state: &ServerState<S>,
     ) {
-        normalize_uri_path(&mut params.text_document_position.text_document.uri);
-
         let position = SourcePosition::new(
             params.text_document_position.position.line,
             params.text_document_position.position.character,
@@ -1114,12 +1120,10 @@ impl<S: 'static> Server<S> {
 
     /// `textDocument/definition` request handler.
     async fn definition(
-        mut params: GotoDefinitionParams,
+        params: GotoDefinitionParams,
         tx: RequestResponseSender<Option<GotoDefinitionResponse>>,
         state: &ServerState<S>,
     ) {
-        normalize_uri_path(&mut params.text_document_position_params.text_document.uri);
-
         let position = SourcePosition::new(
             params.text_document_position_params.position.line,
             params.text_document_position_params.position.character,
@@ -1142,12 +1146,10 @@ impl<S: 'static> Server<S> {
 
     /// `textDocument/documentSymbol` request handler.
     async fn document_symbol(
-        mut params: DocumentSymbolParams,
+        params: DocumentSymbolParams,
         tx: RequestResponseSender<Option<DocumentSymbolResponse>>,
         state: &ServerState<S>,
     ) {
-        normalize_uri_path(&mut params.text_document.uri);
-
         let result = state
             .config
             .analyzer
@@ -1160,12 +1162,31 @@ impl<S: 'static> Server<S> {
 
     /// `textDocument/diagnostic` request handler.
     async fn document_diagnostic(
-        mut params: DocumentDiagnosticParams,
+        params: DocumentDiagnosticParams,
         tx: RequestResponseSender<DocumentDiagnosticReportResult>,
         state: &ServerState<S>,
         options: &ServerOptions,
     ) {
-        normalize_uri_path(&mut params.text_document.uri);
+        if state
+            .test_yamls
+            .is_recognized(&params.text_document.uri)
+            .await
+        {
+            let _ = tx.send(
+                handlers::diagnostic::document_diagnostic(params, state, options)
+                    .await
+                    .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e)),
+            );
+            return;
+        }
+
+        if to_wdl_file_path(&params.text_document.uri).is_none() {
+            // Not a file we care about
+            let _ = tx.send(Ok(DocumentDiagnosticReportResult::Report(
+                DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport::default()),
+            )));
+            return;
+        }
 
         let results = state
             .config
@@ -1175,13 +1196,15 @@ impl<S: 'static> Server<S> {
             .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e))
             .and_then(|results| {
                 let mut matcher = options.baseline.as_ref().map(|b| b.matcher());
-                proto::document_diagnostic_report(params, results, &options.name, matcher.as_mut())
-                    .ok_or_else(|| {
-                        ResponseError::new(
-                            ErrorCode::REQUEST_FAILED,
-                            "no diagnostic report produced",
-                        )
-                    })
+                proto::analysis_document_diagnostic_report(
+                    params,
+                    results,
+                    &options.name,
+                    matcher.as_mut(),
+                )
+                .ok_or_else(|| {
+                    ResponseError::new(ErrorCode::REQUEST_FAILED, "no diagnostic report produced")
+                })
             });
 
         let _ = tx.send(results);
@@ -1205,12 +1228,10 @@ impl<S: 'static> Server<S> {
 
     /// `textDocument/foldingRange` request handler.
     async fn folding_range(
-        mut params: FoldingRangeParams,
+        params: FoldingRangeParams,
         tx: RequestResponseSender<Option<Vec<FoldingRange>>>,
         state: &ServerState<S>,
     ) {
-        normalize_uri_path(&mut params.text_document.uri);
-
         let result = state
             .config
             .analyzer
@@ -1223,12 +1244,10 @@ impl<S: 'static> Server<S> {
 
     /// `textDocument/formatting` request handler.
     async fn formatting(
-        mut params: DocumentFormattingParams,
+        params: DocumentFormattingParams,
         tx: RequestResponseSender<Option<Vec<TextEdit>>>,
         state: &ServerState<S>,
     ) {
-        normalize_uri_path(&mut params.text_document.uri);
-
         let result = state
             .config
             .analyzer
@@ -1278,7 +1297,11 @@ impl<S: 'static> Server<S> {
         tx: RequestResponseSender<Option<Vec<CodeLens>>>,
         state: &ServerState<S>,
     ) {
-        if is_sprocket_test_file(&params.text_document.uri) {
+        if state
+            .test_yamls
+            .is_recognized(&params.text_document.uri)
+            .await
+        {
             let _ = tx.send(
                 handlers::code_lens::code_lens(params.text_document.uri, state)
                     .await
@@ -1641,33 +1664,193 @@ impl<S: 'static> Server<S> {
         let _ = tx.send(results);
     }
 
+    /// Checks if a WDL document is depended upon by any active source:
+    ///
+    /// 1. Manually opened by the client (`textDocument/didOpen`)
+    /// 2. Depended upon by any open test YAML file
+    /// 3. Contained within an active workspace folder
+    async fn has_dependents(uri: &Url, state: &ServerState<S>) -> bool {
+        if state.open_wdls.contains(uri) {
+            return true;
+        }
+
+        if state.test_yamls.has_dependent_test(uri).await {
+            return true;
+        }
+
+        if let Ok(path) = uri.to_file_path() {
+            for folder in &state.folders {
+                if let Ok(folder_path) = folder.uri.to_file_path()
+                    && path.starts_with(&folder_path)
+                {
+                    return true;
+                }
+            }
+        }
+
+        false
+    }
+
+    /// Attempt to find the matching WDL file (open or on disk) for the given
+    /// YAML test path.
+    fn find_wdl_for_test(test_path: &Path, open_wdls: &HashSet<Url>) -> Option<Url> {
+        fn path_exists(open_wdls: &HashSet<Url>, maybe_path: &Path, maybe_uri: &Url) -> bool {
+            open_wdls.contains(maybe_uri) || maybe_path.is_file()
+        }
+
+        let paths = possible_associated_wdl_paths(test_path)?;
+
+        if path_exists(open_wdls, &paths.sibling.0, &paths.sibling.1) {
+            Some(paths.sibling.1)
+        } else if let Some(parent_wdl) = paths.parent
+            && path_exists(open_wdls, &parent_wdl.0, &parent_wdl.1)
+        {
+            Some(parent_wdl.1)
+        } else {
+            None
+        }
+    }
+
+    /// Add a WDL document to the analyzer.
+    async fn open_wdl(uri: &Url, state: &ServerState<S>) -> bool {
+        if let Err(e) = state.config.analyzer.add_document(uri.clone()).await {
+            error!("failed to add document {uri}: {e}");
+            return false;
+        }
+
+        true
+    }
+
+    /// Unroot a WDL document from the analyzer if nothing depends on it.
+    async fn unroot_wdl_if_unused(uri: &Url, state: &ServerState<S>) {
+        if !Self::has_dependents(uri, state).await
+            && let Err(e) = state
+                .config
+                .analyzer
+                .unroot_documents(vec![uri.clone()])
+                .await
+        {
+            error!("failed to remove documents from analyzer: {e}");
+        }
+    }
+
+    /// Open a test YAML document from disk if it has an associated WDL file.
+    async fn open_test_yaml_from_disk(uri: &Url, state: &ServerState<S>) -> bool {
+        let Some(path) = to_yaml_file_path(uri) else {
+            return false;
+        };
+
+        if !path.is_file() {
+            return false;
+        }
+
+        let Some(associated_wdl) = Self::find_wdl_for_test(&path, &state.open_wdls) else {
+            return false;
+        };
+
+        debug!("opening test document `{uri}` from disk");
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                if let Err(e) = state
+                    .test_yamls
+                    .open(uri.clone(), content, Some(associated_wdl.clone()))
+                    .await
+                {
+                    error!("failed to open test document `{uri}`: {e}");
+                } else {
+                    Self::open_wdl(&associated_wdl, state).await;
+                }
+            }
+            Err(e) => {
+                error!("failed to read test document `{uri}`: {e}");
+            }
+        }
+
+        true
+    }
+
+    /// Close a cached test YAML document and unroot its associated WDL if no
+    /// other dependents remain.
+    ///
+    /// Returns `true` if `uri` was present in the test YAML cache.
+    async fn close_test_yaml(uri: &Url, state: &ServerState<S>) -> bool {
+        let Some(test_yaml) = state.test_yamls.close(uri).await else {
+            return false;
+        };
+
+        if let Some(associated_wdl) = &test_yaml.associated_wdl {
+            Self::unroot_wdl_if_unused(associated_wdl, state).await;
+        }
+
+        true
+    }
+
+    /// Update open test YAML associations after WDL files are updated
+    /// (opened/created/renamed/deleted).
+    async fn reconcile_tests_for_wdls(affected_wdls: &[Url], state: &ServerState<S>) {
+        let (added_wdls, removed_wdls) = state
+            .test_yamls
+            .update_wdls(affected_wdls, |path| {
+                Self::find_wdl_for_test(path, &state.open_wdls)
+            })
+            .await;
+
+        for wdl in added_wdls {
+            Self::open_wdl(&wdl, state).await;
+        }
+
+        for wdl in removed_wdls {
+            Self::unroot_wdl_if_unused(&wdl, state).await;
+        }
+    }
+
     /// `textDocument/didOpen` notification handler.
-    async fn did_open(params: DidOpenTextDocumentParams, state: &ServerState<S>) {
-        if is_sprocket_test_file(&params.text_document.uri) {
-            if let Err(e) = state
+    async fn did_open(params: DidOpenTextDocumentParams, state: &mut ServerState<S>) {
+        if let Some(path) = to_yaml_file_path(&params.text_document.uri) {
+            let existing_associated_wdl = Self::find_wdl_for_test(&path, &state.open_wdls);
+
+            match state
                 .test_yamls
-                .open(params.text_document.uri.clone(), params.text_document.text)
+                .open(
+                    params.text_document.uri.clone(),
+                    params.text_document.text,
+                    existing_associated_wdl.clone(),
+                )
                 .await
             {
-                error!(
-                    "failed to open document {uri}: {e}",
-                    uri = params.text_document.uri
-                );
+                Ok(_) => {
+                    if let Some(associated_wdl) = existing_associated_wdl {
+                        // If the associated WDL exists, also root it for any
+                        // future `textDocument/diagnostic` requests on the
+                        // YAML.
+                        //
+                        // When the YAML is closed (`textDocument/didClose`), if
+                        // it remains the only dependent of the WDL, we'll
+                        // unroot it.
+                        Self::open_wdl(&associated_wdl, state).await;
+                    }
+                }
+                Err(e) => {
+                    error!(
+                        "failed to open document {uri}: {e}",
+                        uri = params.text_document.uri
+                    );
+                }
             }
             return;
         }
 
-        if let Err(e) = state
-            .config
-            .analyzer
-            .add_document(params.text_document.uri.clone())
-            .await
-        {
-            error!(
-                "failed to add document {uri}: {e}",
-                uri = params.text_document.uri
-            );
+        if to_wdl_file_path(&params.text_document.uri).is_none() {
+            return;
         }
+
+        if !Self::open_wdl(&params.text_document.uri, state).await {
+            return;
+        }
+
+        state.open_wdls.insert(params.text_document.uri.clone());
+        Self::reconcile_tests_for_wdls(std::slice::from_ref(&params.text_document.uri), state)
+            .await;
 
         if let Err(e) = state.config.analyzer.notify_incremental_change(
             params.text_document.uri,
@@ -1682,16 +1865,22 @@ impl<S: 'static> Server<S> {
     }
 
     /// `textDocument/didClose` notification handler.
-    async fn did_close(params: DidCloseTextDocumentParams, state: &ServerState<S>) {
-        state.test_yamls.close(&params.text_document.uri).await;
+    async fn did_close(params: DidCloseTextDocumentParams, state: &mut ServerState<S>) {
+        if Self::close_test_yaml(&params.text_document.uri, state).await {
+            return;
+        }
+
+        state.open_wdls.remove(&params.text_document.uri);
 
         if let Err(e) = state
             .config
             .analyzer
-            .notify_change(params.text_document.uri, true)
+            .notify_change(params.text_document.uri.clone(), true)
         {
             error!("failed to notify change: {e}");
         }
+
+        Self::unroot_wdl_if_unused(&params.text_document.uri, state).await;
     }
 
     /// `textDocument/didChange` notification handler.
@@ -1765,32 +1954,33 @@ impl<S: 'static> Server<S> {
     /// `workspace/didChangeWorkspaceFolders` notification handler.
     async fn did_change_workspace_folders(
         params: DidChangeWorkspaceFoldersParams,
-        state: &ServerState<S>,
+        state: &mut ServerState<S>,
     ) {
         // Process the removed folders
-        if !params.event.removed.is_empty()
-            && let Err(e) = state
-                .config
-                .analyzer
-                .unroot_documents(
-                    params
-                        .event
-                        .removed
-                        .into_iter()
-                        .map(|mut f| {
-                            normalize_uri_path(&mut f.uri);
-                            f.uri
-                        })
-                        .collect(),
-                )
-                .await
-        {
-            error!("failed to remove documents from analyzer: {e}");
+        if !params.event.removed.is_empty() {
+            let removed: Vec<_> = params
+                .event
+                .removed
+                .into_iter()
+                .map(|mut f| {
+                    normalize_uri_path(&mut f.uri);
+                    f.uri
+                })
+                .collect();
+
+            state.folders.retain(|f| !removed.contains(&f.uri));
+
+            if let Err(e) = state.config.analyzer.unroot_documents(removed).await {
+                error!("failed to remove documents from analyzer: {e}");
+            }
         }
 
-        // Progress the added folders
+        // Process the added folders
         if !params.event.added.is_empty() {
-            for folder in &params.event.added {
+            for mut folder in params.event.added {
+                normalize_uri_path(&mut folder.uri);
+                state.folders.push(folder.clone());
+
                 match folder.uri.to_file_path() {
                     Ok(path) => {
                         if let Err(e) = state.config.analyzer.add_directory(path).await {
@@ -1809,31 +1999,11 @@ impl<S: 'static> Server<S> {
     }
 
     /// `workspace/didCreateFiles` notification handler.
-    async fn did_create_files(params: CreateFilesParams, state: &ServerState<S>) {
+    async fn did_create_files(params: CreateFilesParams, state: &mut ServerState<S>) {
         let mut to_add = IndexSet::new();
         for file in params.files {
             let uri = Url::from_str(&file.uri).expect("verified before");
-            if is_sprocket_test_file(&uri) {
-                let Ok(path) = uri.to_file_path() else {
-                    continue;
-                };
-
-                if !path.is_file() {
-                    continue;
-                };
-
-                debug!("test document `{uri}` has been created");
-                match std::fs::read_to_string(&path) {
-                    Ok(content) => {
-                        if let Err(e) = state.test_yamls.open(uri.clone(), content).await {
-                            error!("failed to open test document `{uri}`: {e}");
-                        }
-                    }
-                    Err(e) => {
-                        error!("failed to read test document `{uri}`: {e}");
-                    }
-                }
-
+            if Self::open_test_yaml_from_disk(&uri, state).await {
                 continue;
             }
 
@@ -1845,13 +2015,20 @@ impl<S: 'static> Server<S> {
             to_add.insert(uri);
         }
 
+        if to_add.is_empty() {
+            return;
+        }
+
+        let affected: Vec<_> = to_add.iter().cloned().collect();
         if let Err(e) = state.config.analyzer.add_documents(to_add).await {
             error!("failed to add documents to analyzer: {e}");
         }
+
+        Self::reconcile_tests_for_wdls(&affected, state).await;
     }
 
     /// `workspace/didRenameFiles` notification handler.
-    async fn did_rename_files(params: RenameFilesParams, state: &ServerState<S>) {
+    async fn did_rename_files(params: RenameFilesParams, state: &mut ServerState<S>) {
         let mut to_delete_wdl = Vec::new();
         let mut to_add_wdl = IndexSet::new();
         for rename in params.files {
@@ -1863,28 +2040,11 @@ impl<S: 'static> Server<S> {
             let old_uri = Url::from_str(&rename.old_uri).expect("verified before");
             let new_uri = Url::from_str(&rename.new_uri).expect("verified before");
 
-            if is_sprocket_test_file(&old_uri) || state.test_yamls.contains(&old_uri).await {
-                state.test_yamls.close(&old_uri).await;
-            }
-
-            if is_sprocket_test_file(&new_uri)
-                && let Ok(path) = new_uri.to_file_path()
-                && path.is_file()
-            {
-                debug!("test document `{new_uri}` has been created from rename");
-                match std::fs::read_to_string(&path) {
-                    Ok(content) => {
-                        if let Err(e) = state.test_yamls.open(new_uri.clone(), content).await {
-                            error!("failed to open test document `{new_uri}`: {e}");
-                        }
-                    }
-                    Err(e) => {
-                        error!("failed to read test document `{new_uri}`: {e}");
-                    }
-                }
-            }
+            Self::close_test_yaml(&old_uri, state).await;
+            Self::open_test_yaml_from_disk(&new_uri, state).await;
 
             if to_wdl_file_path(&old_uri).is_some() {
+                state.open_wdls.remove(&old_uri);
                 to_delete_wdl.push(old_uri);
             }
 
@@ -1893,40 +2053,58 @@ impl<S: 'static> Server<S> {
             }
         }
 
+        let affected = to_delete_wdl
+            .iter()
+            .cloned()
+            .chain(to_add_wdl.iter().cloned())
+            .collect::<Vec<_>>();
+
         if !to_delete_wdl.is_empty()
             && let Err(e) = state.config.analyzer.delete_documents(to_delete_wdl).await
         {
             error!("failed to delete renamed documents from analyzer: {e}");
         }
 
-        if let Err(e) = state.config.analyzer.add_documents(to_add_wdl).await {
+        if !to_add_wdl.is_empty()
+            && let Err(e) = state.config.analyzer.add_documents(to_add_wdl).await
+        {
             error!("failed to add documents to analyzer: {e}");
         }
+
+        Self::reconcile_tests_for_wdls(&affected, state).await;
     }
 
     /// `workspace/didDeleteFiles` notification handler.
-    async fn did_delete_files(params: DeleteFilesParams, state: &ServerState<S>) {
+    async fn did_delete_files(params: DeleteFilesParams, state: &mut ServerState<S>) {
         let mut to_delete = Vec::new();
         for file in params.files {
             debug!("`{uri}` has been deleted", uri = file.uri);
             let uri = Url::from_str(&file.uri).expect("verified before");
 
-            if is_sprocket_test_file(&uri) || state.test_yamls.contains(&uri).await {
-                state.test_yamls.close(&uri).await;
-            } else if to_wdl_file_path(&uri).is_some() {
+            if Self::close_test_yaml(&uri, state).await {
+                continue;
+            }
+
+            if to_wdl_file_path(&uri).is_some() {
+                state.open_wdls.remove(&uri);
                 to_delete.push(uri);
             }
         }
 
-        if !to_delete.is_empty()
-            && let Err(e) = state.config.analyzer.delete_documents(to_delete).await
-        {
-            error!("failed to delete documents from analyzer: {e}");
+        if !to_delete.is_empty() {
+            let affected = to_delete.clone();
+            if let Err(e) = state.config.analyzer.delete_documents(to_delete).await {
+                error!("failed to delete documents from analyzer: {e}");
+            }
+            Self::reconcile_tests_for_wdls(&affected, state).await;
         }
     }
 
     /// `workspace/didChangeWatchedFiles` notification handler.
-    async fn did_change_watched_files(params: DidChangeWatchedFilesParams, state: &ServerState<S>) {
+    async fn did_change_watched_files(
+        params: DidChangeWatchedFilesParams,
+        state: &mut ServerState<S>,
+    ) {
         let mut added = Vec::new();
         let mut deleted = Vec::new();
         for mut event in params.changes {
@@ -1934,33 +2112,7 @@ impl<S: 'static> Server<S> {
 
             match event.typ {
                 FileChangeType::CREATED => {
-                    if is_sprocket_test_file(&event.uri) {
-                        let Ok(path) = event.uri.to_file_path() else {
-                            continue;
-                        };
-
-                        if !path.is_file() {
-                            continue;
-                        };
-                        debug!("test document `{uri}` has been created", uri = event.uri);
-                        match std::fs::read_to_string(&path) {
-                            Ok(content) => {
-                                if let Err(e) =
-                                    state.test_yamls.open(event.uri.clone(), content).await
-                                {
-                                    error!(
-                                        "failed to open test document `{uri}`: {e}",
-                                        uri = event.uri
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                error!(
-                                    "failed to read test document `{uri}`: {e}",
-                                    uri = event.uri
-                                );
-                            }
-                        }
+                    if Self::open_test_yaml_from_disk(&event.uri, state).await {
                         continue;
                     }
 
@@ -2022,18 +2174,25 @@ impl<S: 'static> Server<S> {
                 }
                 FileChangeType::DELETED => {
                     debug!("`{uri}` has been deleted", uri = event.uri);
-                    if is_sprocket_test_file(&event.uri)
-                        || state.test_yamls.contains(&event.uri).await
-                    {
-                        state.test_yamls.close(&event.uri).await;
+                    if Self::close_test_yaml(&event.uri, state).await {
                         continue;
                     }
 
+                    state.open_wdls.remove(&event.uri);
                     deleted.push(event.uri);
                 }
                 _ => {}
             }
         }
+
+        let mut affected = Vec::with_capacity(added.len() + deleted.len());
+        affected.extend(added.iter().cloned());
+        affected.extend(
+            deleted
+                .iter()
+                .filter(|uri| to_wdl_file_path(uri).is_some())
+                .cloned(),
+        );
 
         if !added.is_empty() {
             for uri in added {
@@ -2048,6 +2207,8 @@ impl<S: 'static> Server<S> {
         {
             error!("failed to remove documents from analyzer: {e}");
         }
+
+        Self::reconcile_tests_for_wdls(&affected, state).await;
     }
 
     /// `workspace/didChangeConfiguration` notification handler.
@@ -2090,9 +2251,9 @@ fn to_wdl_file_path(uri: &Url) -> Option<PathBuf> {
     None
 }
 
-/// Returns true if the URI represents a WDL file or a Sprocket test file.
+/// Returns true if the URI represents a WDL file or a YAML file.
 fn is_significant_file(uri: &Url) -> bool {
-    to_wdl_file_path(uri).is_some() || is_sprocket_test_file(uri)
+    to_wdl_file_path(uri).is_some() || to_yaml_file_path(uri).is_some()
 }
 
 /// Normalize and strip out insignificant files in [`RenameFilesParams`].
@@ -2434,15 +2595,7 @@ impl<S: 'static> LanguageServer for Server<S> {
         mut params: DocumentDiagnosticParams,
     ) -> BoxFuture<'static, Result<DocumentDiagnosticReportResult, Self::Error>> {
         normalize_uri_path(&mut params.text_document.uri);
-        if to_wdl_file_path(&params.text_document.uri).is_some() {
-            self.request(move |tx| Message::Request(Request::DocumentDiagnostic { params, tx }))
-        } else {
-            Box::pin(async {
-                Ok(DocumentDiagnosticReportResult::Report(
-                    DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport::default()),
-                ))
-            })
-        }
+        self.request(move |tx| Message::Request(Request::DocumentDiagnostic { params, tx }))
     }
 
     fn workspace_diagnostic(
@@ -2687,13 +2840,7 @@ impl<S: 'static> LanguageServer for Server<S> {
                     let mut uri = Url::from_str(&f.uri).ok()?;
                     normalize_uri_path(&mut uri);
 
-                    let is_significant = to_wdl_file_path(&uri).is_some() || {
-                        uri.to_file_path()
-                            .ok()
-                            .and_then(|p| p.extension().map(|e| e == "yaml" || e == "yml"))
-                            .unwrap_or(false)
-                    };
-                    if !is_significant {
+                    if !is_significant_file(&uri) {
                         return None;
                     }
 
