@@ -30,8 +30,6 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
-* `sprocket config init` now references the `sprocket.toml` schema from its release tag instead of
-  the changing `main` branch ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).
