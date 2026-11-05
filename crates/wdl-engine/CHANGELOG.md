@@ -19,6 +19,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797). Leading and trailing whitespace is
   ignored and invalid values produce evaluation errors. Input validation reports invalid values
   eagerly ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added evaluation of WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778). Every clause is evaluated in source
+  order; a clause's message is only evaluated when its condition is `false`, and evaluation errors
+  are recorded as failures for that clause. All failures are reported in a single error. Input
+  validation runs after inputs are evaluated and before any other task or workflow work. A task that
+  fails input validation makes no execution attempt and is not retried. Task output validation runs
+  after each successful execution and is retried, up to `max_retries`, with the new
+  `RetryCause::OutputValidationFailed` cause; a result that fails output validation is never written
+  to the call cache, and a cached result that fails it is re-executed. Workflow output validation
+  runs before the workflow's outputs are written
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
@@ -38,6 +49,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `read_int`, `read_float`, and `read_boolean` now read the entire file and coerce its trimmed
   contents, per [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* For tasks with an input `validation` block, `EngineEvent::TaskInitializing` for the first attempt
+  (and any `EngineEvent::TaskLocalizing` event for inputs localized during input evaluation) is now
+  emitted after the task's inputs are evaluated and validated
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Fixed
 
