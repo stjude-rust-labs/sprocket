@@ -30,6 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   validation so enum-only WDL 1.4 documents are accepted, and empty WDL 1.0–1.2 documents no longer
   mention `enum` in the missing-definition diagnostic
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* Fixed hover docs for tasks, workflows, and structs rendering plain `parameter_meta` strings as
+  backticked bullet items instead of plain text like doc comments
+  ([#1404](https://github.com/stjude-rust-labs/sprocket/issues/1404)).
 * Updated the `read_tsv` documentation to match
   [`openwdl/wdl#787`](https://github.com/openwdl/wdl/pull/787): the two-argument form statically
   returns `Array[Object]` and its `Boolean` argument must evaluate to `true`.
