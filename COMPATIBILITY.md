@@ -24,7 +24,7 @@ The `wdl` and `wdl-*` Rust crates and any separately released Python bindings fo
 does not stabilize those APIs. In particular, a pre-1.0 package may make a SemVer-permitted breaking
 change in a minor release.
 
-The Rust library in the root `sprocket` package is an experimental implementation interface. It
+The Rust library in the root `sprocket` package is an unstable implementation interface. It
 shares the executable's version and does not have a separate SemVer compatibility guarantee. Users
 should not depend on the `sprocket` crate as a library; the project neither recommends nor supports
 that use.
@@ -32,7 +32,7 @@ that use.
 ## Stable Interfaces
 
 Beginning with Sprocket 1.0, the following interfaces are stable unless their documentation
-explicitly marks them experimental:
+explicitly marks them unstable:
 
 | Interface | Stable contract | Documentation of record |
 | --- | --- | --- |
@@ -66,15 +66,14 @@ stable only when the documentation identifies its format and stream.
 Unstable interfaces may change or be removed without the stable deprecation period. User-visible
 changes to them must still appear in the release notes.
 
-The following interfaces are experimental or otherwise outside the executable compatibility
+The following interfaces are unstable or otherwise outside the executable compatibility
 contract:
 
 - Commands, options, formats, and behavior under `sprocket dev`.
 - `module.json`, `module-lock.json`, module signatures, and related module formats while module
   commands remain under `sprocket dev module`.
-- WDL test definitions and their schema while testing remains under `sprocket dev test`.
 - WDL 1.4 support.
-- Configuration keys and features explicitly marked experimental.
+- Configuration keys and features explicitly documented as unstable.
 - Configuration keys that exclusively configure `sprocket dev` commands until those commands
   graduate.
 - The internal run directory layout, including `runs/`, `_latest`, task attempt directories, and the

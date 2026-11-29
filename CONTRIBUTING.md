@@ -86,7 +86,7 @@ reason. This extends to issues, discussions, pull requests, and comments.
 ### Compatibility changes
 
 Before changing a public interface, read [`COMPATIBILITY.md`](COMPATIBILITY.md). Classify the change
-as compatible, deprecated, breaking, or experimental in the pull request. A deprecation must include
+as compatible, deprecated, breaking, or unstable in the pull request. A deprecation must include
 its replacement and migration instructions. Use "next release" for release details that maintainers
 will assign during release preparation. Breaking changes to a stable interface must follow the
 exception process in the policy.
