@@ -3353,6 +3353,98 @@ workflow w {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn it_preserves_symlinked_ancestor_for_workflow_symlink_traversal() {
+        use std::os::unix::fs::symlink;
+
+        use url::Url;
+
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let real_project = root_dir.path().join("real-project");
+        let data_dir = real_project.join("data");
+        let nested_dir = data_dir.join("nested");
+        fs::create_dir_all(&nested_dir).expect("failed to create nested directory");
+        fs::write(data_dir.join("hello.txt"), "right").expect("failed to write hello.txt");
+        symlink("data/nested", real_project.join("link")).expect("failed to create relative link");
+        symlink("real-project", root_dir.path().join("project"))
+            .expect("failed to create project symlink");
+
+        let project_dir = root_dir.path().join("project");
+        let source_path = project_dir.join("source.wdl");
+        fs::write(
+            &source_path,
+            r#"
+version 1.4
+
+workflow w {
+  File via_link = "link/../hello.txt"
+  File direct = "data/hello.txt"
+
+  output {
+    Boolean same_path = via_link == direct
+    String via_link_path = via_link
+    String direct_path = direct
+  }
+}
+"#,
+        )
+        .expect("failed to write WDL source file");
+
+        let analyzer = Analyzer::new(
+            AnalysisConfig::default()
+                .with_diagnostics_config(DiagnosticsConfig::except_all())
+                .with_feature_flags(wdl_analysis::FeatureFlags::default().with_wdl_1_4()),
+            |(), _, _, _| async {},
+        );
+        analyzer
+            .add_document(Url::from_file_path(&source_path).expect("valid file URL"))
+            .await
+            .expect("failed to add document");
+        let results = analyzer
+            .analyze(())
+            .await
+            .expect("failed to analyze document");
+        let document = results
+            .iter()
+            .find(|result| result.document().uri().path().ends_with("source.wdl"))
+            .expect("expected `source.wdl` analysis result")
+            .document();
+
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+        let outputs = evaluator
+            .evaluate_workflow(document, "w", WorkflowInputs::default(), root_dir.path())
+            .await
+            .map_err(|e| e.to_string())
+            .expect("failed to evaluate workflow");
+
+        let expected = project_dir.join("data/hello.txt");
+        let expected = expected.to_str().expect("valid UTF-8 path");
+        assert_eq!(
+            outputs.get("same_path").and_then(Value::as_boolean),
+            Some(true)
+        );
+        assert_eq!(
+            outputs
+                .get("via_link_path")
+                .and_then(Value::as_string)
+                .map(|s| s.as_str()),
+            Some(expected)
+        );
+        assert_eq!(
+            outputs
+                .get("direct_path")
+                .and_then(Value::as_string)
+                .map(|s| s.as_str()),
+            Some(expected)
+        );
+    }
+
     #[tokio::test]
     async fn it_preserves_container_guest_paths_for_call_input_file_to_string_coercion() {
         use futures::future::BoxFuture;

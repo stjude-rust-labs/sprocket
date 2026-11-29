@@ -1,7 +1,10 @@
 //! Representation of evaluation paths that support URLs.
 
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::Component;
+use std::path::MAIN_SEPARATOR_STR;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -44,58 +47,154 @@ pub(crate) fn is_broken_symlink(path: &Path) -> bool {
     path.is_symlink() && !path.exists()
 }
 
+/// The maximum number of symbolic link expansions allowed while normalizing a
+/// local path.
+const MAX_SYMLINK_EXPANSIONS: usize = 40;
+
+/// An owned path component used while incrementally normalizing local paths.
+enum OwnedComponent {
+    /// A Windows path prefix (e.g. `C:` or `\\server\share`).
+    Prefix(OsString),
+    /// A root directory component (`/` or `\`).
+    RootDir,
+    /// A parent directory component (`..`).
+    ParentDir,
+    /// A normal path segment.
+    Normal(OsString),
+}
+
+impl OwnedComponent {
+    /// Converts a borrowed [`Component`] into an [`OwnedComponent`], skipping
+    /// `.` (`Component::CurDir`).
+    fn from_component(component: Component<'_>) -> Option<Self> {
+        match component {
+            Component::Prefix(prefix) => Some(Self::Prefix(prefix.as_os_str().to_os_string())),
+            Component::RootDir => Some(Self::RootDir),
+            Component::CurDir => None,
+            Component::ParentDir => Some(Self::ParentDir),
+            Component::Normal(segment) => Some(Self::Normal(segment.to_os_string())),
+        }
+    }
+}
+
+/// Reconstructs a [`PathBuf`] from normalized [`OwnedComponent`] entries
+/// without reparsing normal segments through `PathBuf::push`.
+fn components_to_path_buf(components: &[OwnedComponent]) -> PathBuf {
+    if components.is_empty() {
+        return PathBuf::from(".");
+    }
+
+    let mut buf = OsString::new();
+    let mut needs_sep = false;
+    for component in components {
+        match component {
+            OwnedComponent::Prefix(p) => {
+                buf.push(p);
+                needs_sep = false;
+            }
+            OwnedComponent::RootDir => {
+                buf.push(MAIN_SEPARATOR_STR);
+                needs_sep = false;
+            }
+            OwnedComponent::ParentDir => {
+                if needs_sep {
+                    buf.push(MAIN_SEPARATOR_STR);
+                }
+                buf.push("..");
+                needs_sep = true;
+            }
+            OwnedComponent::Normal(s) => {
+                if needs_sep {
+                    buf.push(MAIN_SEPARATOR_STR);
+                }
+                buf.push(s);
+                needs_sep = true;
+            }
+        }
+    }
+
+    PathBuf::from(buf)
+}
+
 /// Normalizes a local path while preserving symbolic links traversed before
 /// `..`.
 ///
 /// When `path` contains no `..` components, this simply returns `path.clean()`.
 ///
-/// Otherwise, `path` is split at its last `..` component into `(prefix, tail)`
-/// and `prefix` is canonicalized on the filesystem:
-/// - If `prefix` and `prefix.clean()` canonicalize to the same directory (no
-///   symlink was traversed, including platform aliases like `/var` vs
-///   `/private/var` on macOS or non-verbatim vs `\\?\` on Windows), returns
-///   `path.clean()` so existing path prefixes are preserved.
-/// - Otherwise, returns `canonical_prefix.join(tail).clean()` so symbolic links
-///   are followed before resolving `..` without dereferencing `tail`
-///   (preserving final symlinks, broken symlinks, and non-existent suffixes).
-/// - If canonicalizing `prefix` fails, falls back to `path.clean()`.
+/// Otherwise, components are walked incrementally and only symbolic link
+/// components immediately popped by `..` are expanded via `fs::read_link`
+/// (preserving symlinked ancestor directories such as `project -> real-project`
+/// or `/home`, as well as trailing symlinks, broken symlinks, and non-existent
+/// suffixes).
+///
+/// If a symbolic link popped by `..` does not resolve to an existing directory
+/// (for example, a symlink to a file, a broken symlink, or a symlink cycle) or
+/// expansion exceeds [`MAX_SYMLINK_EXPANSIONS`], this falls back to
+/// `path.clean()`.
 fn normalize_local_path(path: PathBuf) -> PathBuf {
-    let Some(last_parent_idx) = path
-        .components()
-        .enumerate()
-        .filter_map(|(i, c)| matches!(c, Component::ParentDir).then_some(i))
-        .last()
-    else {
+    if !path.components().any(|c| matches!(c, Component::ParentDir)) {
         return path.clean();
-    };
+    }
 
-    let mut prefix = PathBuf::new();
-    let mut tail = PathBuf::new();
-    for (i, component) in path.components().enumerate() {
-        if i <= last_parent_idx {
-            prefix.push(component);
-        } else {
-            tail.push(component);
+    let mut pending: VecDeque<OwnedComponent> = path
+        .components()
+        .filter_map(OwnedComponent::from_component)
+        .collect();
+    let mut out: Vec<OwnedComponent> = Vec::new();
+    let mut expansions = 0;
+
+    while let Some(component) = pending.pop_front() {
+        match component {
+            OwnedComponent::Prefix(p) => {
+                out.clear();
+                out.push(OwnedComponent::Prefix(p));
+            }
+            OwnedComponent::RootDir => {
+                if matches!(out.first(), Some(OwnedComponent::Prefix(_))) {
+                    out.truncate(1);
+                } else {
+                    out.clear();
+                }
+                out.push(OwnedComponent::RootDir);
+            }
+            OwnedComponent::Normal(s) => {
+                out.push(OwnedComponent::Normal(s));
+            }
+            OwnedComponent::ParentDir => match out.last() {
+                Some(OwnedComponent::RootDir) => {}
+                None | Some(OwnedComponent::ParentDir | OwnedComponent::Prefix(_)) => {
+                    out.push(OwnedComponent::ParentDir);
+                }
+                Some(OwnedComponent::Normal(_)) => {
+                    let current = components_to_path_buf(&out);
+                    if let Ok(target) = std::fs::read_link(&current) {
+                        if !current.is_dir() {
+                            return path.clean();
+                        }
+
+                        expansions += 1;
+                        if expansions > MAX_SYMLINK_EXPANSIONS {
+                            return path.clean();
+                        }
+
+                        out.pop();
+                        pending.push_front(OwnedComponent::ParentDir);
+                        for target_component in target
+                            .components()
+                            .rev()
+                            .filter_map(OwnedComponent::from_component)
+                        {
+                            pending.push_front(target_component);
+                        }
+                    } else {
+                        out.pop();
+                    }
+                }
+            },
         }
     }
 
-    let lexical = path.clean();
-    if let Ok(canonical_prefix) = std::fs::canonicalize(&prefix) {
-        let lexical_prefix = prefix.clean();
-        let lexical_prefix_path = if lexical_prefix.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            lexical_prefix.as_path()
-        };
-
-        if std::fs::canonicalize(lexical_prefix_path).ok().as_ref() == Some(&canonical_prefix) {
-            return lexical;
-        }
-
-        return canonical_prefix.join(tail).clean();
-    }
-
-    lexical
+    components_to_path_buf(&out)
 }
 
 /// Represents the kind of an evaluation path.
@@ -620,12 +719,12 @@ mod tests {
         symlink(&nested, dir.path().join("link")).expect("failed to create symlink");
 
         let base = EvaluationPath::from_local_path(dir.path().to_path_buf());
-        let canonical_data = std::fs::canonicalize(&data).expect("failed to canonicalize data dir");
 
         let joined = base
             .join("link/../hello.txt")
             .expect("should join")
             .unwrap_local();
+        assert_eq!(joined, data.join("hello.txt"));
         assert_eq!(
             std::fs::read_to_string(&joined).expect("failed to read joined path"),
             "right"
@@ -637,7 +736,7 @@ mod tests {
             .join("link/../no_such_dir/hello.txt")
             .expect("should join")
             .unwrap_local();
-        assert_eq!(missing, canonical_data.join("no_such_dir/hello.txt"));
+        assert_eq!(missing, data.join("no_such_dir/hello.txt"));
 
         // Broken final symlink name should still resolve its parent through
         // `link/..`.
@@ -646,6 +745,122 @@ mod tests {
             .join("link/../broken")
             .expect("should join")
             .unwrap_local();
-        assert_eq!(broken, canonical_data.join("broken"));
+        assert_eq!(broken, data.join("broken"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_join_preserves_symlinked_ancestor_directory() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().expect("failed to create tempdir");
+        let real_project = root.path().join("real-project");
+        let nested = real_project.join("data/nested");
+        std::fs::create_dir_all(&nested).expect("failed to create nested dir");
+        std::fs::write(real_project.join("data/hello.txt"), "right")
+            .expect("failed to write hello.txt");
+        symlink("data/nested", real_project.join("link")).expect("failed to create relative link");
+        symlink("real-project", root.path().join("project"))
+            .expect("failed to create project symlink");
+
+        let project = root.path().join("project");
+        let base = EvaluationPath::from_local_path(project.clone());
+
+        let via_link = base
+            .join("link/../hello.txt")
+            .expect("should join via symlink")
+            .unwrap_local();
+        let direct = base
+            .join("data/hello.txt")
+            .expect("should join direct path")
+            .unwrap_local();
+
+        assert_eq!(direct, project.join("data/hello.txt"));
+        assert_eq!(via_link, direct);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_join_handles_chained_relative_and_invalid_symlinks_before_parent() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().expect("failed to create tempdir");
+        let real_project = root.path().join("real-project");
+        let nested = real_project.join("data/nested");
+        let sub = real_project.join("sub");
+        std::fs::create_dir_all(&nested).expect("failed to create nested dir");
+        std::fs::create_dir_all(&sub).expect("failed to create sub dir");
+        std::fs::write(real_project.join("data/hello.txt"), "right")
+            .expect("failed to write hello.txt");
+
+        // Chained relative symlinks before `..`
+        symlink("data/nested", real_project.join("link2")).expect("failed to create link2");
+        symlink("link2", real_project.join("link1")).expect("failed to create link1");
+
+        // Relative symlink target containing `..`
+        symlink("../data/nested", sub.join("up_link")).expect("failed to create up_link");
+
+        // Symlink to `.`
+        symlink(".", sub.join("self_link")).expect("failed to create self_link");
+
+        // Symlink to a regular file, broken symlink, and symlink cycle
+        symlink("data/hello.txt", real_project.join("file_link"))
+            .expect("failed to create file_link");
+        symlink("data/missing", real_project.join("broken_link"))
+            .expect("failed to create broken_link");
+        symlink("loop_b", real_project.join("loop_a")).expect("failed to create loop_a");
+        symlink("loop_a", real_project.join("loop_b")).expect("failed to create loop_b");
+
+        symlink("real-project", root.path().join("project"))
+            .expect("failed to create project symlink");
+
+        let project = root.path().join("project");
+        let base = EvaluationPath::from_local_path(project.clone());
+
+        assert_eq!(
+            base.join("link1/../hello.txt")
+                .expect("should resolve chained symlinks")
+                .unwrap_local(),
+            project.join("data/hello.txt")
+        );
+        assert_eq!(
+            base.join("sub/up_link/../hello.txt")
+                .expect("should resolve relative parent symlink")
+                .unwrap_local(),
+            project.join("data/hello.txt")
+        );
+        assert_eq!(
+            base.join("sub/self_link/../data/hello.txt")
+                .expect("should resolve dot symlink")
+                .unwrap_local(),
+            project.join("data/hello.txt")
+        );
+        assert_eq!(
+            base.join("nonexistent/../data/hello.txt")
+                .expect("should collapse missing component lexically")
+                .unwrap_local(),
+            project.join("data/hello.txt")
+        );
+
+        // Invalid symlink traversals (file, broken, cycle) fall back to lexical
+        // cleaning rather than selecting unrelated files or looping.
+        assert_eq!(
+            base.join("file_link/../hello.txt")
+                .expect("should fall back for file symlink")
+                .unwrap_local(),
+            project.join("hello.txt")
+        );
+        assert_eq!(
+            base.join("broken_link/../hello.txt")
+                .expect("should fall back for broken symlink")
+                .unwrap_local(),
+            project.join("hello.txt")
+        );
+        assert_eq!(
+            base.join("loop_a/../hello.txt")
+                .expect("should fall back for symlink cycle")
+                .unwrap_local(),
+            project.join("hello.txt")
+        );
     }
 }
