@@ -37,6 +37,15 @@ Rust library do not; executable compatibility is defined by the
   Excluded test harnesses can remain beside module files and still run directly from a local
   checkout ([#1188](https://github.com/stjude-rust-labs/sprocket/pull/1188)).
 
+### Fixed
+
+* Fixed WDL 1.4 workflows ignoring `hints { allow_nested_inputs: true }` (and
+  `meta { allowNestedInputs: true }`) during analysis and execution
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* Fixed an inverted WDL 1.3 version check in `wdl-analysis` so enum-only WDL 1.4 documents validate
+  cleanly, and empty WDL 1.0–1.2 documents no longer mention `enum`
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+
 ## 0.34.1 - 2026-11-18
 
 ### Security Fix
