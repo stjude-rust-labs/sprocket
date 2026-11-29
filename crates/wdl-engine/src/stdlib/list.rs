@@ -233,6 +233,11 @@ async fn list_remote(
             }
         }
 
+        // If the path ends with a slash, it is a directory
+        if path.ends_with('/') {
+            continue;
+        }
+
         let name = path
             .rsplit('/')
             .next()
@@ -417,7 +422,7 @@ mod tests {
             (0, PrimitiveType::File.into()),
             (0, PrimitiveType::Integer.into()),
             (0, ArrayType::new(PrimitiveType::Directory).into()),
-            (1, PrimitiveType::String.into()),
+            (1, PrimitiveType::File.into()),
             (2, PrimitiveType::Integer.into()),
             (3, PrimitiveType::Boolean.into()),
         ] {

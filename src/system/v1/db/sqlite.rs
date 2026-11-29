@@ -18,6 +18,7 @@ use super::Database;
 use super::DatabaseError;
 use super::NewTask;
 use super::Result;
+use super::RunBackend;
 use super::TaskWrite;
 use super::models::IndexLogEntry;
 use super::models::LogSource;
@@ -62,7 +63,7 @@ const EXPECTED_VERSION: &str = "1";
 
 /// Configure 30-second timeout when database is locked to allow concurrent
 /// processes time to complete their writes under heavy parallel access.
-const SQLITE_BUSY_TIMEOUT: &str = "30000";
+const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Limit competing connections because SQLite permits only one writer at a
 /// time.
@@ -89,6 +90,7 @@ impl SqliteDatabase {
         let database_url = format!("{}//{}", SQLITE_CONNECTION_PREFIX, path.display());
         let options = SqliteConnectOptions::from_str(&database_url)?
             .create_if_missing(true)
+            .busy_timeout(SQLITE_BUSY_TIMEOUT)
             // Keep the rollback journal between commits to reduce filesystem
             // metadata operations. Avoid WAL because independent processes
             // previously encountered recovery errors.
@@ -98,7 +100,6 @@ impl SqliteDatabase {
             .pragma("mmap_size", SQLITE_MMAP_SIZE)
             .pragma("page_size", SQLITE_PAGE_SIZE)
             .pragma("foreign_keys", SQLITE_FOREIGN_KEYS)
-            .pragma("busy_timeout", SQLITE_BUSY_TIMEOUT)
             .pragma("cache_size", SQLITE_CACHE_SIZE);
 
         let pool = SqlitePoolOptions::new()
@@ -416,9 +417,9 @@ impl Database for SqliteDatabase {
         Ok(result.rows_affected() > 0)
     }
 
-    async fn update_run_backend(&self, id: Uuid, backend: &str) -> Result<bool> {
+    async fn update_run_backend(&self, id: Uuid, backend: &RunBackend) -> Result<bool> {
         let result = sqlx::query("update runs set backend = ? where uuid = ?")
-            .bind(backend)
+            .bind(backend.to_json())
             .bind(id.to_string())
             .execute(&self.pool)
             .await?;
@@ -642,7 +643,8 @@ impl Database for SqliteDatabase {
              call_id = coalesce(tasks.call_id, excluded.call_id), attempt = max(tasks.attempt, \
              excluded.attempt) returning name, (select uuid from runs where id = run_id) as \
              run_uuid, status, exit_status, error, call_id, attempt, \"constraints\", \
-             retry_cause, utilization, submitted_at, created_at, started_at, completed_at",
+             retry_cause, utilization, submitted_at, external_id, created_at, started_at, \
+             completed_at",
         )
         .bind(task.name)
         .bind(task.status)
@@ -679,6 +681,20 @@ impl Database for SqliteDatabase {
              where name = ?",
         )
         .bind(cause)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn update_task_external_id(&self, name: &str, external_id: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "update tasks
+             set external_id = ?
+             where name = ?",
+        )
+        .bind(external_id)
         .bind(name)
         .execute(&self.pool)
         .await?;
@@ -851,7 +867,7 @@ impl Database for SqliteDatabase {
         let task: Option<Task> = sqlx::query_as(
             "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
-             t.submitted_at,
+             t.submitted_at, t.external_id,
                     t.created_at, t.started_at, t.completed_at
              from tasks t join runs r on t.run_id = r.id
              where t.name = ?",
@@ -876,7 +892,7 @@ impl Database for SqliteDatabase {
         let mut query = String::from(
             "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
-             t.submitted_at,
+             t.submitted_at, t.external_id,
                     t.created_at, t.started_at, t.completed_at
              from tasks t join runs r on t.run_id = r.id where 1=1",
         );
@@ -1104,6 +1120,17 @@ where
             .execute(executor)
             .await?;
         }
+        TaskWrite::ExternalId { name, external_id } => {
+            sqlx::query(
+                "update tasks
+                 set external_id = ?
+                 where name = ?",
+            )
+            .bind(external_id)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
         TaskWrite::Utilization { name, patch } => {
             sqlx::query(
                 "update tasks
@@ -1237,6 +1264,42 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn new_connections_wait_for_locks_during_initialization() {
+        use sqlx::ConnectOptions as _;
+
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let db = SqliteDatabase::new(dir.path().join("startup.db"))
+            .await
+            .expect("failed to create database");
+        let lock = db
+            .pool()
+            .begin_with("BEGIN EXCLUSIVE")
+            .await
+            .expect("failed to lock database");
+        let options = db.pool().connect_options();
+        let mut connecting = std::pin::pin!(options.connect());
+
+        // Hold the lock beyond SQLx's five-second default startup timeout.
+        let while_locked = tokio::time::timeout(Duration::from_secs(6), connecting.as_mut()).await;
+        lock.rollback().await.expect("failed to unlock database");
+        assert!(
+            while_locked.is_err(),
+            "connection initialization stopped waiting while locked: {while_locked:?}"
+        );
+
+        let mut connection = tokio::time::timeout(Duration::from_secs(30), connecting)
+            .await
+            .expect("connection initialization did not resume after unlocking")
+            .expect("failed to initialize connection after unlocking");
+        let version: String =
+            sqlx::query_scalar("select value from metadata where key = 'version'")
+                .fetch_one(&mut connection)
+                .await
+                .expect("failed to read from initialized connection");
+        assert_eq!(version, EXPECTED_VERSION);
+    }
 
     #[sqlx::test]
     async fn connect_with_correct_version(pool: SqlitePool) {
@@ -1935,8 +1998,14 @@ mod tests {
             .await
             .expect("failed to create run");
 
+        let backend = RunBackend::new(
+            "hpc",
+            &wdl::engine::config::BackendConfig::LsfApptainer {
+                config: Default::default(),
+            },
+        );
         assert!(
-            db.update_run_backend(run_id, "lsf_apptainer")
+            db.update_run_backend(run_id, &backend)
                 .await
                 .expect("failed to update backend")
         );
@@ -1952,12 +2021,12 @@ mod tests {
             .await
             .expect("failed to get run")
             .expect("run should exist");
-        assert_eq!(run.backend.as_deref(), Some("lsf_apptainer"));
+        assert_eq!(run.backend, Some(backend.to_json()));
         assert_eq!(run.transfer_totals.as_deref(), Some(totals));
 
         // Unknown runs are reported as not updated.
         assert!(
-            !db.update_run_backend(Uuid::new_v4(), "docker")
+            !db.update_run_backend(Uuid::new_v4(), &backend)
                 .await
                 .expect("failed to update backend")
         );

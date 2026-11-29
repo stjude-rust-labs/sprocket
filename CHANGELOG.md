@@ -2,8 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
-adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The `wdl` and
+`wdl-*` Rust crates and any separately released Python bindings follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). The `sprocket` executable and its root
+Rust library do not; executable compatibility is defined by the
+[Sprocket compatibility policy](COMPATIBILITY.md).
 
 ## Unreleased
 
@@ -11,6 +14,61 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
   only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
+* Added the Sprocket 1.x compatibility and deprecation policy
+  ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
+* Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
+  appends the selected task's or workflow's required inputs and their types to the help output
+  ([#1086](https://github.com/stjude-rust-labs/sprocket/issues/1086)).
+* Added the WDL 1.4 `exists` function from
+  [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780), gated by `feature_flags.wdl_1_4`
+  ([#1386](https://github.com/stjude-rust-labs/sprocket/pull/1386)).
+* Added the experimental WDL 1.4 postfix unwrap operator (`x!`), which converts an optional value to
+  its non-optional type and fails if the value is `None`. This implements
+  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777) and requires
+  `feature_flags.wdl_1_4 = true` ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* WDL `String` values now coerce to `Int`, `Float`, and `Boolean`, per
+  [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
+  ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+
+### Changed
+
+* SQLite connections now apply the 30-second lock-wait timeout before running initialization
+  statements, rather than using the five-second default during initialization
+  ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).
+* Module `exclude` patterns now remove files from content validation, hashing, signing, and imports.
+  Excluded test harnesses can remain beside module files and still run directly from a local
+  checkout ([#1188](https://github.com/stjude-rust-labs/sprocket/pull/1188)).
+
+### Fixed
+
+* Fixed WDL 1.4 workflows ignoring `hints { allow_nested_inputs: true }` (and
+  `meta { allowNestedInputs: true }`) during analysis and execution
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* Fixed an inverted WDL 1.3 version check in `wdl-analysis` so enum-only WDL 1.4 documents validate
+  cleanly, and empty WDL 1.0–1.2 documents no longer mention `enum`
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+
+## 0.34.1 - 2026-11-18
+
+### Security Fix
+
+* Fixed host-side shell injection through task environment values, input mount paths, and local
+  container image paths in the Slurm and LSF Apptainer/Singularity backends
+  ([GHSA-rhmr-gc89-f7vj](https://github.com/stjude-rust-labs/sprocket/security/advisories/GHSA-rhmr-gc89-f7vj)).
+
+### Changed
+
+* Each `apptainer.extra_args` entry is now passed as one literal argument, without shell expansion
+  or splitting. Configurations that relied on shell splitting must use separate entries for each
+  argument.
+
+## 0.34.0 - 2026-11-18
+
+### Added
+
+* The `backend` reported for runs and run metrics is an object with the configured `name` of the
+  execution backend, its `type`, and allowlisted, secret-free configuration `info`
+  ([#1395](https://github.com/stjude-rust-labs/sprocket/pull/1395)).
 * Execution metrics include backend-reported peak and average memory and cumulative CPU time when
   available. Local Docker containers sample these measurements every second by default; set
   `backends.<name>.resource_usage_interval = 0` to disable sampling. Docker Swarm sampling is
@@ -20,7 +78,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Sprocket version, and localization transfer volume as a data-movement proxy
   ([#1261](https://github.com/stjude-rust-labs/sprocket/pull/1261))
 * Added support for `0o`/`0O` octal and `0b`/`0B` binary integer literals in WDL 1.1 and later
-  documents from [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791).
+  documents from [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791)
+  ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
+* Task records now store the backend's ID for each attempt (`external_id`): the job ID for LSF and
+  Slurm, or the task ID for TES. The API returns it with each task
+  ([#1407](https://github.com/stjude-rust-labs/sprocket/pull/1407)).
+* Docker Swarm services and TES tasks collect a small cgroup-v2 fallback recording, used only when
+  no native usage was reported. Set `backends.<name>.cgroup_usage = false` to opt out of the
+  `/bin/sh` fallback wrapper. Unsupported environments leave usage unavailable
+  ([#1262](https://github.com/stjude-rust-labs/sprocket/pull/1262)).
+* Added opt-in TES resource usage reporting through
+  `backends.<name>.resource_usage_metadata = true`. It reads supported `TaskLog.metadata` keys,
+  including Planetary's sampled Kubernetes working-set memory and cumulative CPU time
+  ([#1263](https://github.com/stjude-rust-labs/sprocket/pull/1263)).
 
 ### Changed
 
@@ -42,13 +112,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   later documents, per [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791).
 * In WDL 1.1 and later, `read_int` and `read_float` accept the numeric forms defined by
   [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791), including an optional sign and
-  hexadecimal, octal, and binary forms, and reject legacy octal forms and non-finite values.
+  hexadecimal, octal, and binary forms, and reject legacy octal forms and non-finite values
+  ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
 
 ### Fixed
 
 * `test.enable_custom_assertions` is assigned a proper `false` default instead of being a required
   config entry ([#1343](https://github.com/stjude-rust-labs/sprocket/pull/1343)).
-* `read_json` now rejects files with trailing content after the JSON value.
+* `read_json` now rejects files with trailing content after the JSON value
+  ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
 * The `enum` keyword can now be used, like other reserved keywords, as an arbitrary key in
   `runtime`, `requirements`, `hints`, and `meta` sections, metadata objects, and `Object` literals,
   and as a member name (e.g., `task.meta.enum`), per
