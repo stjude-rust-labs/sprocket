@@ -46,6 +46,12 @@ Rust library do not; executable compatibility is defined by the
   runs share a call cache: call cache entries are now written to a temporary file and atomically
   renamed into place, and are read without taking a file lock
   ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* Concurrent runs that share an output directory no longer fail with `database is locked` while
+  creating session, run, and index records; these writes now retry
+  ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
+* Concurrent runs that index to the same name no longer fail while replacing index symlinks; each
+  symlink is now created under a temporary name and renamed into place
+  ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
 
 ## 0.34.1 - 2026-11-18
 

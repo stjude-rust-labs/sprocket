@@ -9,6 +9,7 @@ use std::str::FromStr;
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::anyhow;
+use anyhow::bail;
 use thiserror::Error;
 use uuid::Uuid;
 use wdl::engine::Outputs;
@@ -16,6 +17,7 @@ use wdl::engine::PrimitiveValue;
 use wdl::engine::Value;
 
 use crate::system::v1::db::Database;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::fs::OutputDirectory;
 use crate::system::v1::fs::RunDirectory;
 
@@ -88,22 +90,29 @@ impl fmt::Display for IndexPath {
 }
 
 /// Create or replace a symlink using relative paths for portability.
+///
+/// The symlink is created under a temporary name in the same directory and
+/// then renamed over `link`. Concurrent runs that index to the same name
+/// therefore replace each other's symlinks instead of failing because the link
+/// was created or removed between checking for it and replacing it.
+///
+/// Fails if `link` exists and is not a symlink.
 pub fn create_or_resymlink(link: &Path, target: &Path) -> Result<()> {
-    if link.exists() && link.is_symlink() {
-        std::fs::remove_file(link)
-            .or_else(|_| std::fs::remove_dir_all(link))
-            .map_err(|e| {
-                anyhow!(
-                    "failed to remove existing symlink `{}` ({})",
-                    link.display(),
-                    e
-                )
-            })?;
+    if let Ok(metadata) = std::fs::symlink_metadata(link)
+        && !metadata.file_type().is_symlink()
+    {
+        bail!(
+            "cannot create symlink `{link}`: the path exists and is not a symlink",
+            link = link.display()
+        );
     }
 
     let link_parent = link
         .parent()
         .ok_or_else(|| anyhow!("link path `{}` has no parent directory", link.display()))?;
+    let link_name = link
+        .file_name()
+        .ok_or_else(|| anyhow!("link path `{}` has no file name", link.display()))?;
 
     let relative_target = pathdiff::diff_paths(target, link_parent).ok_or_else(|| {
         anyhow!(
@@ -113,42 +122,76 @@ pub fn create_or_resymlink(link: &Path, target: &Path) -> Result<()> {
         )
     })?;
 
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(link_name);
+    temp_name.push(format!(".{}.tmp", Uuid::new_v4().simple()));
+    let temp = link_parent.join(temp_name);
+
+    create_symlink(&relative_target, target, &temp).map_err(|e| {
+        anyhow!(
+            "failed to create symlink `{}` -> `{}` ({})",
+            temp.display(),
+            relative_target.display(),
+            e
+        )
+    })?;
+
+    if let Err(e) = replace_symlink(&temp, link) {
+        let _ = remove_symlink(&temp);
+        bail!(
+            "failed to replace symlink `{}` -> `{}` ({})",
+            link.display(),
+            relative_target.display(),
+            e
+        );
+    }
+
+    Ok(())
+}
+
+/// Creates a symlink at `link` that points to `relative_target`.
+///
+/// `target` is the absolute path of the target; Windows uses it to choose
+/// between a file and a directory symlink.
+#[cfg_attr(unix, allow(unused_variables))]
+fn create_symlink(relative_target: &Path, target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(&relative_target, link).map_err(|e| {
-            anyhow!(
-                "failed to create symlink `{}` -> `{}` ({})",
-                link.display(),
-                relative_target.display(),
-                e
-            )
-        })?;
+        std::os::unix::fs::symlink(relative_target, link)
     }
 
     #[cfg(windows)]
     {
         if target.is_dir() {
-            std::os::windows::fs::symlink_dir(&relative_target, link).map_err(|e| {
-                anyhow!(
-                    "failed to create directory symlink `{}` -> `{}` ({})",
-                    link.display(),
-                    relative_target.display(),
-                    e
-                )
-            })?;
+            std::os::windows::fs::symlink_dir(relative_target, link)
         } else {
-            std::os::windows::fs::symlink_file(&relative_target, link).map_err(|e| {
-                anyhow!(
-                    "failed to create file symlink `{}` -> `{}` ({})",
-                    link.display(),
-                    relative_target.display(),
-                    e
-                )
-            })?;
+            std::os::windows::fs::symlink_file(relative_target, link)
         }
     }
+}
 
-    Ok(())
+/// Renames the symlink at `from` over the symlink at `to`.
+///
+/// On Unix the rename atomically replaces `to`. Windows cannot rename over a
+/// directory symlink, so if the first rename fails and `to` is a symlink, it
+/// is removed and the rename is tried again.
+fn replace_symlink(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) => match std::fs::symlink_metadata(to) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                remove_symlink(to)?;
+                std::fs::rename(from, to)
+            }
+            _ => Err(e),
+        },
+    }
+}
+
+/// Removes a symlink to a file or a directory.
+fn remove_symlink(path: &Path) -> std::io::Result<()> {
+    // Windows removes directory symlinks with `remove_dir`
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
 }
 
 /// Resolves a run output path to an absolute path.
@@ -210,8 +253,7 @@ async fn symlink_and_log(
         )
     })?;
 
-    db.create_index_log_entry(run_id, &relative_link, relative_target)
-        .await?;
+    retry_on_lock(|| db.create_index_log_entry(run_id, &relative_link, relative_target)).await?;
 
     Ok(())
 }
@@ -479,5 +521,89 @@ mod tests {
             "./project".parse::<IndexPath>(),
             Err(IndexPathError::NotNormalized(_))
         ));
+    }
+
+    /// Returns the names of the entries in `dir`, sorted.
+    #[cfg(unix)]
+    fn entry_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_replaces_existing_and_dangling_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.txt");
+        let second = dir.path().join("second.txt");
+        std::fs::write(&first, "first").unwrap();
+        std::fs::write(&second, "second").unwrap();
+
+        let index = dir.path().join("index");
+        std::fs::create_dir(&index).unwrap();
+        let link = index.join("out.txt");
+
+        create_or_resymlink(&link, &first).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "first");
+
+        create_or_resymlink(&link, &second).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "second");
+
+        // A dangling link is replaced too
+        std::fs::remove_file(&second).unwrap();
+        create_or_resymlink(&link, &first).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "first");
+
+        assert_eq!(entry_names(&index), ["out.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_does_not_replace_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&target, "target").unwrap();
+        std::fs::write(&link, "existing").unwrap();
+
+        let error = create_or_resymlink(&link, &target).unwrap_err();
+        assert!(error.to_string().contains("is not a symlink"), "{error}");
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "existing");
+        assert_eq!(entry_names(dir.path()), ["link.txt", "target.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_tolerates_concurrent_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let targets: Vec<_> = (0..8)
+            .map(|i| {
+                let target = dir.path().join(format!("target{i}.txt"));
+                std::fs::write(&target, i.to_string()).unwrap();
+                target
+            })
+            .collect();
+
+        let index = dir.path().join("index");
+        std::fs::create_dir(&index).unwrap();
+        let link = index.join("out.txt");
+
+        std::thread::scope(|scope| {
+            for target in &targets {
+                let link = &link;
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        create_or_resymlink(link, target).unwrap();
+                    }
+                });
+            }
+        });
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(entry_names(&index), ["out.txt"]);
     }
 }

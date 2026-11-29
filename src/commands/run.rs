@@ -78,6 +78,7 @@ use crate::log_output;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::RunBackend;
 use crate::system::v1::db::SprocketCommand;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::exec::HeartbeatGuard;
 use crate::system::v1::exec::RunContext;
 use crate::system::v1::exec::Target;
@@ -1432,7 +1433,7 @@ async fn setup_run_context(
         .relative_path()
         .to_str()
         .context("run directory path is not valid UTF-8")?;
-    db.update_run_directory(run_id, run_dir_str)
+    retry_on_lock(|| db.update_run_directory(run_id, run_dir_str))
         .await
         .context("failed to update run directory")?;
 
