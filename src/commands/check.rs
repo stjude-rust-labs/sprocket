@@ -222,11 +222,13 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
     for rule in &args.common.warn {
         rules_config.set_severity(rule, RuleSeverity::Warning);
     }
+    for exception in disabled {
+        rules_config.set_severity(&exception, RuleSeverity::Off);
+    }
 
     let results = Analysis::default()
         .extend_sources(sources)
-        .extend_exceptions(disabled)
-        .rules_config(rules_config)
+        .rules_config(rules_config.clone())
         .linting(lint)
         .fallback_version(config.common.wdl.fallback_version.into())
         .modules_config(config.modules.clone())
@@ -389,6 +391,19 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
         let mut groups = std::collections::BTreeMap::new();
         let mut stale_count = 0usize;
         for entry in matcher.stale_entries() {
+            if (!lint && wdl::lint::ALL_RULE_IDS.contains(&entry.rule()))
+                || rules_config
+                    .severity(entry.rule())
+                    .is_some_and(|severity| severity == RuleSeverity::Off)
+            {
+                // <https://github.com/stjude-rust-labs/sprocket/issues/1378>:
+                //
+                // Don't report stale entries for:
+                // * Excepted rules
+                // * Or lint rules generally if we aren't linting
+                continue;
+            }
+
             debug!(
                 rule = entry.rule(),
                 path = entry.path(),

@@ -45,6 +45,8 @@ Rust library do not; executable compatibility is defined by the
 * Fixed an inverted WDL 1.3 version check in `wdl-analysis` so enum-only WDL 1.4 documents validate
   cleanly, and empty WDL 1.0–1.2 documents no longer mention `enum`
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* `check` will no longer report stale entries for baselines generated with `lint` or excepted rules
+  ([#1458](https://github.com/stjude-rust-labs/sprocket/pull/1458)).
 
 ## 0.34.1 - 2026-11-18
 
