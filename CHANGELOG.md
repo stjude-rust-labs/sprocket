@@ -38,9 +38,17 @@ Rust library do not; executable compatibility is defined by the
 * Module `exclude` patterns now remove files from content validation, hashing, signing, and imports.
   Excluded test harnesses can remain beside module files and still run directly from a local
   checkout ([#1188](https://github.com/stjude-rust-labs/sprocket/pull/1188)).
+* Relative `File` and `Directory` paths in workflows now resolve against the directory of the
+  document that contains the expression, as described in
+  [`openwdl/wdl#788`](https://github.com/openwdl/wdl/pull/788). Paths passed to an imported task or
+  workflow are no longer resolved against the imported document
+  ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
 
 ### Fixed
 
+* `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
+  recognized fields instead of silently skipping it and exiting successfully
+  ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).
 * Fixed WDL 1.4 workflows ignoring `hints { allow_nested_inputs: true }` (and
   `meta { allowNestedInputs: true }`) during analysis and execution
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
