@@ -1,0 +1,7 @@
+error: unknown name `missing`
+  ┌─ child.wdl:4:17
+  │
+4 │     Int count = missing
+  │                 ^^^^^^^
+
+error: aborting due to previous 1 error

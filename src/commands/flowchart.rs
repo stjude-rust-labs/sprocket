@@ -7,6 +7,7 @@ use std::fmt;
 use anyhow::Context;
 use anyhow::anyhow;
 use clap::ValueEnum;
+use nonempty::NonEmpty;
 use wdl::ast::Ast;
 use wdl::ast::AstNode as _;
 use wdl::ast::AstToken as _;
@@ -15,8 +16,8 @@ use wdl::diagnostics::Mode;
 use wdl::diagnostics::emit_diagnostics;
 
 use crate::Config;
+use crate::analysis::Analysis;
 use crate::analysis::Source;
-use crate::analysis::analyze_singular_source;
 use crate::commands::CommandError;
 use crate::commands::CommandResult;
 
@@ -68,30 +69,55 @@ pub struct Args {
 /// Runs the `dev flowchart` subcommand.
 pub async fn flowchart(args: Args, config: &Config, colorize: bool) -> CommandResult<()> {
     let report_mode = args.report_mode.unwrap_or_default();
-    let document = analyze_singular_source(
-        &args.source,
-        config.common.wdl.fallback_version.into(),
-        config.modules.clone(),
-        config.common.wdl.feature_flags,
-        config.common.ignore_filename(),
-        report_mode,
-        colorize,
-    )
-    .await
-    .map_err(CommandError::from)?;
-
-    let errors: Vec<_> = document
-        .diagnostics()
-        .filter(|d| d.severity() == Severity::Error)
-        .collect();
-
-    if !errors.is_empty() {
-        let path = document.path().to_string();
-        let source = document.root().text().to_string();
-        emit_diagnostics(&path, &source, errors, report_mode, colorize)
-            .context("failed to emit diagnostics")?;
-        return Err(anyhow!("source contains analysis errors").into());
+    if !args.source.is_singular() {
+        return Err(anyhow!("source must be a single document").into());
     }
+
+    let results = Analysis::default()
+        .add_source(args.source.clone())
+        .fallback_version(config.common.wdl.fallback_version.into())
+        .modules_config(config.modules.clone())
+        .feature_flags(config.common.wdl.feature_flags)
+        .ignore_filename(config.common.ignore_filename())
+        .run(report_mode, colorize)
+        .await
+        .map_err(CommandError::from)?;
+
+    // SAFETY: the source was added to the analysis, so it must be in the
+    // results.
+    let root = results.filter(&[&args.source]).next().unwrap();
+    if let Some(e) = root.error() {
+        return Err(NonEmpty::new(e.clone()).into());
+    }
+
+    // Errors in imported documents are reported too, as rendering expands
+    // workflows from those documents.
+    let mut errors = 0;
+    for result in results.as_slice() {
+        let document = result.document();
+        let diagnostics: Vec<_> = document
+            .diagnostics()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect();
+
+        if !diagnostics.is_empty() {
+            errors += diagnostics.len();
+            let path = document.path().to_string();
+            let source = document.root().text().to_string();
+            emit_diagnostics(&path, &source, diagnostics, report_mode, colorize)
+                .context("failed to emit diagnostics")?;
+        }
+    }
+
+    if errors > 0 {
+        return Err(anyhow!(
+            "aborting due to previous {errors} error{s}",
+            s = if errors == 1 { "" } else { "s" }
+        )
+        .into());
+    }
+
+    let document = root.document();
 
     let local_workflows = document.local_workflows().count();
     if local_workflows == 0 {
@@ -117,7 +143,7 @@ pub async fn flowchart(args: Args, config: &Config, colorize: bool) -> CommandRe
     };
 
     let diagram = match args.kind {
-        FlowchartType::Mermaid => mermaid::render(&workflow, &document, args.depth),
+        FlowchartType::Mermaid => mermaid::render(&workflow, document, args.depth),
     };
     println!("{diagram}");
     Ok(())
