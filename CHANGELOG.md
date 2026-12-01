@@ -30,6 +30,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* `sprocket format` allows blank lines in more contexts
+  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).
@@ -44,6 +46,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* `sprocket format` ignores blank lines within "fit or split blocks" (e.g. if-then-else constructs)
+  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
   recognized fields instead of silently skipping it and exiting successfully
   ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).
