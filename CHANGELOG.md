@@ -39,6 +39,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
+  recognized fields instead of silently skipping it and exiting successfully
+  ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).
 * Fixed WDL 1.4 workflows ignoring `hints { allow_nested_inputs: true }` (and
   `meta { allowNestedInputs: true }`) during analysis and execution
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
