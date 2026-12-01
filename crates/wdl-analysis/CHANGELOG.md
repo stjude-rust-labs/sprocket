@@ -23,6 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797). Invalid values are no longer
   reported by static analysis and instead fail during evaluation
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* `Analyzer::add_documents()` to add multiple documents at once
+  ([#1346](https://github.com/stjude-rust-labs/sprocket/pull/1346)).
 
 ### Fixed
 
