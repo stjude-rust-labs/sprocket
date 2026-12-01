@@ -370,6 +370,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signal_with_no_runs_shuts_down() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut config = Config::default();
+        config.server.engine.output_dir = temp.path().join("runs");
+        config.server.engine.failure_mode = FailureMode::Slow;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let (signal, signals) = mpsc::channel(1);
+        let server = tokio::spawn(serve(
+            config,
+            Mode::default(),
+            CommandOutput::new(false),
+            listener,
+            signals,
+        ));
+
+        signal.send(()).await?;
+        tokio::time::timeout(Duration::from_secs(30), server).await???;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn signals_drain_then_cancel_runs() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
@@ -416,7 +438,17 @@ mod tests {
                         .to_string(),
                 )
         };
-        let run = json(submit()).await?;
+        // If the server stopped, its error explains the failed request.
+        let run = match json(submit()).await {
+            Ok(run) => run,
+            Err(e) if server.is_finished() => {
+                bail!(
+                    "server stopped ({:?}); request failed: {e:#}",
+                    server.await?
+                )
+            }
+            Err(e) => return Err(e),
+        };
         let id: uuid::Uuid = run["uuid"].as_str().unwrap().parse()?;
         let tasks_url = format!("{base}{}?status=running", paths::list_run_tasks(id));
         let info_url = format!("{base}{}", paths::SERVER_INFO);

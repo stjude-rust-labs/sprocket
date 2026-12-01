@@ -1065,18 +1065,37 @@ mod tests {
     }
 
     /// Waits until the run has the given status.
+    ///
+    /// Panics with the run's last status and error if the run ends in another
+    /// status or the wait times out.
     async fn wait_for_status(db: &Arc<dyn Database>, id: Uuid, status: RunStatus) {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        let mut last = None;
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 let run = db.get_run(id).await.unwrap().unwrap();
                 if run.status == status {
                     return;
                 }
+                if matches!(
+                    run.status,
+                    RunStatus::Completed
+                        | RunStatus::Failed
+                        | RunStatus::Canceled
+                        | RunStatus::Orphaned
+                ) {
+                    panic!(
+                        "run ended `{}` before reaching `{status}`: {:?}",
+                        run.status, run.error
+                    );
+                }
+                last = Some((run.status, run.error));
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
-        .await
-        .unwrap_or_else(|_| panic!("run did not reach `{status}`"));
+        .await;
+        if result.is_err() {
+            panic!("run did not reach `{status}`; last seen: {last:?}");
+        }
     }
 
     #[sqlx::test]

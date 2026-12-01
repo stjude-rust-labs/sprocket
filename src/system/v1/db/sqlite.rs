@@ -1,7 +1,6 @@
 //! SQLite database implementation.
 
 use std::path::Path;
-use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -34,9 +33,6 @@ const DEFAULT_PAGE_SIZE: i64 = 100;
 
 /// Default offset for pagination.
 const DEFAULT_OFFSET: i64 = 0;
-
-/// SQLite connection string prefix.
-const SQLITE_CONNECTION_PREFIX: &str = "sqlite:";
 
 /// Store temporary tables and indices in memory for faster operations.
 const SQLITE_TEMP_STORE: &str = "memory";
@@ -86,8 +82,10 @@ impl SqliteDatabase {
             std::fs::create_dir_all(parent)?;
         }
 
-        let database_url = format!("{}//{}", SQLITE_CONNECTION_PREFIX, path.display());
-        let options = SqliteConnectOptions::from_str(&database_url)?
+        // Pass the path directly: in a URL, characters such as `?` and `#` (for
+        // example, in a Windows `\\?\` path) would be read as URL syntax.
+        let options = SqliteConnectOptions::new()
+            .filename(path)
             .create_if_missing(true)
             // Keep the rollback journal between commits to reduce filesystem
             // metadata operations. Avoid WAL because independent processes
@@ -2230,6 +2228,24 @@ mod tests {
         let task = db.get_task("t").await.expect("failed to get task");
         assert_eq!(task.status, TaskStatus::Initializing);
         assert!(task.started_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn new_opens_path_with_url_characters() {
+        // A canonical Windows path starts with `\\?\`. Windows file names can't
+        // contain `?`, so only Unix uses one in a directory name.
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let name = if cfg!(windows) { "a#b" } else { "a?b#c" };
+        let path = dir
+            .path()
+            .canonicalize()
+            .expect("failed to canonicalize temp dir")
+            .join(name)
+            .join("sprocket.db");
+        SqliteDatabase::new(&path)
+            .await
+            .expect("failed to create database");
+        assert!(path.exists(), "database should be at `{}`", path.display());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
