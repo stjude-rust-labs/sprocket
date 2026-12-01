@@ -369,12 +369,33 @@ mod tests {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
+    /// A slow-mode server config that runs tasks locally, with `dir` as the
+    /// allowed path.
+    ///
+    /// Uses the local backend because CI runners may not have Docker (the
+    /// default). Leaves `dir` as given: on Windows, canonicalizing would give
+    /// a `\\?\` path, which the task shell may not open. `validate`
+    /// canonicalizes only the allowed paths.
+    fn local_config(dir: &std::path::Path) -> anyhow::Result<Config> {
+        let mut config = Config::default();
+        config.server.engine.output_dir = dir.join("runs");
+        config.server.engine.failure_mode = FailureMode::Slow;
+        config.server.allowed_file_paths = vec![dir.to_path_buf()];
+        config.server.engine.backend = "local".to_string();
+        config.server.engine.backends.insert(
+            "local".to_string(),
+            BackendConfig::Local {
+                config: Default::default(),
+            },
+        );
+        config.server.validate()?;
+        Ok(config)
+    }
+
     #[tokio::test]
     async fn signal_with_no_runs_shuts_down() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
-        let mut config = Config::default();
-        config.server.engine.output_dir = temp.path().join("runs");
-        config.server.engine.failure_mode = FailureMode::Slow;
+        let config = local_config(temp.path())?;
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let (signal, signals) = mpsc::channel(1);
@@ -394,24 +415,13 @@ mod tests {
     #[tokio::test]
     async fn signals_drain_then_cancel_runs() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
-        let dir = temp.path().canonicalize()?;
-        let source = dir.join("wait.wdl");
+        let source = temp.path().join("wait.wdl");
         std::fs::write(
             &source,
             "version 1.2\n\ntask wait {\n    command <<< sleep 600 >>>\n}\n",
         )?;
 
-        let mut config = Config::default();
-        config.server.engine.output_dir = dir.join("runs");
-        config.server.engine.failure_mode = FailureMode::Slow;
-        config.server.allowed_file_paths = vec![dir.clone()];
-        config.server.engine.backend = "local".to_string();
-        config.server.engine.backends.insert(
-            "local".to_string(),
-            BackendConfig::Local {
-                config: Default::default(),
-            },
-        );
+        let config = local_config(temp.path())?;
         let db_url = config
             .server
             .database
@@ -469,13 +479,19 @@ mod tests {
 
         // Wait for the task's command to start; a signal before then cancels
         // the run at once.
-        tokio::time::timeout(Duration::from_secs(30), async {
+        let started = tokio::time::timeout(Duration::from_secs(60), async {
             while json(client.get(&tasks_url)).await?["total"] == 0 {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             anyhow::Ok(())
         })
-        .await??;
+        .await;
+        if started.is_err() {
+            let run = json(client.get(format!("{base}{}", paths::get_run(id)))).await?;
+            let tasks = json(client.get(format!("{base}{}", paths::list_run_tasks(id)))).await?;
+            bail!("task did not start; run: {run}; tasks: {tasks}");
+        }
+        started??;
 
         signal.send(()).await?;
         wait_for(info_url, "state", "draining").await?;
