@@ -1,4 +1,6 @@
-Renders a WDL workflow as a diagram
+Renders a WDL workflow as a diagram.
+
+Edges point from a statement to the statements that depend on it. A dashed edge into a conditional or scatter means that only its body uses the dependency.
 
 Usage: sprocket dev flowchart [OPTIONS] <SOURCE>
 

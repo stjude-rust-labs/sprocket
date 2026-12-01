@@ -171,6 +171,10 @@ pub enum DevCommands {
     /// Document a workspace.
     Doc(doc::Args),
     /// Renders a WDL workflow as a diagram.
+    ///
+    /// Edges point from a statement to the statements that depend on it. A
+    /// dashed edge into a conditional or scatter means that only its body uses
+    /// the dependency.
     Flowchart(flowchart::Args),
     /// Generates a container image lock file.
     Lock(lock::Args),

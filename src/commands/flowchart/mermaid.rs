@@ -7,17 +7,24 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+use indexmap::IndexMap;
 use indexmap::IndexSet;
 use petgraph::Direction;
+use petgraph::graph::DiGraph;
+use petgraph::graph::NodeIndex;
 use wdl::analysis::Diagnostics;
 use wdl::analysis::Document;
+use wdl::analysis::document::MaybeImported;
 use wdl::analysis::eval::v1::WorkflowGraphBuilder;
 use wdl::analysis::eval::v1::WorkflowGraphNode;
 use wdl::ast::Ast;
 use wdl::ast::AstNode as _;
 use wdl::ast::AstToken as _;
+use wdl::ast::SyntaxKind;
 use wdl::ast::SyntaxNode;
 use wdl::ast::v1::ConditionalStatementClauseKind;
+use wdl::ast::v1::Expr;
+use wdl::ast::v1::NameRefExpr;
 use wdl::ast::v1::WorkflowDefinition;
 use wdl::ast::v1::WorkflowStatement;
 
@@ -102,7 +109,7 @@ struct MermaidCtx {
     /// Current recursion depth.
     current_depth: usize,
     /// Dependencies between visible workflow statements.
-    dependencies: HashMap<SyntaxNode, IndexSet<SyntaxNode>>,
+    dependencies: HashMap<SyntaxNode, IndexMap<SyntaxNode, DependencyKind>>,
     /// Entry and exit points emitted for each visible workflow statement.
     emitted: HashMap<SyntaxNode, Rendered>,
 }
@@ -200,12 +207,16 @@ impl MermaidCtx {
                 .get(target)
                 .into_iter()
                 .flatten()
-                .filter(|dep| keys.contains(*dep))
+                .filter(|(dep, _)| keys.contains(*dep))
                 .collect();
 
-            for dependency in deps_in_keys {
+            for (dependency, kind) in deps_in_keys {
                 let Some(source) = self.emitted.get(dependency) else {
                     continue;
+                };
+                let style = match kind {
+                    DependencyKind::Direct => EdgeStyle::Solid,
+                    DependencyKind::Body => EdgeStyle::Dashed,
                 };
                 for exit in &source.exits {
                     emit_edge(
@@ -214,6 +225,7 @@ impl MermaidCtx {
                         &exit.id,
                         &rendered.entry,
                         exit.label.as_deref(),
+                        style,
                     );
                 }
                 depended_on.insert(dependency.clone());
@@ -257,7 +269,14 @@ impl MermaidCtx {
                 if let Some(key) = statement_key(stmt) {
                     self.emitted.insert(key, rendered.clone());
                 }
-                emit_edge(out, indent, diamond_id, &rendered.entry, Some(labels.edge));
+                emit_edge(
+                    out,
+                    indent,
+                    diamond_id,
+                    &rendered.entry,
+                    Some(labels.edge),
+                    EdgeStyle::Solid,
+                );
                 rendered.exits
             }
             _ => {
@@ -268,6 +287,7 @@ impl MermaidCtx {
                     diamond_id,
                     &subgraph.group_id,
                     Some(labels.edge),
+                    EdgeStyle::Solid,
                 );
                 if subgraph.exits.is_empty() {
                     vec![Exit::unlabeled(subgraph.group_id)]
@@ -301,10 +321,10 @@ impl MermaidCtx {
                     });
 
                 let callee_doc_and_wf = match names.as_slice() {
-                    [ns, callable] => doc.namespace(ns).and_then(|n| {
-                        resolve_workflow_local(n.document(), callable).map(|wf| (n.document(), wf))
-                    }),
-                    [callable] => resolve_workflow_local(doc, callable).map(|wf| (doc, wf)),
+                    [ns, callable] => doc
+                        .namespace(ns)
+                        .and_then(|n| resolve_workflow(n.document(), callable)),
+                    [callable] => resolve_workflow(doc, callable),
                     _ => None,
                 };
 
@@ -338,7 +358,14 @@ impl MermaidCtx {
                 let subgraph =
                     self.emit_subgraph(&format!("scatter ({var})"), &body, doc, out, indent);
 
-                emit_edge(out, indent, &procs_id, &subgraph.group_id, None);
+                emit_edge(
+                    out,
+                    indent,
+                    &procs_id,
+                    &subgraph.group_id,
+                    None,
+                    EdgeStyle::Solid,
+                );
 
                 Rendered {
                     entry: procs_id,
@@ -371,11 +398,11 @@ impl MermaidCtx {
                         let edge_label = match clause.kind() {
                             ConditionalStatementClauseKind::If => clause
                                 .expr()
-                                .map(|e| format!("if {}", escape(&e.inner().to_string())))
+                                .map(|e| format!("if {}", expr_label(&e)))
                                 .unwrap_or_else(|| "if".to_owned()),
                             ConditionalStatementClauseKind::ElseIf => clause
                                 .expr()
-                                .map(|e| format!("else if {}", escape(&e.inner().to_string())))
+                                .map(|e| format!("else if {}", expr_label(&e)))
                                 .unwrap_or_else(|| "else if".to_owned()),
                             ConditionalStatementClauseKind::Else => "else".to_owned(),
                         };
@@ -407,7 +434,7 @@ impl MermaidCtx {
                     let condition = clauses
                         .first()
                         .and_then(|c| c.expr())
-                        .map(|e| escape(&e.inner().to_string()))
+                        .map(|e| expr_label(&e))
                         .unwrap_or_default();
 
                     // SAFETY: `write!` on `String` never fails.
@@ -512,38 +539,85 @@ impl MermaidCtx {
     }
 }
 
+/// The line style of an edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EdgeStyle {
+    /// A solid line.
+    Solid,
+    /// A dashed line.
+    ///
+    /// Used when only the body of a conditional or scatter uses the
+    /// dependency.
+    Dashed,
+}
+
 /// Emits a single directed edge, with an optional label.
 ///
 /// Labels are quoted so that characters such as `|` do not end the label
 /// early. Callers must pass labels that are already escaped.
-fn emit_edge(out: &mut String, indent: &str, from: &str, to: &str, label: Option<&str>) {
+fn emit_edge(
+    out: &mut String,
+    indent: &str,
+    from: &str,
+    to: &str,
+    label: Option<&str>,
+    style: EdgeStyle,
+) {
+    let arrow = match style {
+        EdgeStyle::Solid => "-->",
+        EdgeStyle::Dashed => "-.->",
+    };
+
     // SAFETY: `write!` on `String` never fails.
     if let Some(lbl) = label {
-        writeln!(out, "{indent}{from} -->|\"{lbl}\"| {to}").unwrap();
+        writeln!(out, "{indent}{from} {arrow}|\"{lbl}\"| {to}").unwrap();
     } else {
-        writeln!(out, "{indent}{from} --> {to}").unwrap();
+        writeln!(out, "{indent}{from} {arrow} {to}").unwrap();
     }
 }
 
-/// Attempts to find a workflow by name in a document's AST.
-fn resolve_workflow_local(doc: &Document, name: &str) -> Option<WorkflowDefinition> {
-    // Only expand if the analysis confirms it is a workflow (not a task).
-    doc.local_workflow_by_name(name)?;
-
-    // SAFETY: the analysis confirmed a workflow exists in this document, so
-    // the AST must be V1; a non-V1 AST cannot produce a workflow entry.
-    let Ast::V1(v1) = doc.root().ast() else {
-        unreachable!()
+/// Finds the definition of a workflow in scope of a document by name.
+///
+/// Workflows brought into scope by a member import (including aliased ones)
+/// resolve to their definition in the document that defines them. Returns
+/// `None` when the name does not refer to a workflow (e.g., it is a task).
+fn resolve_workflow<'a>(
+    doc: &'a Document,
+    name: &str,
+) -> Option<(&'a Document, WorkflowDefinition)> {
+    let (doc, name) = match doc.workflow_by_name(name)? {
+        MaybeImported::Local(_) => (doc, name),
+        MaybeImported::Imported(workflow) => (workflow.document(), workflow.name()),
     };
 
-    v1.workflows().find(|w| w.name().text() == name)
+    let Ast::V1(v1) = doc.root().ast() else {
+        return None;
+    };
+
+    v1.workflows()
+        .find(|w| w.name().text() == name)
+        .map(|w| (doc, w))
+}
+
+/// How a statement depends on another statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DependencyKind {
+    /// The statement itself references the dependency.
+    ///
+    /// For a conditional or scatter, the reference is in a condition or in
+    /// the scattered expression.
+    Direct,
+    /// Only the body of a conditional or scatter references the dependency.
+    Body,
 }
 
 /// Builds dependencies between visible statements from the evaluation graph.
 fn build_dependencies(
     workflow: &WorkflowDefinition,
     doc: &Document,
-) -> HashMap<SyntaxNode, IndexSet<SyntaxNode>> {
+) -> HashMap<SyntaxNode, IndexMap<SyntaxNode, DependencyKind>> {
+    // Analysis has already reported any diagnostics for the workflow, so any
+    // produced while building the graph again are ignored.
     let mut diagnostics = Diagnostics::default();
     let graph = WorkflowGraphBuilder::default().build(
         workflow,
@@ -551,22 +625,42 @@ fn build_dependencies(
         |_| false,
         |name| doc.struct_by_name(name).is_some() || doc.enum_by_name(name).is_some(),
     );
-    debug_assert!(
-        diagnostics.is_empty(),
-        "the analyzed workflow should produce a valid evaluation graph"
-    );
 
-    let mut dependencies = HashMap::<_, IndexSet<_>>::new();
+    let mut names = HashMap::<_, Vec<_>>::new();
+    for index in graph.node_indices() {
+        let name = match &graph[index] {
+            WorkflowGraphNode::Input(decl) | WorkflowGraphNode::Decl(decl) => decl.name(),
+            WorkflowGraphNode::Call(call) => match call
+                .alias()
+                .map(|a| a.name())
+                .or_else(|| call.target().names().last())
+            {
+                Some(name) => name,
+                None => continue,
+            },
+            _ => continue,
+        };
+        names.entry(name.text().to_owned()).or_default().push(index);
+    }
+
+    let mut dependencies = HashMap::<_, IndexMap<_, _>>::new();
     for target_index in graph.node_indices() {
         let target_node = &graph[target_index];
-        if !matches!(
-            target_node,
-            WorkflowGraphNode::Call(_)
-                | WorkflowGraphNode::Conditional(..)
-                | WorkflowGraphNode::Scatter(..)
-        ) {
-            continue;
-        }
+        let direct = match target_node {
+            WorkflowGraphNode::Call(_) => None,
+            WorkflowGraphNode::Conditional(statement, _) => Some(direct_references(
+                &graph,
+                &names,
+                statement.clauses().filter_map(|c| c.expr()),
+            )),
+            WorkflowGraphNode::Scatter(statement, _) => Some(direct_references(
+                &graph,
+                &names,
+                std::iter::once(statement.expr()),
+            )),
+            _ => continue,
+        };
+
         let target = target_node.inner().clone();
         let mut pending: Vec<_> = graph
             .neighbors_directed(target_index, Direction::Incoming)
@@ -587,10 +681,15 @@ fn build_dependencies(
                     | WorkflowGraphNode::ConditionalClause(..)
             ) && source_node.inner() != &target
             {
+                let source = source_node.inner();
+                let kind = match &direct {
+                    Some(direct) if !direct.contains(source) => DependencyKind::Body,
+                    _ => DependencyKind::Direct,
+                };
                 dependencies
                     .entry(target.clone())
                     .or_default()
-                    .insert(source_node.inner().clone());
+                    .insert(source.clone(), kind);
             } else {
                 pending.extend(graph.neighbors_directed(source_index, Direction::Incoming));
             }
@@ -600,9 +699,65 @@ fn build_dependencies(
     dependencies
 }
 
+/// Gets the syntax nodes that the given expressions reference.
+///
+/// References to declarations are followed to the nodes the declarations
+/// reference in turn. The ancestors of each referenced node are included, so
+/// a statement is referenced when anything within it is.
+fn direct_references(
+    graph: &DiGraph<WorkflowGraphNode, ()>,
+    names: &HashMap<String, Vec<NodeIndex>>,
+    exprs: impl Iterator<Item = Expr>,
+) -> HashSet<SyntaxNode> {
+    let mut pending: Vec<_> = exprs
+        .flat_map(|expr| expr.inner().descendants().collect::<Vec<_>>())
+        .filter_map(NameRefExpr::cast)
+        .filter_map(|name| names.get(name.name().text()))
+        .flatten()
+        .copied()
+        .collect();
+    let mut visited = HashSet::new();
+    let mut references = HashSet::new();
+
+    while let Some(index) = pending.pop() {
+        if !visited.insert(index) {
+            continue;
+        }
+
+        let node = &graph[index];
+        for ancestor in node.inner().ancestors() {
+            if !references.insert(ancestor) {
+                break;
+            }
+        }
+        if matches!(
+            node,
+            WorkflowGraphNode::Input(_) | WorkflowGraphNode::Decl(_)
+        ) {
+            pending.extend(graph.neighbors_directed(index, Direction::Incoming));
+        }
+    }
+
+    references
+}
+
 /// Gets the syntax node that identifies a visible workflow statement.
 fn statement_key(statement: &WorkflowStatement) -> Option<SyntaxNode> {
     (!matches!(statement, WorkflowStatement::Declaration(_))).then(|| statement.inner().clone())
+}
+
+/// Formats an expression for use inside a quoted `Mermaid` label.
+///
+/// Comments within the expression are omitted.
+fn expr_label(expr: &Expr) -> String {
+    let text: String = expr
+        .inner()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() != SyntaxKind::Comment)
+        .map(|token| token.text().to_owned())
+        .collect();
+    escape(&text)
 }
 
 /// Escapes text for use inside a quoted `Mermaid` label.

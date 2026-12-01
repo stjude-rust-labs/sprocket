@@ -1,3 +1,5 @@
+use wdl::analysis::FeatureFlags;
+
 use super::*;
 use crate::analysis::Source;
 use crate::analysis::analyze_singular_source;
@@ -40,7 +42,7 @@ impl TestContext {
             &source,
             None,
             Default::default(),
-            Default::default(),
+            FeatureFlags::default().with_wdl_1_4(),
             None,
             Default::default(),
             false,
@@ -581,4 +583,126 @@ workflow test {
 
     // Direct "no" branch from the diamond -> `consume`
     assert!(diagram.contains("n0 -->|\"no\"| n4"));
+}
+
+/// A WDL 1.4 document with a workflow to import by member.
+const MEMBER_IMPORT_CHILD: &str = r#"version 1.4
+task noop {
+    command <<< echo noop >>>
+}
+
+workflow child {
+    call noop
+}
+"#;
+
+#[tokio::test]
+async fn expands_workflows_imported_by_member() {
+    let source = r#"version 1.4
+import { child } from "child.wdl"
+
+workflow root {
+    call child
+}
+"#;
+
+    let diagram = TestContext::new(source.into())
+        .with_dependency("child.wdl".into(), MEMBER_IMPORT_CHILD.into())
+        .render(None)
+        .await;
+
+    assert!(diagram.contains("subgraph n0[\"child\"]"));
+    assert!(diagram.contains("n1[\"noop\"]"));
+}
+
+#[tokio::test]
+async fn expands_workflows_imported_by_aliased_member() {
+    let source = r#"version 1.4
+import { child as kid } from "child.wdl"
+
+workflow root {
+    call kid
+}
+"#;
+
+    let diagram = TestContext::new(source.into())
+        .with_dependency("child.wdl".into(), MEMBER_IMPORT_CHILD.into())
+        .render(None)
+        .await;
+
+    assert!(diagram.contains("subgraph n0[\"kid\"]"));
+    assert!(diagram.contains("n1[\"noop\"]"));
+}
+
+#[tokio::test]
+async fn omits_comments_from_condition_labels() {
+    let source = r#"version 1.0
+task noop {
+    command <<< echo noop >>>
+}
+
+workflow root {
+    input {
+        Boolean paired
+        Int read_length
+    }
+
+    if (paired  # only paired reads
+        && read_length > 50) {
+        call noop
+    }
+}
+"#;
+
+    let diagram = TestContext::new(source.into()).render(None).await;
+
+    assert!(diagram.contains("n0{\"paired #amp;#amp; read_length #gt; 50\"}"));
+}
+
+#[tokio::test]
+async fn dashes_dependencies_used_only_in_bodies() {
+    let source = r#"version 1.0
+task produce {
+    command <<< echo value >>>
+
+    output {
+        Boolean flag = true
+        Array[Int] items = [1]
+    }
+}
+
+task consume {
+    input {
+        Boolean value = true
+    }
+
+    command <<< echo value >>>
+}
+
+workflow root {
+    call produce as index
+    call produce as decide
+
+    Boolean run_extra = decide.flag
+
+    if (run_extra) {
+        call consume as aligned { input: value = index.flag }
+    }
+
+    scatter (item in index.items) {
+        call consume as scattered { input: value = decide.flag }
+    }
+}
+"#;
+
+    let diagram = TestContext::new(source.into()).render(None).await;
+
+    // `index` is only used in the body of the conditional.
+    assert!(diagram.contains("n0 -.-> n2"));
+    // `decide` is used by the condition through `run_extra`.
+    assert!(diagram.contains("n1 --> n2"));
+    // `index` is used by the scattered expression.
+    assert!(diagram.contains("n0 --> n4"));
+    // `decide` is only used in the body of the scatter.
+    assert!(diagram.contains("n1 -.-> n4"));
 }
