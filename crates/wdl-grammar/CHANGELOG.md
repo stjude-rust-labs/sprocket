@@ -22,9 +22,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * Recovery of struct literal items has been improved
   ([#1425](https://github.com/stjude-rust-labs/sprocket/pull/1425)).
-* The WDL 1.4 reserved keywords `from` and `validation` can now be used as struct type references
-  and scatter variable names in documents with versions prior to 1.4
-  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ## 0.27.2 - 2026-11-18
 

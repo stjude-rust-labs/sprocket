@@ -468,11 +468,6 @@ pub fn format_validation_clause(
 
     let message = children.next().expect("validation clause message");
     (&message).write(stream, config);
-
-    assert!(
-        children.next().is_none(),
-        "unexpected validation clause child"
-    );
 }
 
 /// Formats a [`LiteralInputItem`](wdl_ast::v1::LiteralInputItem).
