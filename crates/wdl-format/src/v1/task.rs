@@ -26,7 +26,7 @@ pub fn format_task_definition(
 ) {
     let mut children = element.children().expect("task definition children");
 
-    stream.ignore_trailing_blank_lines();
+    stream.ignore_separating_blanks();
 
     let task_keyword = children.next().expect("task keyword");
     assert_eq!(task_keyword.element().kind(), SyntaxKind::TaskKeyword);
@@ -106,7 +106,7 @@ pub fn format_task_definition(
         for child in body {
             child.write(stream, config);
         }
-        stream.ignore_trailing_blank_lines();
+        stream.ignore_separating_blanks();
         if !body_empty {
             stream.blank_line();
         }
@@ -147,7 +147,7 @@ pub fn format_task_definition(
                 SyntaxKind::BoundDeclNode => {
                     stream.allow_blank_lines();
                     (&child).write(stream, config);
-                    stream.ignore_trailing_blank_lines();
+                    stream.ignore_separating_blanks();
                 }
                 SyntaxKind::CloseBrace => {
                     stream.trim_while(|t| {

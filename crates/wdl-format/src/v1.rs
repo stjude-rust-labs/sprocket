@@ -156,7 +156,7 @@ pub fn format_ast(element: &FormatElement, stream: &mut TokenStream<PreToken>, c
         });
     }
 
-    stream.ignore_trailing_blank_lines();
+    stream.ignore_separating_blanks();
 
     let mut trailing_comments = None;
 

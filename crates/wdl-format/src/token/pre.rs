@@ -183,12 +183,15 @@ impl TokenStream<PreToken> {
     }
 
     /// Start a fit or split block.
+    ///
+    /// This also begins an "ignore separating blanks" context.
     pub fn fit_or_split_start(
         &mut self,
         fit_start: Rc<String>,
         fit_delimiter: Rc<String>,
         split_end_line: bool,
     ) {
+        self.ignore_separating_blanks();
         self.0.push(PreToken::FitOrSplitStart {
             fit_start,
             fit_delimiter,
@@ -202,6 +205,8 @@ impl TokenStream<PreToken> {
     }
 
     /// End a fit or split block.
+    ///
+    /// This also ends an "ignore separating blanks" context.
     pub fn fit_or_split_end(
         &mut self,
         fit_end: Rc<String>,
@@ -212,7 +217,8 @@ impl TokenStream<PreToken> {
             fit_end,
             split_end,
             split_end_line,
-        })
+        });
+        self.allow_blank_lines()
     }
 
     /// Inserts a trivial blank lines "always allowed" context change.
@@ -222,11 +228,10 @@ impl TokenStream<PreToken> {
         ));
     }
 
-    /// Inserts a trivial blank lines "not allowed after comments" context
-    /// change.
-    pub fn ignore_trailing_blank_lines(&mut self) {
+    /// Inserts a trivial blank lines "ignore" context change.
+    pub fn ignore_separating_blanks(&mut self) {
         self.0.push(PreToken::LineSpacingPolicy(
-            TriviaBlankLineSpacingPolicy::RemoveTrailingBlanks,
+            TriviaBlankLineSpacingPolicy::IgnoreSeparatingBlanks,
         ));
     }
 

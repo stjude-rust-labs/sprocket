@@ -447,7 +447,7 @@ impl Postprocessor {
                     TriviaBlankLineSpacingPolicy::Always => {
                         self.blank_line(stream);
                     }
-                    TriviaBlankLineSpacingPolicy::RemoveTrailingBlanks => {
+                    TriviaBlankLineSpacingPolicy::IgnoreSeparatingBlanks => {
                         if matches!(next, Some(&PreToken::Trivia(Trivia::Comment(_)))) {
                             self.blank_line(stream);
                         }

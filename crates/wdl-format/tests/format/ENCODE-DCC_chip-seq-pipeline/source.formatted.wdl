@@ -2566,6 +2566,7 @@ task align {
         time: time_hr
         disks: 'local-disk ${disk_gb} SSD'
         preemptible: 0
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2638,6 +2639,7 @@ task filter {
         memory: '${mem_gb} GB'
         time: time_hr
         disks: 'local-disk ${disk_gb} SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2684,6 +2686,7 @@ task bam2ta {
         memory: '${mem_gb} GB'
         time: time_hr
         disks: 'local-disk ${disk_gb} SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2722,6 +2725,7 @@ task spr {
         memory: '${mem_gb} GB'
         time: 4
         disks: 'local-disk ${disk_gb} SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2808,6 +2812,7 @@ task xcor {
         memory: '${mem_gb} GB'
         time: time_hr
         disks: 'local-disk ${disk_gb} SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2851,6 +2856,7 @@ task jsd {
         memory: '${mem_gb} GB'
         time: time_hr
         disks: 'local-disk ${disk_gb} SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2898,6 +2904,7 @@ task choose_ctl {
         memory: '4 GB'
         time: 4
         disks: 'local-disk 50 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2967,6 +2974,7 @@ task subsample_ctl {
         memory: '${mem_gb} GB'
         time: 4
         disks: 'local-disk ${disk_gb} SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3051,6 +3059,7 @@ task call_peak {
         time: time_hr
         disks: 'local-disk ${disk_gb} SSD'
         preemptible: 0
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3156,6 +3165,7 @@ task idr {
         memory: '4 GB'
         time: 4
         disks: 'local-disk 50 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3210,6 +3220,7 @@ task overlap {
         memory: '4 GB'
         time: 4
         disks: 'local-disk 50 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3303,6 +3314,7 @@ task gc_bias {
         memory: '${mem_gb} GB'
         time: 6
         disks: 'local-disk 250 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3448,6 +3460,7 @@ task qc_report {
         memory: '4 GB'
         time: 4
         disks: 'local-disk 50 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3512,6 +3525,7 @@ task read_genome_tsv {
         memory: '2 GB'
         time: 4
         disks: 'local-disk 10 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda

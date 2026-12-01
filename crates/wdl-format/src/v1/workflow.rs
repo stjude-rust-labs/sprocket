@@ -166,7 +166,7 @@ pub fn format_workflow_definition(
 ) {
     let mut children = element.children().expect("workflow definition children");
 
-    stream.ignore_trailing_blank_lines();
+    stream.ignore_separating_blanks();
 
     let workflow_keyword = children.next().expect("workflow keyword");
     assert_eq!(
@@ -240,7 +240,7 @@ pub fn format_workflow_definition(
         for child in body {
             child.write(stream, config);
         }
-        stream.ignore_trailing_blank_lines();
+        stream.ignore_separating_blanks();
         if !body_empty {
             stream.blank_line();
         }
@@ -281,7 +281,7 @@ pub fn format_workflow_definition(
                 | SyntaxKind::ScatterStatementNode => {
                     stream.allow_blank_lines();
                     (&child).write(stream, config);
-                    stream.ignore_trailing_blank_lines();
+                    stream.ignore_separating_blanks();
                 }
                 SyntaxKind::CloseBrace => {
                     stream.trim_while(|t| {
