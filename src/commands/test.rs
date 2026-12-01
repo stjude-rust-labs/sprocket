@@ -51,6 +51,7 @@ use tracing_indicatif::span_ext::IndicatifSpanExt;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 use wdl::analysis::AnalysisResult;
+use wdl::analysis::Diagnostics;
 use wdl::diagnostics::DiagnosticCounts;
 use wdl::diagnostics::emit_diagnostics;
 use wdl::engine::CancellationContext;
@@ -1447,27 +1448,20 @@ pub async fn test(
         let yaml_source = read_to_string(&yaml_path)
             .with_context(|| format!("reading file: `{}`", yaml_path.display()))?;
 
-        let mut diagnostics;
-        match DocumentTests::parse(&yaml_source) {
-            Ok((document_tests, parse_diagnostics)) => {
-                diagnostics = parse_diagnostics;
-
-                match document_tests.validate(document) {
-                    Ok(()) => {
-                        info!(
-                            "found tests for WDL `{}` in `{}`",
-                            wdl_path.display(),
-                            yaml_path.display()
-                        );
-                        documents.push((analysis, document_tests));
-                    }
-                    Err(validation_diagnostics) => {
-                        diagnostics.extend(validation_diagnostics);
-                    }
+        let mut diagnostics = Diagnostics::default();
+        if let Some(document_tests) = DocumentTests::parse(&yaml_source, &mut diagnostics) {
+            match document_tests.validate(document) {
+                Ok(()) => {
+                    info!(
+                        "found tests for WDL `{}` in `{}`",
+                        wdl_path.display(),
+                        yaml_path.display()
+                    );
+                    documents.push((analysis, document_tests));
                 }
-            }
-            Err(parse_diagnostics) => {
-                diagnostics = parse_diagnostics;
+                Err(validation_diagnostics) => {
+                    diagnostics.extend(validation_diagnostics);
+                }
             }
         }
 
@@ -1664,7 +1658,9 @@ mod tests {
                         "{target}:\n  - name: basic\n  - name: BASIC\n  - name: CON\n  - name: \
                          NUL\n"
                     );
-                    let (tests, _) = DocumentTests::parse(&yaml).unwrap();
+                    let mut diagnostics = Diagnostics::default();
+                    let tests = DocumentTests::parse(&yaml, &mut diagnostics).unwrap();
+                    assert!(diagnostics.is_empty());
                     tests.validate(result.document()).unwrap();
                     (result, tests)
                 })

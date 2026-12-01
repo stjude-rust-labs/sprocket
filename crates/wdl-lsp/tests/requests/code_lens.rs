@@ -150,6 +150,7 @@ async fn should_handle_change_notifications() {
         },
     ];
 
+    let expected_target = expected[0].clone();
     assert_code_lenses(response, expected);
 
     ctx.server
@@ -166,13 +167,13 @@ async fn should_handle_change_notifications() {
         })
         .unwrap();
 
-    let response = code_lens_request(&mut ctx, "example.yaml")
+    let Some(response) = code_lens_request(&mut ctx, "example.yaml")
         .await
-        .expect("request should succeed");
-    assert!(
-        response.is_none(),
-        "invalid test name should not produce code lenses"
-    );
+        .expect("request should succeed")
+    else {
+        panic!("response should contain target entry");
+    };
+    assert_code_lenses(response, vec![expected_target]);
 
     ctx.server
         .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {

@@ -18,9 +18,7 @@
           "description": "Name for the test.",
           "type": "string",
           "minLength": 1,
-          "not": {
-            "pattern": "[^A-Za-z0-9_-]"
-          }
+          "pattern": "^[A-Za-z0-9_-]+$"
         },
         "tags": {
           "description": "Any tags associated with the test.",

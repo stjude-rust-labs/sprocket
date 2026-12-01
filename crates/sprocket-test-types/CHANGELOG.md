@@ -9,7 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-* Test names must contain only ASCII letters, digits, hyphens, and underscores, and cannot be empty.
+* Test names must contain only ASCII letters, digits, hyphens, and underscores, and cannot be empty
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 
 ## 0.3.2 - 2026-11-18
 
