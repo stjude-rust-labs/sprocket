@@ -266,26 +266,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Fixed the enum choice value cache to be keyed by document URI; this prevents an enum with the same
   index and choice index from overwriting a cache entry from another document
   ([#1148](https://github.com/stjude-rust-labs/sprocket/pull/1148)).
-
 * Call cache entries for commands that reference temporary files created by a call to a `write_*`
   stdlib function will no longer be ignored due to a mismatch between the evaluated command and the
   cached evaluated command.
   NOTE: this fix will invalidate all existing call cache entries ([#1103](https://github.com/stjude-rust-labs/sprocket/pull/1103)).
-
 * `WorkflowInputs` serialization no longer drops call-nested inputs. Previously, the `Serialize`
   impl silently discarded per-call inputs (including task input overrides, requirements, and hints
   for calls inside a workflow) due to a variable-shadowing bug in the calls-iteration loop
   ([#1070](https://github.com/stjude-rust-labs/sprocket/pull/1070)).
-
 * The Docker backend now explains bind mount failures that name a path which is present on the host.
   Docker resolves bind mounts through the daemon's view of the filesystem, so a work directory the
   engine had just created was reported as not existing whenever it fell outside the shared folders,
   or its directory tree had been deleted and recreated while the daemon held a cached view of it
   ([#1094](https://github.com/stjude-rust-labs/sprocket/pull/1094)).
-
 * `Directory` -> `String` coercions will no longer preserve trailing slashes
   ([#1107](https://github.com/stjude-rust-labs/sprocket/pull/1107)).
-
 * LSF workflows now survive `bjobs` query failures and retry at the next monitor interval instead of
   failing every monitored task ([#1120](https://github.com/stjude-rust-labs/sprocket/pull/1120)).
 
