@@ -38,6 +38,7 @@ mod shell_splitting;
 mod shellcheck;
 mod struct_over_map;
 mod unknown_runtime_keys;
+mod unnecessary_alias_clause;
 mod unused_doc_comments;
 
 pub use bash_set_syntax::*;
@@ -78,4 +79,5 @@ pub use shell_splitting::*;
 pub use shellcheck::*;
 pub use struct_over_map::*;
 pub use unknown_runtime_keys::*;
+pub use unnecessary_alias_clause::*;
 pub use unused_doc_comments::*;

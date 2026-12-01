@@ -589,5 +589,22 @@ define_rules_config! {
         "StructOverMap" => struct_over_map: StructOverMapConfig {
             severity = RuleSeverity::Note;
         }
+        "UnnecessaryAliasClause" => unnecessary_alias_clause: UnnecessaryAliasClauseConfig {
+            severity = RuleSeverity::Warning;
+            /// Whether to also flag imports whose namespaces are used in the document.
+            ///
+            /// Imports with `alias` statements still create a namespace (e.g., `foo`
+            /// in `import "foo.wdl" alias Foo as FooAlias`). By default, any usage of
+            /// the `foo` namespace will suppress the diagnostic. This can be used to
+            /// unconditionally flag `alias` clauses.
+            ///
+            /// ##### Example
+            ///
+            /// ```toml
+            /// [check.rules.UnnecessaryAliasClause]
+            /// check_used_namespaces = true
+            /// ```
+            check_used_namespaces: bool = false;
+        }
     }
 }

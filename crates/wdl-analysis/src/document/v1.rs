@@ -484,6 +484,7 @@ fn add_namespace(
         source: imported_doc.uri(),
         document: imported_doc.clone(),
         used: false,
+        explicitly_referenced: false,
         imported_structs: Default::default(),
         imported_enums: Default::default(),
     });
@@ -2696,6 +2697,7 @@ fn resolve_call_type(
         match ns {
             Some(ns) => {
                 ns.used = true;
+                ns.explicitly_referenced = true;
                 let (hash, ns) = cache.namespace_by_name(target.text()).unwrap();
                 namespace = Some(ns);
                 local_dep = Some(hash);
