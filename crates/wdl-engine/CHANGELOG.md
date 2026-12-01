@@ -9,6 +9,79 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added the WDL 1.4 `exists` function from
+  [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780), which checks whether a local or
+  remote file or directory exists ([#1386](https://github.com/stjude-rust-labs/sprocket/pull/1386)).
+* Added evaluation of the WDL 1.4 postfix unwrap operator (`x!`) from
+  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777). Unwrapping `None` is an evaluation
+  error ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Added runtime `String` to `Int`, `Float`, and `Boolean` coercions, per
+  [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797). Leading and trailing whitespace is
+  ignored and invalid values produce evaluation errors. Input validation reports invalid values
+  eagerly ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+
+### Changed
+
+* Implemented the workflow `File` evaluation context from
+  [`openwdl/wdl#788`](https://github.com/openwdl/wdl/pull/788) for all WDL versions. A relative
+  `File` or `Directory` path in a workflow is now resolved, at the point of coercion, against the
+  directory of the document that contains the expression. Call inputs are coerced in the calling
+  workflow, so an imported task or workflow receives paths relative to the caller's document and not
+  to its own document. A workflow `File` therefore interpolates as its resolved path. A workflow
+  output may now be a document-relative path
+  ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
+* Documented and tested that task `File` outputs that share a parent directory remain in the same
+  storage directory, as required by [`openwdl/wdl#796`](https://github.com/openwdl/wdl/pull/796).
+  Backends that store the task working directory elsewhere, such as TES, must store it as a whole.
+  Existing behavior already met this requirement
+  ([#1393](https://github.com/stjude-rust-labs/sprocket/pull/1393)).
+* `read_int`, `read_float`, and `read_boolean` now read the entire file and coerce its trimmed
+  contents, per [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
+  ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+
+### Fixed
+
+* Fixed the parent of a remote document URL losing its trailing slash. The bug caused relative paths
+  to resolve against the wrong directory
+  ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
+* Failed coercions of enum choice values, `if` expression branches, array and map literal elements,
+  and object or struct members to `Map` keys now produce errors instead of panics
+  ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Values of declarations promoted out of conditional statements are now coerced to the common type
+  of the declarations across all clauses
+  ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* TES tasks with the cgroup usage fallback no longer request `/mnt/task/usage` as a volume as well
+  as a directory output. Servers that mount both, such as Planetary, created pods with duplicate
+  mount paths, and the tasks failed to start
+  ([#1424](https://github.com/stjude-rust-labs/sprocket/pull/1424)).
+* The cgroup usage fallback now reports the counters that are available. Before, a task container
+  without `memory.peak` or `cpu.stat` reported no usage at all
+  ([#1462](https://github.com/stjude-rust-labs/sprocket/pull/1462)).
+* TES tasks with the cgroup usage fallback now find the usage recording on servers that upload
+  directory outputs by appending entry names to the output URL. The output URL no longer ends in
+  `/`, which made those servers write the recording to a path with an empty segment
+  ([#1462](https://github.com/stjude-rust-labs/sprocket/pull/1462)).
+
+## 0.21.1 - 2026-11-18
+
+### Security Fix
+
+* Fixed host-side shell injection through task environment values, input mount paths, and local
+  container image paths in the Slurm and LSF Apptainer/Singularity backends. Mount paths containing
+  commas or quotes are now CSV-encoded before shell quoting. NUL-containing arguments and
+  environment values are rejected
+  ([GHSA-rhmr-gc89-f7vj](https://github.com/stjude-rust-labs/sprocket/security/advisories/GHSA-rhmr-gc89-f7vj)).
+
+### Changed
+
+* Each `ApptainerConfig::extra_args` entry is now passed as one literal argument, without shell
+  expansion or splitting. Configurations that relied on shell splitting must use separate entries
+  for each argument.
+
+## 0.21.0 - 2026-11-18
+
+### Added
+
 * Added the `backends.<name>.resource_usage_interval` Docker configuration option for sampling task
   memory and CPU usage. Local containers are sampled every second by default; set the interval to
   `0` to disable sampling. Docker Swarm sampling is unsupported
@@ -31,6 +104,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the attempt folder ([#1407](https://github.com/stjude-rust-labs/sprocket/pull/1407)).
 * The TES backend now writes the task's outputs location to a `tes_outputs` file in the attempt
   folder ([#1407](https://github.com/stjude-rust-labs/sprocket/pull/1407)).
+* Docker Swarm services and TES tasks collect backend-owned cgroup-v2 fallback recordings. Native
+  usage takes priority; fallback requires task-scoped, readable `cpu.stat` and `memory.peak`
+  counters. Cgroup memory includes page cache and differs from native RSS and Docker sampled
+  working-set memory. Recordings are outside the work directory and do not affect call-cache keys.
+  Set the backend-specific `cgroup_usage = false` to disable the `/bin/sh` wrapper and usage
+  storage; Docker's `resource_usage_interval` only controls local container sampling
+  ([#1262](https://github.com/stjude-rust-labs/sprocket/pull/1262)).
+* Added the `backends.<name>.resource_usage_metadata` TES configuration option. When enabled, tasks
+  are polled with the `BASIC` view and supported top-level `TaskLog.metadata` resource usage values
+  are reported through Crankshaft's `TaskResourceUsage` event. The TES server defines each value's
+  semantics. Planetary reports sampled Kubernetes working-set memory and cumulative CPU time
+  ([#1263](https://github.com/stjude-rust-labs/sprocket/pull/1263)).
 
 ### Changed
 
@@ -42,19 +127,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   any form accepted for an `Int` (or, for `read_float`, `Int` or `Float`) literal, including
   hexadecimal, octal, and binary forms, and reject legacy octal forms (e.g. `0755`) and non-finite
   values, per [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791). WDL 1.0 behavior is
-  unchanged.
+  unchanged ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
 * The local backend runs each task in its own process group, so a terminal Ctrl+C reaches only
   Sprocket. On Unix, canceling a task kills its whole process group, including child processes
   ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Fixed
 
-* `read_json` now rejects files with trailing content after the JSON value.
+* `read_json` now rejects files with trailing content after the JSON value
+  ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
 * The `%` operator now follows the truncating remainder semantics from
   [`openwdl/wdl#789`](https://github.com/openwdl/wdl/pull/789): a `Float` remainder with a
   right-hand operand equal to zero, including negative zero, is an error instead of `NaN`, and `Int`
   remainders evaluate to their exact result, so the remainder of the minimum `Int` value by `-1` is
-  `0` instead of an overflow error.
+  `0` instead of an overflow error
+  ([#1384](https://github.com/stjude-rust-labs/sprocket/pull/1384)).
+
+### Dependencies
+
+* Updated `cloud-copy` to `0.13.0`
+  ([#1409](https://github.com/stjude-rust-labs/sprocket/pull/1409)).
 
 ## 0.20.0 - 2026-10-29
 
@@ -178,7 +270,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Call cache entries for commands that reference temporary files created by a call to a `write_*`
   stdlib function will no longer be ignored due to a mismatch between the evaluated command and the
   cached evaluated command.
-
   NOTE: this fix will invalidate all existing call cache entries ([#1103](https://github.com/stjude-rust-labs/sprocket/pull/1103)).
 
 * `WorkflowInputs` serialization no longer drops call-nested inputs. Previously, the `Serialize`
