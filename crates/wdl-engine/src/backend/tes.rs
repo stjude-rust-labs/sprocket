@@ -553,10 +553,12 @@ impl TaskExecutionBackend for TesBackend {
                         .expect("should join")
                 });
                 if let Some(url) = &usage_url {
+                    let mut output_url = url.clone();
+                    output_url.path_segments_mut().unwrap().pop_if_empty();
                     outputs.push(
                         Output::builder()
                             .path(GUEST_USAGE_DIR)
-                            .url(url.clone())
+                            .url(output_url)
                             .ty(OutputType::Directory)
                             .build(),
                     );
@@ -711,6 +713,13 @@ mod tests {
                 false,
                 false,
             ),
+            (
+                true,
+                Some("usage_usec 1000\nuser_usec 1000\nsystem_usec 0\n"),
+                false,
+                false,
+                false,
+            ),
             (true, Some(""), false, false, false),
             (true, None, false, false, false),
             (
@@ -745,6 +754,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let mut task = None;
                 let mut submissions = 0;
+                let mut uploaded_recordings = Vec::new();
                 loop {
                     let (stream, _) = listener.accept().await.unwrap();
                     let mut stream = BufReader::new(stream);
@@ -783,6 +793,15 @@ mod tests {
                             "outputs": [],
                             "metadata": if native { serde_json::json!({"cpu_time_ms": 0}) } else { serde_json::json!({}) },
                         }]);
+                        for output in created["outputs"].as_array().unwrap() {
+                            if output["path"] == GUEST_USAGE_DIR {
+                                let mut url = Url::parse(output["url"].as_str().unwrap()).unwrap();
+                                // Match uploaders that append directory entries
+                                // as URL segments.
+                                url.path_segments_mut().unwrap().push("recording");
+                                uploaded_recordings.push(url.path().to_string());
+                            }
+                        }
                         task = Some(created);
                         ("200 OK", serde_json::json!({"id": id}).to_string())
                     } else if path.starts_with("/tasks?") {
@@ -804,8 +823,12 @@ mod tests {
                         assert!(path.starts_with("/outputs/"), "{request_line}");
                         fetched_by_server.lock().unwrap().push(path.to_string());
                         match recording {
-                            Some(contents) => ("200 OK", contents.to_string()),
-                            None => ("404 Not Found", String::new()),
+                            Some(contents)
+                                if uploaded_recordings.iter().any(|uploaded| uploaded == path) =>
+                            {
+                                ("200 OK", contents.to_string())
+                            }
+                            _ => ("404 Not Found", String::new()),
                         }
                     };
                     stream

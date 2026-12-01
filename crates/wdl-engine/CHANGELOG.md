@@ -30,6 +30,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as a directory output. Servers that mount both, such as Planetary, created pods with duplicate
   mount paths, and the tasks failed to start
   ([#1424](https://github.com/stjude-rust-labs/sprocket/pull/1424)).
+* The cgroup usage fallback now reports the counters that are available. Before, a task container
+  without `memory.peak` or `cpu.stat` reported no usage at all
+  ([#1462](https://github.com/stjude-rust-labs/sprocket/pull/1462)).
+* TES tasks with the cgroup usage fallback now find the usage recording on servers that upload
+  directory outputs by appending entry names to the output URL. The output URL no longer ends in
+  `/`, which made those servers write the recording to a path with an empty segment
+  ([#1462](https://github.com/stjude-rust-labs/sprocket/pull/1462)).
 
 ## 0.21.1 - 2026-11-18
 
