@@ -13,6 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777)
   ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
 
+### Changed
+
+* Allow trivial blank lines in more places
+  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* `TriviaBlankLineSpacingPolicy::RemoveTrailingBlanks` has been renamed to `IgnoreSeparatingBlanks`
+  (functionality unchanged). `TokenStream::ignore_trailing_blank_lines()` also renamed to
+  `ignore_separating_blanks()` ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+
 ## 0.22.2 - 2026-11-18
 
 ## 0.22.1 - 2026-10-29
