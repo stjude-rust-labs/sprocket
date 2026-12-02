@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added WDL 1.4 type checking and completions for the `preemptible` task hint and the
+  `task.preemptible` field from [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
+  ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the [`openwdl/wdl#800`](https://github.com/openwdl/wdl/pull/800) `list_fastqs_task.wdl`
   example to the WDL 1.4 `list` standard library documentation
   ([#1422](https://github.com/stjude-rust-labs/sprocket/pull/1422)).
@@ -19,6 +23,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777). Unwrapping a non-optional value or a
   value that is always `None` is an error, and use of the operator prior to WDL 1.4 is rejected
   ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Added `String` to `Int`, `Float`, and `Boolean` coercions, per
+  [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797). Invalid values are no longer
+  reported by static analysis and instead fail during evaluation
+  ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added static analysis of WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778). Analysis checks version support,
+  block placement and duplication, clause condition and message types, and that input validation
+  only depends on input declarations. Task and workflow evaluation graphs include `InputValidation`
+  and `OutputValidation` nodes, and `Visitor` has new `validation_block` and `validation_clause`
+  callbacks. Analysis also checks the WDL 1.4 `retry_on_validation_failure` requirement (`Boolean`)
+  and the `task.retry_on_validation_failure` (`Boolean`) and
+  `task.previous.retry_on_validation_failure` (`Boolean?`) fields, which are rejected prior to WDL
+  1.4 ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+* Added `validation` keyword completions in the input and output sections of WDL 1.4 documents, and
+  `retry_on_validation_failure` completions for WDL 1.4 `requirements` sections and `task` members,
+  from [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
@@ -28,15 +49,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-* Fixed `CountingVisitor` to treat `enum` definitions as valid top-level document definitions in WDL
-  v1.3 and higher rather than v1.3 and lower
-  ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
+* Fixed inverted WDL 1.3 version checks (`<=` instead of `>=`) in document definition count
+  validation so enum-only WDL 1.4 documents are accepted, and empty WDL 1.0–1.2 documents no longer
+  mention `enum` in the missing-definition diagnostic
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
 * Updated the `read_tsv` documentation to match
   [`openwdl/wdl#787`](https://github.com/openwdl/wdl/pull/787): the two-argument form statically
   returns `Array[Object]` and its `Boolean` argument must evaluate to `true`.
 * Updated the WDL 1.2+ `basename` and `size` documentation to describe the explicit `String` path
   overloads specified in [`openwdl/wdl#790`](https://github.com/openwdl/wdl/pull/790)
   ([#1391](https://github.com/stjude-rust-labs/sprocket/pull/1391)).
+* Wildcard imports (`import * from`) now preserve aliases for renamed imported tasks and workflows
+  instead of exposing their original names, and propagate imported structs and enums across
+  re-export chains ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+* Selected imports (`import { ... } from`) can now import structs and enums brought into the source
+  document by a namespace import ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+* Namespace-imported structs and enums now keep a reference to their defining document so
+  re-exported enum choices resolve, and expression-only references (such as `Code.Ready`) mark the
+  providing namespace import as used
+  ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+* `Document::has_errors()` now visits every direct and transitive import once, including
+  `import * from` and `import { ... } from`, and cached imports refresh their dependency snapshots
+  after body-only edits. `AnalysisCache::exports_hash()` now also folds in the body hashes of
+  imports, so export changes invalidate downstream importers across multi-hop import chains
+  ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+* Constructing a struct literal for an imported struct whose type could not be determined no longer
+  panics ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
 
 ## 0.28.1 - 2026-11-18
 

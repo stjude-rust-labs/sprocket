@@ -122,7 +122,7 @@ async fn should_goto_selected_imported_task_definition() {
     ctx.initialize().await;
 
     // Position of `add` in `call add`
-    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(5, 9))
+    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(6, 9))
         .await
         .expect("request should succeed");
     let Some(GotoDefinitionResponse::Scalar(location)) = response else {
@@ -142,7 +142,7 @@ async fn should_goto_selected_imported_workflow_definition() {
     ctx.initialize().await;
 
     // Position of `run` in `call run`
-    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(6, 9))
+    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(7, 9))
         .await
         .expect("request should succeed");
     let Some(GotoDefinitionResponse::Scalar(location)) = response else {
@@ -154,6 +154,90 @@ async fn should_goto_selected_imported_workflow_definition() {
         location.range,
         Range::new(Position::new(7, 9), Position::new(7, 12))
     );
+}
+
+#[tokio::test]
+async fn should_goto_members_of_wildcard_reexported_aliases() {
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
+    ctx.initialize().await;
+
+    // Position of `identifier` in `rec.identifier`, where `rec` is an `Item`
+    // (an alias of `Record`)
+    let response = goto_definition_request(&mut ctx, "aliased_source.wdl", Position::new(10, 26))
+        .await
+        .expect("request should succeed");
+    let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+        panic!("expected a single location response, got {:?}", response);
+    };
+
+    assert_eq!(location.uri, ctx.doc_uri("aliased_base.wdl"));
+    assert_eq!(
+        location.range,
+        Range::new(Position::new(3, 11), Position::new(3, 21))
+    );
+
+    // Position of `Ready` in `Code.Ready`, where `Code` is an alias of `State`
+    let response = goto_definition_request(&mut ctx, "aliased_source.wdl", Position::new(11, 28))
+        .await
+        .expect("request should succeed");
+    let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+        panic!("expected a single location response, got {:?}", response);
+    };
+
+    assert_eq!(location.uri, ctx.doc_uri("aliased_base.wdl"));
+    assert_eq!(
+        location.range,
+        Range::new(Position::new(7, 4), Position::new(7, 9))
+    );
+}
+
+#[tokio::test]
+async fn should_goto_aliased_imports_shadowed_by_local_definitions() {
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
+    ctx.initialize().await;
+
+    // (position in `shadow_source.wdl`, expected document, expected range)
+    let cases = [
+        // `identifier` in `item.identifier`, where `item` is an `Item` (an
+        // alias of the imported `Record`)
+        (
+            Position::new(21, 24),
+            "shadow_base.wdl",
+            Range::new(Position::new(3, 8), Position::new(3, 18)),
+        ),
+        // `identifier` in `local_rec.identifier`, where `local_rec` is the
+        // local `Record`
+        (
+            Position::new(22, 35),
+            "shadow_source.wdl",
+            Range::new(Position::new(5, 8), Position::new(5, 18)),
+        ),
+        // `Ready` in `Code.Ready`, where `Code` is an alias of the imported
+        // `State`
+        (
+            Position::new(23, 39),
+            "shadow_base.wdl",
+            Range::new(Position::new(7, 4), Position::new(7, 9)),
+        ),
+        // `Ready` in `State.Ready`, where `State` is the local enum
+        (
+            Position::new(24, 36),
+            "shadow_source.wdl",
+            Range::new(Position::new(9, 4), Position::new(9, 9)),
+        ),
+    ];
+
+    for (position, path, range) in cases {
+        let response = goto_definition_request(&mut ctx, "shadow_source.wdl", position)
+            .await
+            .expect("request should succeed");
+        let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+            panic!("expected a single location response, got {:?}", response);
+        };
+
+        assert_eq!(location.uri, ctx.doc_uri(path), "position: {position:?}");
+        assert_eq!(location.range, range, "position: {position:?}");
+    }
 }
 
 #[tokio::test]
@@ -577,4 +661,109 @@ async fn should_goto_transitive_structs_and_enums() {
         location.range,
         Range::new(Position::new(2, 5), Position::new(2, 11)) // `enum Status`
     );
+}
+
+#[tokio::test]
+async fn should_goto_imported_runnable_parameters() {
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
+    ctx.initialize().await;
+
+    // Inputs
+
+    // Position of the `name` input in `call say_hello`
+    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(10, 9))
+        .await
+        .expect("request should succeed");
+    let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+        panic!("expected a single location response, got {:?}", response);
+    };
+
+    assert_eq!(location.uri, ctx.doc_uri("greetings.wdl"));
+    assert_eq!(
+        location.range,
+        Range::new(Position::new(4, 15), Position::new(4, 19))
+    );
+
+    // Position of the `name` input in `call do_greetings`
+    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(14, 9))
+        .await
+        .expect("request should succeed");
+    let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+        panic!("expected a single location response, got {:?}", response);
+    };
+
+    assert_eq!(location.uri, ctx.doc_uri("greetings.wdl"));
+    assert_eq!(
+        location.range,
+        Range::new(Position::new(18, 15), Position::new(18, 19))
+    );
+
+    // Outputs
+
+    // Position of `stdout` in `say_hello.stdout`
+    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(18, 31))
+        .await
+        .expect("request should succeed");
+    let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+        panic!("expected a single location response, got {:?}", response);
+    };
+
+    assert_eq!(location.uri, ctx.doc_uri("greetings.wdl"));
+    assert_eq!(
+        location.range,
+        Range::new(Position::new(12, 15), Position::new(12, 21))
+    );
+
+    // Position of `stdout` in `do_greetings.stdout`
+    let response = goto_definition_request(&mut ctx, "source.wdl", Position::new(19, 41))
+        .await
+        .expect("request should succeed");
+    let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+        panic!("expected a single location response, got {:?}", response);
+    };
+
+    assert_eq!(location.uri, ctx.doc_uri("greetings.wdl"));
+    assert_eq!(
+        location.range,
+        Range::new(Position::new(26, 15), Position::new(26, 21))
+    );
+}
+
+#[tokio::test]
+async fn should_goto_definition_from_validation_blocks() {
+    let mut ctx = TestContextBuilder::new("goto_definition_validation").build();
+    ctx.initialize().await;
+
+    for (position, expected) in [
+        // `a` in the task's input validation block
+        (
+            Position::new(7, 12),
+            Range::new(Position::new(4, 12), Position::new(4, 13)),
+        ),
+        // `out` in the task's output validation block
+        (
+            Position::new(17, 12),
+            Range::new(Position::new(14, 12), Position::new(14, 15)),
+        ),
+        // `name` in the workflow's input validation block
+        (
+            Position::new(27, 12),
+            Range::new(Position::new(24, 15), Position::new(24, 19)),
+        ),
+        // `result` in the workflow's output validation block
+        (
+            Position::new(37, 12),
+            Range::new(Position::new(34, 12), Position::new(34, 18)),
+        ),
+    ] {
+        let response = goto_definition_request(&mut ctx, "source.wdl", position)
+            .await
+            .expect("request should succeed");
+        let Some(GotoDefinitionResponse::Scalar(location)) = response else {
+            panic!("expected a single location response, got {:?}", response);
+        };
+
+        assert_eq!(location.uri, ctx.doc_uri("source.wdl"));
+        assert_eq!(location.range, expected);
+    }
 }

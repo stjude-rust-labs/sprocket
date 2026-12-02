@@ -6,6 +6,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use clap::Parser;
+use indexmap::IndexMap;
 use serde_json::Map;
 use serde_json::Value;
 use serde_yaml_ng;
@@ -89,7 +90,7 @@ impl Key {
 #[derive(Debug)]
 pub struct InputProcessor {
     /// The results of the input processing.
-    results: Map<String, Value>,
+    pub(super) results: IndexMap<String, Decl>,
 
     /// Whether or not to include nested inputs.
     include_nested_inputs: bool,
@@ -124,6 +125,43 @@ impl InputProcessor {
     /// Consumes `self` and returns the inner results.
     pub fn into_inner(self) -> Map<String, Value> {
         self.results
+            .iter()
+            .filter_map(|(key, decl)| {
+                let value = match decl {
+                    Decl::Bound(decl) if !self.hide_defaults => {
+                        let expr = decl.expr();
+                        if self.type_signatures {
+                            Value::from(format!("{}", decl.ty()))
+                        } else if let Some(value) = self.expression(&expr) {
+                            value
+                        } else if self.show_expressions {
+                            Value::from(format!(
+                                "{ty} <NON-LITERAL: `{expr}`>",
+                                ty = decl.ty(),
+                                expr = expr.text()
+                            ))
+                        } else {
+                            return None;
+                        }
+                    }
+                    Decl::Unbound(decl) => {
+                        let ty = decl.ty();
+                        if ty.is_optional() && self.hide_defaults {
+                            return None;
+                        }
+                        if self.type_signatures {
+                            Value::from(format!("{ty}"))
+                        } else if ty.is_optional() {
+                            Value::Null
+                        } else {
+                            Value::String(format!("{ty} <REQUIRED>"))
+                        }
+                    }
+                    _ => return None,
+                };
+                Some((key.clone(), value))
+            })
+            .collect()
     }
 
     /// Processes an expression.
@@ -300,79 +338,35 @@ impl InputProcessor {
     /// Processes an input section.
     fn input_section(&mut self, namespace: Key, input_section: InputSection) {
         for decl in input_section.declarations() {
-            match decl {
-                Decl::Bound(decl) if !self.hide_defaults => {
-                    let name = decl.name();
-                    let expr = decl.expr();
-                    let key = namespace
-                        .clone()
-                        .push(name.text())
-                        .join()
-                        .expect("key to join");
-
-                    if self.type_signatures {
-                        self.results
-                            .insert(key, Value::from(format!("{}", decl.ty())));
-                    } else if let Some(value) = self.expression(&expr) {
-                        self.results.insert(key, value);
-                    } else if self.show_expressions {
-                        self.results.insert(
-                            key,
-                            Value::from(format!(
-                                "{ty} <NON-LITERAL: `{expr}`>",
-                                ty = decl.ty(),
-                                expr = expr.text()
-                            )),
-                        );
-                    }
-                }
-                Decl::Unbound(decl) => {
-                    let name = decl.name();
-                    let ty = decl.ty();
-                    let key = namespace
-                        .clone()
-                        .push(name.text())
-                        .join()
-                        .expect("key to join");
-
-                    if !ty.is_optional() {
-                        // required input
-                        if self.type_signatures {
-                            self.results.insert(key, Value::from(format!("{}", ty)));
-                        } else {
-                            self.results
-                                .insert(key, Value::String(format!("{ty} <REQUIRED>")));
-                        }
-                    } else if !self.hide_defaults {
-                        if self.type_signatures {
-                            self.results.insert(key, Value::from(format!("{}", ty)));
-                        } else {
-                            self.results.insert(key, Value::Null);
-                        }
-                    }
-                }
-                _ => {
-                    // default input we shouldn't insert
-                }
-            }
+            let key = namespace
+                .clone()
+                .push(decl.name().text())
+                .join()
+                .expect("key to join");
+            self.results.insert(key, decl);
         }
     }
 
     /// Processes a task.
-    fn task(&mut self, namespace: Key, task: &TaskDefinition, specified: &HashSet<String>) {
+    pub(super) fn task(
+        &mut self,
+        namespace: Key,
+        task: &TaskDefinition,
+        specified: &HashSet<String>,
+    ) {
         if let Some(inputs) = task.input() {
             self.input_section(namespace.clone(), inputs);
 
             // Any inputs specified by the call itself cannot be overridden.
             specified.iter().for_each(|s| {
                 let key = namespace.clone().push(s).join().expect("key to join");
-                self.results.remove(&key);
+                self.results.shift_remove(&key);
             });
         }
     }
 
     /// Processes a workflow.
-    fn workflow(
+    pub(super) fn workflow(
         &mut self,
         namespace: Key,
         document: &Document,
@@ -384,48 +378,42 @@ impl InputProcessor {
         }
 
         if self.include_nested_inputs && analysis_wf.allows_nested_inputs() {
-            for (call_name, call) in analysis_wf.calls() {
+            // Sort the calls so that the output order is deterministic
+            let mut calls = analysis_wf.calls().iter().collect::<Vec<_>>();
+            calls.sort_by_key(|(name, _)| name.as_str());
+
+            for (call_name, call) in calls {
                 let namespace = namespace.clone().push(call_name);
 
                 match call.kind() {
                     CallKind::Task => {
-                        let name = call.name();
+                        let (document, name) = resolve_call(document, call)?;
                         let specified = call.specified();
 
-                        fn get_task_def(document: &Document, name: &str) -> Result<TaskDefinition> {
-                            let ast = document
-                                .root()
-                                .ast_with_version_fallback(document.config().fallback_version())
-                                .into_v1()
-                                .ok_or(anyhow!(
-                                    "non-v1 WDL document `{}` cannot be processed with this \
-                                     subcommand",
-                                    document.uri()
-                                ))?;
+                        let ast = document
+                            .root()
+                            .ast_with_version_fallback(document.config().fallback_version())
+                            .into_v1()
+                            .ok_or(anyhow!(
+                                "non-v1 WDL document `{}` cannot be processed with this subcommand",
+                                document.uri()
+                            ))?;
 
-                            Ok(ast
-                                .tasks()
-                                .find(|task| task.name().text() == name)
-                                .expect("referenced task to be present"))
-                        }
+                        let task = ast
+                            .tasks()
+                            .find(|task| task.name().text() == name)
+                            .with_context(|| {
+                                format!(
+                                    "task `{name}` was not found in the AST for document \
+                                     `{document}`",
+                                    document = document.uri()
+                                )
+                            })?;
 
-                        if let Some(ns) = call.namespace() {
-                            // The task was imported from another namespace.
-                            let document = document
-                                .namespace(ns)
-                                .expect("referenced namespace should be present")
-                                .document();
-
-                            let task = get_task_def(document, name)?;
-                            self.task(namespace, &task, specified);
-                        } else {
-                            // The task is in the current document.
-                            let task = get_task_def(document, name)?;
-                            self.task(namespace, &task, specified);
-                        }
+                        self.task(namespace, &task, specified);
                     }
                     CallKind::Workflow => {
-                        let (document, name) = resolve_workflow_call(document, call)?;
+                        let (document, name) = resolve_call(document, call)?;
                         let specified = call.specified();
 
                         let analysis_wf =
@@ -462,7 +450,7 @@ impl InputProcessor {
                         // overridden.
                         specified.iter().for_each(|s| {
                             let key = namespace.clone().push(s).join().expect("key to join");
-                            self.results.remove(&key);
+                            self.results.shift_remove(&key);
                         });
                     }
                 }
@@ -473,8 +461,9 @@ impl InputProcessor {
     }
 }
 
-/// Resolves a workflow call to its defining document and name.
-fn resolve_workflow_call<'a>(
+/// Resolves a call to the document defining its target and the target's name
+/// in that document.
+fn resolve_call<'a>(
     document: &'a Document,
     call: &'a wdl::analysis::types::CallType,
 ) -> Result<(&'a Document, &'a str)> {
@@ -486,10 +475,16 @@ fn resolve_workflow_call<'a>(
         None => document,
     };
 
-    Ok(base
-        .imported_workflow_by_name(call.name())
-        .map(|workflow| (workflow.document(), workflow.name()))
-        .unwrap_or((base, call.name())))
+    Ok(match call.kind() {
+        CallKind::Task => base
+            .imported_task_by_name(call.name())
+            .map(|task| (task.document(), task.name()))
+            .unwrap_or((base, call.name())),
+        CallKind::Workflow => base
+            .imported_workflow_by_name(call.name())
+            .map(|workflow| (workflow.document(), workflow.name()))
+            .unwrap_or((base, call.name())),
+    })
 }
 
 /// Displays the input schema for a WDL document.
