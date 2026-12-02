@@ -34,6 +34,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* Test names must contain only ASCII letters, digits, hyphens, and underscores, and cannot be empty
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).
@@ -48,6 +50,10 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* Isolated `sprocket test` execution directories and results for each document and test, fixing
+  collisions between WDL files with the same basename
+  ([#1373](https://github.com/stjude-rust-labs/sprocket/issues/1373),
+  [#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
   recognized fields instead of silently skipping it and exiting successfully
   ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).

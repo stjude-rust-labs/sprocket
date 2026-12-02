@@ -150,6 +150,7 @@ async fn should_handle_change_notifications() {
         },
     ];
 
+    let expected_target = expected[0].clone();
     assert_code_lenses(response, expected);
 
     ctx.server
@@ -162,6 +163,37 @@ async fn should_handle_change_notifications() {
                 range: Some(test_single_range),
                 range_length: None,
                 text: "switching_up_again🚀".to_string(),
+            }],
+        })
+        .unwrap();
+
+    let Some(response) = code_lens_request(&mut ctx, "example.yaml")
+        .await
+        .expect("request should succeed")
+    else {
+        panic!("response should contain target entry");
+    };
+    assert_code_lenses(response, vec![expected_target]);
+
+    ctx.server
+        .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri: ctx.doc_uri("example.yaml"),
+                version: 2,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: Some(Range {
+                    start: Position {
+                        line: 1,
+                        character: 28,
+                    },
+                    end: Position {
+                        line: 1,
+                        character: 30,
+                    },
+                }),
+                range_length: None,
+                text: String::new(),
             }],
         })
         .unwrap();
@@ -204,16 +236,16 @@ async fn should_handle_change_notifications() {
                 },
                 end: Position {
                     line: 1,
-                    character: 30,
+                    character: 28,
                 },
             },
             command: Some(Command {
-                title: "Run test 'switching_up_again🚀'".to_string(),
+                title: "Run test 'switching_up_again'".to_string(),
                 command: String::from("sprocket.testSingle"),
                 arguments: Some(vec![
                     ctx.doc_uri("example.wdl").to_string().into(),
                     "say_hello".into(),
-                    "switching_up_again🚀".into(),
+                    "switching_up_again".into(),
                 ]),
             }),
             data: None,
