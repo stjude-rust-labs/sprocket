@@ -46,6 +46,8 @@ Rust library do not; executable compatibility is defined by the
   runs share a call cache: call cache entries are now written to a temporary file and atomically
   renamed into place, and are read without taking a file lock
   ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
+  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
 * Concurrent runs that share an output directory no longer fail with `database is locked` while
   creating session, run, and index records; these writes now retry
   ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
