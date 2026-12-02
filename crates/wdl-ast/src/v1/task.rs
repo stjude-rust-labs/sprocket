@@ -138,11 +138,7 @@ pub const TASK_FIELDS: &[(&str, &str)] = &[
     (
         TASK_FIELD_PREEMPTIBLE,
         "An Int suggesting the maximum number of preemptions to tolerate before switching to a \
-         non-preemptible instance or failing the task.",
-    ),
-    (
-        TASK_FIELD_PREEMPTIBLE_ONLY,
-        "A Boolean indicating whether the task may run only on preemptible instances.",
+         non-preemptible instance.",
     ),
 ];
 
@@ -187,10 +183,6 @@ pub const REQUIREMENTS_KEY: &[(&str, &str)] = &[
     (
         TASK_REQUIREMENT_MAX_RETRIES,
         "The maximum number of times the task can be retried.",
-    ),
-    (
-        TASK_REQUIREMENT_PREEMPTIBLE_ONLY,
-        "Whether every attempt of the task must run on a preemptible instance.",
     ),
     (
         TASK_REQUIREMENT_RETURN_CODES,
@@ -251,7 +243,7 @@ pub const TASK_HINT_KEYS: &[(&str, &str)] = &[
     (
         TASK_HINT_PREEMPTIBLE,
         "Suggests the maximum number of preemptions to tolerate on preemptible instances before \
-         switching to a non-preemptible instance or failing the task.",
+         switching to a non-preemptible instance.",
     ),
     (
         TASK_HINT_SHORT_TASK,
@@ -303,8 +295,6 @@ pub const TASK_FIELD_EXT: &str = "ext";
 pub const TASK_FIELD_MAX_RETRIES: &str = "max_retries";
 /// The name of the `preemptible` task variable field.
 pub const TASK_FIELD_PREEMPTIBLE: &str = "preemptible";
-/// The name of the `preemptible_only` task variable field.
-pub const TASK_FIELD_PREEMPTIBLE_ONLY: &str = "preemptible_only";
 
 /// The name of the `container` task requirement.
 pub const TASK_REQUIREMENT_CONTAINER: &str = "container";
@@ -324,8 +314,6 @@ pub const TASK_REQUIREMENT_MAX_RETRIES: &str = "max_retries";
 pub const TASK_REQUIREMENT_MAX_RETRIES_ALIAS: &str = "maxRetries";
 /// The name of the `memory` task requirement.
 pub const TASK_REQUIREMENT_MEMORY: &str = "memory";
-/// The name of the `preemptible_only` task requirement.
-pub const TASK_REQUIREMENT_PREEMPTIBLE_ONLY: &str = "preemptible_only";
 /// The name of the `return_codes` task requirement.
 pub const TASK_REQUIREMENT_RETURN_CODES: &str = "return_codes";
 /// The alias of the `return_codes` task requirement (i.e. `returnCodes`).

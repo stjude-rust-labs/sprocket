@@ -2,13 +2,11 @@ version 1.3
 
 task legacy_preemptible_hint {
     command <<<
-        echo "~{task.preemptible} ~{task.preemptible_only}"
+        echo "~{task.preemptible}"
     >>>
 
     output {
         Int p = task.preemptible
-        Boolean po = task.preemptible_only
-        Boolean? prev_po = task.previous.preemptible_only
     }
 
     hints {

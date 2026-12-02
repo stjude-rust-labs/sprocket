@@ -9,9 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-* Added WDL 1.4 support for `preemptible_only`, the `preemptible` hint, and `task.preemptible`,
-  `task.preemptible_only`, and `task.previous.preemptible_only` from
-  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728), gated by `feature_flags.wdl_1_4`
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811), gated by `feature_flags.wdl_1_4`
   ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
   appends the selected task's or workflow's required inputs and their types to the help output

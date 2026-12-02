@@ -455,12 +455,12 @@ async fn should_complete_task_variable_members() {
     assert_contains(&items, "container");
     assert_contains(&items, "meta");
     assert_not_contains(&items, "preemptible");
-    assert_not_contains(&items, "preemptible_only");
 
     // In output section
     let response = completion_request(&mut ctx, "taskvar.wdl", Position::new(8, 24))
         .await
         .expect("request should succeed");
+
     let Some(CompletionResponse::Array(items)) = response else {
         panic!("expected a response, got none");
     };
@@ -473,7 +473,6 @@ async fn should_complete_task_variable_members() {
     assert_contains(&items, "meta");
     assert_contains(&items, "return_code");
     assert_not_contains(&items, "preemptible");
-    assert_not_contains(&items, "preemptible_only");
 
     // Not a member
     assert_not_contains(&items, "foo");
@@ -491,7 +490,6 @@ async fn should_complete_preemptible_in_v1_4() {
         panic!("expected a response, got none");
     };
     assert_contains(&items, "preemptible");
-    assert_contains(&items, "preemptible_only");
 
     // `task.` in output section
     let response = completion_request(&mut ctx, "taskvar_v1_4.wdl", Position::new(8, 24))
@@ -501,16 +499,6 @@ async fn should_complete_preemptible_in_v1_4() {
         panic!("expected a response, got none");
     };
     assert_contains(&items, "preemptible");
-    assert_contains(&items, "preemptible_only");
-
-    // `requirements` section
-    let response = completion_request(&mut ctx, "sections_v1_4.wdl", Position::new(8, 0))
-        .await
-        .expect("request should succeed");
-    let Some(CompletionResponse::Array(items)) = response else {
-        panic!("expected a response, got none");
-    };
-    assert_contains(&items, "preemptible_only");
 
     // `hints` section
     let response = completion_request(&mut ctx, "sections_v1_4.wdl", Position::new(12, 0))
@@ -581,7 +569,6 @@ async fn should_complete_requirements_keys() {
     assert_contains(&items, "fpga");
     assert_contains(&items, "max_retries");
     assert_contains(&items, "return_codes");
-    assert_not_contains(&items, "preemptible_only");
 }
 
 #[tokio::test]

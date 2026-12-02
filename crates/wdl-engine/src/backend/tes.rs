@@ -295,22 +295,6 @@ impl TaskExecutionBackend for TesBackend {
         image_overrides: &ContainerImageOverrides,
         hints: &Object,
     ) -> Result<TaskExecutionConstraints> {
-        let backend_config = self.config.backend()?;
-        let backend_config = backend_config
-            .as_tes()
-            .expect("configured backend should be TES");
-
-        if requirements::preemptible_only(inputs, requirements)
-            && !backend_config.preemptible_only_supported
-        {
-            bail!(
-                "TES backend cannot guarantee `preemptible_only` because GA4GH TES \
-                 `resources.preemptible` is advisory; set `preemptible_only_supported = true` in \
-                 the TES backend configuration if the target TES server strictly enforces \
-                 preemptible placement"
-            );
-        }
-
         let sources = requirements::container(
             inputs,
             requirements,
@@ -367,8 +351,6 @@ impl TaskExecutionBackend for TesBackend {
                 .expect("configured backend should be TES");
 
             let preemptible = hints::preemptible(request.inputs, request.hints)?;
-            let preemptible_only =
-                requirements::preemptible_only(request.inputs, request.requirements);
             let max_memory =
                 hints::max_memory(request.inputs, request.hints)?.map(|m| m as f64 / ONE_GIBIBYTE);
 
@@ -567,18 +549,10 @@ impl TaskExecutionBackend for TesBackend {
             // may ignore `resources.preemptible` or handle preemptions
             // internally.
             let mut total_preemptions = request.preemptions;
-            if preemptible_only && preemptible > 0 && total_preemptions >= preemptible as u64 {
-                bail!(
-                    "task `{name}` reached the `preemptible` limit of {preemptible} preemption{s} \
-                     with `preemptible_only` enabled",
-                    name = request.name,
-                    s = if preemptible == 1 { "" } else { "s" }
-                );
-            }
             let mut name = request.name.to_string();
             let mut resubmission: u64 = 0;
             loop {
-                let use_preemptible = preemptible_only || total_preemptions < preemptible as u64;
+                let use_preemptible = total_preemptions < preemptible as u64;
                 let mut outputs = outputs.clone();
                 let usage_url = container_usage.then(|| {
                     outputs_url
@@ -650,47 +624,22 @@ impl TaskExecutionBackend for TesBackend {
                     execution.await
                 } {
                     Ok(results) => results,
-                    Err(TaskRunError::Preempted) => {
+                    Err(TaskRunError::Preempted) if use_preemptible => {
                         total_preemptions += 1;
-                        let should_retry = if preemptible_only {
-                            preemptible > 0 && total_preemptions < preemptible as u64
-                        } else {
-                            use_preemptible
-                        };
-
-                        if should_retry {
-                            // Resubmit under a derived name so that consumers
-                            // can attribute each resubmission distinctly; see
-                            // `RESUBMIT_NAME_SEPARATOR`.
-                            resubmission += 1;
-                            let next_name = resubmit_task_name(&name, resubmission);
-                            if let Some(sender) = request.context.events().engine() {
-                                let _ = sender.send(EngineEvent::TaskRetrying {
-                                    prior_name: name.clone(),
-                                    next_name: next_name.clone(),
-                                    cause: RetryCause::Preempted,
-                                });
-                            }
-                            name = next_name;
-                            continue;
+                        // Resubmit under a derived name so that consumers can
+                        // attribute each resubmission distinctly; see
+                        // `RESUBMIT_NAME_SEPARATOR`.
+                        resubmission += 1;
+                        let next_name = resubmit_task_name(&name, resubmission);
+                        if let Some(sender) = request.context.events().engine() {
+                            let _ = sender.send(EngineEvent::TaskRetrying {
+                                prior_name: name.clone(),
+                                next_name: next_name.clone(),
+                                cause: RetryCause::Preempted,
+                            });
                         }
-
-                        if preemptible_only {
-                            if preemptible > 0 {
-                                bail!(
-                                    "task `{name}` reached the `preemptible` limit of \
-                                     {preemptible} preemption{s} with `preemptible_only` enabled",
-                                    s = if preemptible == 1 { "" } else { "s" }
-                                );
-                            }
-
-                            bail!(
-                                "task `{name}` was preempted and cannot fall back to a \
-                                 non-preemptible instance with `preemptible_only` enabled"
-                            );
-                        }
-
-                        return Err(TaskRunError::Preempted.into());
+                        name = next_name;
+                        continue;
                     }
                     Err(TaskRunError::Canceled) => return Ok(None),
                     Err(e) => return Err(e.into()),
@@ -1267,77 +1216,10 @@ insecure = true
         }
     }
 
+    /// Tests TES preemption retry policies for combinations of the
+    /// `preemptible` hint and prior `request.preemptions`.
     #[tokio::test]
-    async fn constraints_rejects_preemptible_only_by_default_and_accepts_opt_in() {
-        let default_config = toml_spanner::from_str::<Config>(
-            r#"
-backend = "tes"
-[backends.tes]
-type = "tes"
-service = "http://127.0.0.1:8000"
-inputs = "http://127.0.0.1:8000/inputs/"
-outputs = "http://127.0.0.1:8000/outputs/"
-insecure = true
-"#,
-        )
-        .unwrap();
-        let default_backend = TesBackend::new(Arc::new(default_config)).await.unwrap();
-        let requirements = Object::new([("preemptible_only".to_string(), true.into())].into());
-
-        let err = default_backend
-            .constraints(
-                &TaskInputs::default(),
-                &requirements,
-                &Default::default(),
-                &Object::empty(),
-            )
-            .expect_err("TES backend should reject `preemptible_only: true` by default");
-        assert!(
-            err.to_string().contains("preemptible_only_supported"),
-            "unexpected error: {err:#}"
-        );
-
-        // `preemptible_only: false` is always accepted without opt-in.
-        let false_requirements =
-            Object::new([("preemptible_only".to_string(), false.into())].into());
-        default_backend
-            .constraints(
-                &TaskInputs::default(),
-                &false_requirements,
-                &Default::default(),
-                &Object::empty(),
-            )
-            .expect("TES backend should accept `preemptible_only: false` by default");
-
-        let opt_in_config = toml_spanner::from_str::<Config>(
-            r#"
-backend = "tes"
-[backends.tes]
-type = "tes"
-service = "http://127.0.0.1:8000"
-inputs = "http://127.0.0.1:8000/inputs/"
-outputs = "http://127.0.0.1:8000/outputs/"
-insecure = true
-preemptible_only_supported = true
-"#,
-        )
-        .unwrap();
-        let opt_in_backend = TesBackend::new(Arc::new(opt_in_config)).await.unwrap();
-
-        opt_in_backend
-            .constraints(
-                &TaskInputs::default(),
-                &requirements,
-                &Default::default(),
-                &Object::empty(),
-            )
-            .expect("TES backend should accept `preemptible_only: true` when opted in");
-    }
-
-    /// Tests TES preemption retry policies for combinations of
-    /// `preemptible_only`, `preemptible`, and prior `request.preemptions`.
-    #[tokio::test]
-    async fn preemptible_and_preemptible_only_retry_policies() {
+    async fn preemptible_retry_policies() {
         use std::time::Duration;
 
         use tokio::io::AsyncBufReadExt;
@@ -1352,7 +1234,6 @@ preemptible_only_supported = true
 
         struct Case {
             label: &'static str,
-            preemptible_only: bool,
             preemptible_hint: Option<i64>,
             prior_preemptions: u64,
             // States returned by the mock TES server for each submission in
@@ -1360,74 +1241,42 @@ preemptible_only_supported = true
             states: &'static [&'static str],
             // Expected `resources.preemptible` flag on each TES submission.
             expected_preemptible_flags: &'static [bool],
-            // Expected Ok(preemptions) or Err substring.
-            expected_result: Result<u64, &'static str>,
+            // Expected number of preemptions incurred by this execution.
+            expected_preemptions: u64,
         }
 
         let cases = [
             Case {
-                label: "preemptible_only with positive limit fails when limit reached",
-                preemptible_only: true,
-                preemptible_hint: Some(2),
-                prior_preemptions: 0,
-                states: &["PREEMPTED", "PREEMPTED"],
-                expected_preemptible_flags: &[true, true],
-                expected_result: Err("reached the `preemptible` limit of 2 preemptions"),
-            },
-            Case {
-                label: "preemptible_only with positive limit retries and succeeds",
-                preemptible_only: true,
-                preemptible_hint: Some(2),
-                prior_preemptions: 0,
-                states: &["PREEMPTED", "COMPLETE"],
-                expected_preemptible_flags: &[true, true],
-                expected_result: Ok(1),
-            },
-            Case {
-                label: "preemptible_only with absent hint fails on preemption without fallback",
-                preemptible_only: true,
-                preemptible_hint: None,
-                prior_preemptions: 0,
-                states: &["PREEMPTED"],
-                expected_preemptible_flags: &[true],
-                expected_result: Err("cannot fall back to a non-preemptible instance"),
-            },
-            Case {
-                label: "preemptible_only false falls back to non-preemptible after limit",
-                preemptible_only: false,
+                label: "falls back to non-preemptible after reaching limit",
                 preemptible_hint: Some(2),
                 prior_preemptions: 0,
                 states: &["PREEMPTED", "PREEMPTED", "COMPLETE"],
                 expected_preemptible_flags: &[true, true, false],
-                expected_result: Ok(2),
+                expected_preemptions: 2,
             },
             Case {
-                label: "prior preemptions count toward fallback limit when preemptible_only false",
-                preemptible_only: false,
+                label: "prior preemptions count toward fallback limit",
                 preemptible_hint: Some(2),
                 prior_preemptions: 1,
                 states: &["PREEMPTED", "COMPLETE"],
                 expected_preemptible_flags: &[true, false],
-                expected_result: Ok(1),
+                expected_preemptions: 1,
             },
             Case {
-                label: "prior preemptions count toward failure limit when preemptible_only true",
-                preemptible_only: true,
+                label: "already-exhausted preemption limit runs immediately on non-preemptible",
                 preemptible_hint: Some(2),
-                prior_preemptions: 1,
-                states: &["PREEMPTED"],
-                expected_preemptible_flags: &[true],
-                expected_result: Err("reached the `preemptible` limit of 2 preemptions"),
+                prior_preemptions: 2,
+                states: &["COMPLETE"],
+                expected_preemptible_flags: &[false],
+                expected_preemptions: 0,
             },
             Case {
-                label: "already-exhausted preemption limit fails before submission when \
-                        preemptible_only true",
-                preemptible_only: true,
-                preemptible_hint: Some(1),
-                prior_preemptions: 1,
-                states: &[],
-                expected_preemptible_flags: &[],
-                expected_result: Err("reached the `preemptible` limit of 1 preemption"),
+                label: "absent hint defaults to non-preemptible",
+                preemptible_hint: None,
+                prior_preemptions: 0,
+                states: &["COMPLETE"],
+                expected_preemptible_flags: &[false],
+                expected_preemptions: 0,
             },
         ];
 
@@ -1519,18 +1368,13 @@ outputs = "http://{address}/outputs/"
 insecure = true
 interval = 1
 cgroup_usage = false
-preemptible_only_supported = {preemptible_only_supported}
-"#,
-                preemptible_only_supported = case.preemptible_only
+"#
             ))
             .unwrap();
             let backend = TesBackend::new(Arc::new(config)).await.unwrap();
             let events = Events::default().with_engine(32);
             let context = EvalContext::new(events, CancellationContext::default()).await;
             let root = tempfile::tempdir().unwrap();
-            let requirements = Object::new(
-                [("preemptible_only".to_string(), case.preemptible_only.into())].into(),
-            );
             let hints = match case.preemptible_hint {
                 Some(limit) => Object::new([("preemptible".to_string(), limit.into())].into()),
                 None => Object::empty(),
@@ -1541,7 +1385,7 @@ preemptible_only_supported = {preemptible_only_supported}
                 command: "exit 0",
                 inputs: &TaskInputs::default(),
                 backend_inputs: &[],
-                requirements: &requirements,
+                requirements: &Object::empty(),
                 hints: &hints,
                 env: &Default::default(),
                 constraints: &TaskExecutionConstraints {
@@ -1571,22 +1415,14 @@ preemptible_only_supported = {preemptible_only_supported}
                 case.label
             );
 
-            match case.expected_result {
-                Ok(expected_preemptions) => {
-                    let result = outcome
-                        .unwrap_or_else(|e| panic!("case `{}` should succeed: {e:#}", case.label))
-                        .expect("should not be canceled");
-                    assert_eq!(result.preemptions, expected_preemptions, "{}", case.label);
-                }
-                Err(expected_msg) => {
-                    let err = outcome.expect_err(&format!("case `{}` should fail", case.label));
-                    assert!(
-                        err.to_string().contains(expected_msg),
-                        "case `{}` error `{err:#}` did not contain `{expected_msg}`",
-                        case.label
-                    );
-                }
-            }
+            let result = outcome
+                .unwrap_or_else(|e| panic!("case `{}` should succeed: {e:#}", case.label))
+                .expect("should not be canceled");
+            assert_eq!(
+                result.preemptions, case.expected_preemptions,
+                "{}",
+                case.label
+            );
         }))
         .await;
     }

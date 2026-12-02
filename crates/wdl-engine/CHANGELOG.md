@@ -9,10 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-* Added WDL 1.4 support for `preemptible_only`, the `preemptible` hint, `task.preemptible`,
-  `task.preemptible_only`, `task.previous.preemptible_only`, and the opt-in
-  `TesBackendConfig::preemptible_only_supported` setting from
-  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728)
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
   ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the WDL 1.4 `exists` function from
   [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780), which checks whether a local or

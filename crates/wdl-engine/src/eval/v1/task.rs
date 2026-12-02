@@ -1347,7 +1347,6 @@ impl<'a> State<'a> {
             let max_retries =
                 requirements::max_retries(inputs, &requirements, self.evaluator.engine().config())?;
             let preemptible = hints::preemptible_value(inputs, &hints);
-            let preemptible_only = requirements::preemptible_only(inputs, &requirements);
 
             let mut task = TaskPostEvaluationValue::new(
                 self.task.name(),
@@ -1360,7 +1359,6 @@ impl<'a> State<'a> {
                     )
                 })?,
                 preemptible,
-                preemptible_only,
                 attempt.try_into().with_context(|| {
                     format!(
                         "too many attempts were made to run task `{task}`",
@@ -4113,96 +4111,29 @@ task test {
     }
 
     #[tokio::test]
-    async fn preemptible_only_fails_before_command_instantiation_on_local() {
-        for (label, section) in [
-            ("requirements", "requirements { preemptible_only: true }"),
-            ("runtime", "runtime { preemptible_only: true }"),
-        ] {
-            // The command section contains a runtime division-by-zero
-            // expression. Per WDL 1.4 (`openwdl/wdl#728`), an engine that
-            // cannot provide a preemptible instance must fail before the
-            // command is instantiated.
-            let source = format!(
-                r#"
-version 1.4
-
-task test {{
-    Int zero = 0
-
-    command <<<
-        echo "~{{1 / zero}}"
-    >>>
-
-    {section}
-}}
-"#
-            );
-
-            let root_dir = tempdir().expect("failed to create temporary directory");
-            fs::write(root_dir.path().join("source.wdl"), source).unwrap();
-
-            let analyzer = Analyzer::new(
-                AnalysisConfig::default()
-                    .with_diagnostics_config(DiagnosticsConfig::except_all())
-                    .with_feature_flags(FeatureFlags::default().with_wdl_1_4()),
-                |(), _, _, _| async {},
-            );
-            analyzer.add_directory(root_dir.path()).await.unwrap();
-            let results = analyzer.analyze(()).await.unwrap();
-            let document = results.first().unwrap().document();
-
-            let engine = Engine::new(Config::local()).await.unwrap();
-            let evaluator = engine.create_v1_evaluator(
-                Events::default(),
-                CancellationContext::default(),
-                ContainerImageOverrides::default(),
-            );
-            let err = evaluator
-                .evaluate_task(
-                    document,
-                    document.local_task_by_name("test").unwrap(),
-                    TaskInputs::default(),
-                    &root_dir.path().join("runs"),
-                )
-                .await
-                .expect_err("task should fail before command instantiation");
-
-            let message = format!("{err:?}");
-            assert!(
-                message.contains("preemptible_only"),
-                "case `{label}` expected backend `preemptible_only` error before command \
-                 instantiation, got: {message}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn task_preemptible_fields_in_v1_4() {
+    async fn task_preemptible_field_in_v1_4() {
         const SOURCE: &str = r#"
 version 1.4
 
 task defaults {
     command <<<
-        printf "%s:%s" "~{task.preemptible}" "~{task.preemptible_only}"
+        printf "%s" "~{task.preemptible}"
     >>>
 
     output {
         String cmd = read_string(stdout())
         Int p = task.preemptible
-        Boolean po = task.preemptible_only
-        Boolean? prev_po = task.previous.preemptible_only
     }
 }
 
 task with_hint {
     command <<<
-        printf "%s:%s" "~{task.preemptible}" "~{task.preemptible_only}"
+        printf "%s" "~{task.preemptible}"
     >>>
 
     output {
         String cmd = read_string(stdout())
         Int p = task.preemptible
-        Boolean po = task.preemptible_only
     }
 
     hints {
@@ -4212,13 +4143,12 @@ task with_hint {
 
 task negative_hint_ignored_on_local {
     command <<<
-        printf "%s:%s" "~{task.preemptible}" "~{task.preemptible_only}"
+        printf "%s" "~{task.preemptible}"
     >>>
 
     output {
         String cmd = read_string(stdout())
         Int p = task.preemptible
-        Boolean po = task.preemptible_only
     }
 
     hints {
@@ -4247,7 +4177,7 @@ task negative_hint_ignored_on_local {
             ContainerImageOverrides::default(),
         );
 
-        // Default values: preemptible = 0, preemptible_only = false
+        // Default value: preemptible = 0
         let evaluated = evaluator
             .evaluate_task(
                 document,
@@ -4260,11 +4190,9 @@ task negative_hint_ignored_on_local {
         let outputs = evaluated.into_outputs().unwrap();
         assert_eq!(
             outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
-            "0:false"
+            "0"
         );
         assert_eq!(outputs.get("p").unwrap().as_integer(), Some(0));
-        assert_eq!(outputs.get("po").unwrap().as_boolean(), Some(false));
-        assert!(outputs.get("prev_po").unwrap().is_none());
 
         // Explicit hint value: preemptible = 3
         let evaluated = evaluator
@@ -4279,10 +4207,9 @@ task negative_hint_ignored_on_local {
         let outputs = evaluated.into_outputs().unwrap();
         assert_eq!(
             outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
-            "3:false"
+            "3"
         );
         assert_eq!(outputs.get("p").unwrap().as_integer(), Some(3));
-        assert_eq!(outputs.get("po").unwrap().as_boolean(), Some(false));
 
         // Input override takes precedence over task hint
         let mut override_inputs = TaskInputs::default();
@@ -4299,7 +4226,7 @@ task negative_hint_ignored_on_local {
         let outputs = evaluated.into_outputs().unwrap();
         assert_eq!(
             outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
-            "5:false"
+            "5"
         );
         assert_eq!(outputs.get("p").unwrap().as_integer(), Some(5));
 
@@ -4318,7 +4245,7 @@ task negative_hint_ignored_on_local {
         let outputs = evaluated.into_outputs().unwrap();
         assert_eq!(
             outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
-            "-2:false"
+            "-2"
         );
         assert_eq!(outputs.get("p").unwrap().as_integer(), Some(-2));
     }
@@ -4407,13 +4334,10 @@ task test {
     output {
         Int attempt = task.attempt
         Int p = task.preemptible
-        Boolean po = task.preemptible_only
-        Boolean? prev_po = task.previous.preemptible_only
     }
 
     requirements {
         max_retries: 2
-        preemptible_only: !select_first([task.previous.preemptible_only, false])
     }
 
     hints {
@@ -4425,12 +4349,9 @@ task test {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let backend = Box::new(PreemptionTrackingBackend {
             seen_prior_preemptions: seen.clone(),
-            // Attempt 0: 1 preemption, then exit 1 (consumes retry 1 of 2);
-            //            preemptible_only = true (previous was None)
-            // Attempt 1: 2 preemptions, then exit 1 (consumes retry 2 of 2);
-            //            preemptible_only = false (previous was true)
-            // Attempt 2: 0 preemptions, exit 0 (succeeds);
-            //            preemptible_only = true (previous was false)
+            // Attempt 0: 1 preemption, then exit 1 (consumes retry 1 of 2)
+            // Attempt 1: 2 preemptions, then exit 1 (consumes retry 2 of 2)
+            // Attempt 2: 0 preemptions, exit 0 (succeeds)
             scripted: &[(1, 1), (2, 1), (0, 0)],
         });
         let engine = Engine::new_with_backend(Config::local(), NotImplementedHttpClient, backend)
@@ -4447,7 +4368,5 @@ task test {
         let outputs = evaluated.into_outputs().unwrap();
         assert_eq!(outputs.get("attempt").unwrap().as_integer(), Some(2));
         assert_eq!(outputs.get("p").unwrap().as_integer(), Some(3));
-        assert_eq!(outputs.get("po").unwrap().as_boolean(), Some(true));
-        assert_eq!(outputs.get("prev_po").unwrap().as_boolean(), Some(false));
     }
 }
