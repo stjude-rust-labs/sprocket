@@ -1268,6 +1268,7 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
                         .expect("path should be UTF-8"),
                 )
                 .into(),
+                preemptions: 0,
             }))
         };
 

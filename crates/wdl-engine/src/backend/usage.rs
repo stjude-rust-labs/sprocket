@@ -24,19 +24,21 @@ fi
 "$1" "$2"
 sprocket_status=$?
 {
-    if [ -r /sys/fs/cgroup/cgroup.controllers ] &&
-       [ -r /sys/fs/cgroup/cpu.stat ] &&
-       [ -r /sys/fs/cgroup/memory.peak ]; then
+    if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
         IFS= read -r sprocket_group < /proc/self/cgroup || sprocket_group=
         if [ "$sprocket_group" = "0::/" ]; then
             {
-                while read -r key value rest; do
-                    case "$key" in
-                        usage_usec|user_usec|system_usec) printf '%s %s\n' "$key" "$value";;
-                    esac
-                done < /sys/fs/cgroup/cpu.stat
-                IFS= read -r peak < /sys/fs/cgroup/memory.peak &&
-                    printf 'memory_peak_bytes %s\n' "$peak"
+                if [ -r /sys/fs/cgroup/cpu.stat ]; then
+                    while read -r key value rest; do
+                        case "$key" in
+                            usage_usec|user_usec|system_usec) printf '%s %s\n' "$key" "$value";;
+                        esac
+                    done < /sys/fs/cgroup/cpu.stat
+                fi
+                if [ -r /sys/fs/cgroup/memory.peak ]; then
+                    IFS= read -r peak < /sys/fs/cgroup/memory.peak &&
+                        printf 'memory_peak_bytes %s\n' "$peak"
+                fi
             } > "$3"
         fi
     fi
@@ -51,7 +53,7 @@ pub(super) fn command_args(shell: &str, command: &str, recording: &str) -> Vec<S
         .into()
 }
 
-/// Parses a complete cgroup-v2 recording; an empty file denotes unavailable
+/// Parses the available cgroup-v2 counters; an empty file denotes unavailable
 /// counters, not a zero-valued measurement.
 fn parse_recording(contents: &str) -> Result<TaskResourceUsage> {
     if contents.trim().is_empty() {
@@ -83,10 +85,10 @@ fn parse_recording(contents: &str) -> Result<TaskResourceUsage> {
         );
     }
     let mut usage = TaskResourceUsage::default();
-    usage.cpu_time_ms = Some(total.context("missing total CPU counter")? / 1000);
-    usage.user_cpu_time_ms = Some(user.context("missing user CPU counter")? / 1000);
-    usage.system_cpu_time_ms = Some(system.context("missing system CPU counter")? / 1000);
-    usage.max_memory = Some(memory.context("missing memory peak counter")?);
+    usage.cpu_time_ms = total.map(|value| value / 1000);
+    usage.user_cpu_time_ms = user.map(|value| value / 1000);
+    usage.system_cpu_time_ms = system.map(|value| value / 1000);
+    usage.max_memory = memory;
     Ok(usage)
 }
 
@@ -202,7 +204,7 @@ mod tests {
         "usage_usec 5200349\nuser_usec 4100000\nsystem_usec 1100349\nmemory_peak_bytes 67108864\n";
 
     #[test]
-    fn cgroup_recording_normalizes_units_and_rejects_incomplete_data() {
+    fn cgroup_recording_normalizes_units_and_rejects_malformed_data() {
         let usage = parse_recording(RECORDING).unwrap();
         assert_eq!(usage.cpu_time_ms, Some(5200));
         assert_eq!(usage.user_cpu_time_ms, Some(4100));
@@ -213,9 +215,45 @@ mod tests {
         for contents in [
             "usage_usec -1\n",
             "usage_usec 18446744073709551616\n",
-            "usage_usec 1000\nmemory_peak_bytes 40\n",
+            "usage_usec 1000 extra\n",
+            "usage_usec 1000\nusage_usec 2000\n",
+            "unknown_usec 1000\n",
+            "memory_peak_bytes\n",
         ] {
             assert!(parse_recording(contents).is_err(), "{contents}");
+        }
+    }
+
+    #[test]
+    fn cgroup_recording_preserves_available_counters() {
+        for (contents, cpu, user, system, memory) in [
+            (
+                "usage_usec 26581\nuser_usec 0\nsystem_usec 26581\n",
+                Some(26),
+                Some(0),
+                Some(26),
+                None,
+            ),
+            (
+                "memory_peak_bytes 67108864\n",
+                None,
+                None,
+                None,
+                Some(67108864),
+            ),
+            (
+                "usage_usec 0\nmemory_peak_bytes 0\n",
+                Some(0),
+                None,
+                None,
+                Some(0),
+            ),
+        ] {
+            let usage = parse_recording(contents).unwrap();
+            assert_eq!(usage.cpu_time_ms, cpu, "{contents}");
+            assert_eq!(usage.user_cpu_time_ms, user, "{contents}");
+            assert_eq!(usage.system_cpu_time_ms, system, "{contents}");
+            assert_eq!(usage.max_memory, memory, "{contents}");
         }
     }
 
@@ -319,15 +357,56 @@ mod tests {
                 }
             }
         }
-        fs::write(&membership, "0::/\n").unwrap();
-        fs::remove_file(cgroup.join("memory.peak")).unwrap();
-        let mut args = command_args("sh", command.to_str().unwrap(), recording.to_str().unwrap());
-        args[1] = args[1]
-            .replace("/sys/fs/cgroup", cgroup.to_str().unwrap())
-            .replace("/proc/self/cgroup", membership.to_str().unwrap());
-        let output = Command::new("sh").args(args).output().unwrap();
-        assert_eq!(output.status.code(), Some(9));
-        assert!(fs::read_to_string(&recording).unwrap().is_empty());
+        for (cpu, memory, supported) in [
+            (true, false, true),
+            (false, true, true),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            fs::write(
+                &membership,
+                if supported {
+                    "0::/\n"
+                } else {
+                    "0::/host/task\n"
+                },
+            )
+            .unwrap();
+            for (file, contents) in [
+                (
+                    "cpu.stat",
+                    cpu.then_some("usage_usec 5200349\nuser_usec 4100000\nsystem_usec 1100349\n"),
+                ),
+                ("memory.peak", memory.then_some("67108864\n")),
+            ] {
+                let path = cgroup.join(file);
+                match contents {
+                    Some(contents) => fs::write(path, contents).unwrap(),
+                    None if path.exists() => fs::remove_file(path).unwrap(),
+                    None => {}
+                }
+            }
+            let mut args =
+                command_args("sh", command.to_str().unwrap(), recording.to_str().unwrap());
+            args[1] = args[1]
+                .replace("/sys/fs/cgroup", cgroup.to_str().unwrap())
+                .replace("/proc/self/cgroup", membership.to_str().unwrap());
+            let output = Command::new("sh").args(args).output().unwrap();
+            assert_eq!(output.status.code(), Some(9));
+            assert_eq!(output.stdout, b"hello");
+            assert!(output.stderr.is_empty());
+            let contents = fs::read_to_string(&recording).unwrap();
+            if supported {
+                let usage = parse_recording(&contents).unwrap();
+                assert_eq!(usage.cpu_time_ms, cpu.then_some(5200));
+                assert_eq!(usage.user_cpu_time_ms, cpu.then_some(4100));
+                assert_eq!(usage.system_cpu_time_ms, cpu.then_some(1100));
+                assert_eq!(usage.max_memory, memory.then_some(67108864));
+            } else {
+                assert!(contents.is_empty());
+            }
+        }
     }
 
     #[tokio::test]
