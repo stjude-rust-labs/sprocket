@@ -59,6 +59,7 @@ use wdl_ast::v1::TASK_FIELD_NAME;
 use wdl_ast::v1::TASK_FIELD_PARAMETER_META;
 use wdl_ast::v1::TASK_FIELD_PREEMPTIBLE;
 use wdl_ast::v1::TASK_FIELD_PREVIOUS;
+use wdl_ast::v1::TASK_FIELD_RETRY_ON_VALIDATION_FAILURE;
 use wdl_ast::v1::TASK_FIELD_RETURN_CODE;
 use wdl_ast::version::V1;
 
@@ -963,6 +964,22 @@ impl Value {
             _ => None,
         }
     }
+
+    /// Resolves relative `String` values that will coerce to `File` or
+    /// `Directory` against `base_dir` while leaving all other values (including
+    /// `File`/`Directory` values headed for `String` inputs) unchanged.
+    ///
+    /// Used at workflow call sites so relative `String` arguments resolve
+    /// against the calling workflow's document while full coercion (including
+    /// container guest-path translation and enum lookup) still runs in the call
+    /// target's context.
+    pub(crate) fn resolve_relative_paths(&self, target: &Type, base_dir: &EvaluationPath) -> Self {
+        match self {
+            Self::Primitive(v) => Self::Primitive(v.resolve_relative_path(target, base_dir)),
+            Self::Compound(v) => Self::Compound(v.resolve_relative_paths(target, base_dir)),
+            _ => self.clone(),
+        }
+    }
 }
 
 impl fmt::Display for Value {
@@ -998,15 +1015,17 @@ impl Coercible for Value {
 
                 if enum_ty.choices().contains(s.as_ref()) {
                     if let Some(context) = context {
-                        if let Ok(value) = context.enum_choice_value(enum_ty.name(), s) {
-                            return Ok(Value::Compound(CompoundValue::EnumChoice(
-                                EnumChoice::new(enum_ty.clone(), s.as_str(), value),
-                            )));
-                        } else {
-                            bail!(
-                                "enum choice value lookup failed for choice `{s}` in enum `{}`",
-                                enum_ty.name()
-                            );
+                        match context.enum_choice_value(enum_ty.name(), s) {
+                            Ok(value) => {
+                                return Ok(Value::Compound(CompoundValue::EnumChoice(
+                                    EnumChoice::new(enum_ty.clone(), s.as_str(), value),
+                                )));
+                            }
+                            Err(e) => bail!(
+                                "enum choice value lookup failed for choice `{s}` in enum `{}`: {}",
+                                enum_ty.name(),
+                                e.message()
+                            ),
                         }
                     } else {
                         bail!(
@@ -1556,6 +1575,22 @@ impl PrimitiveValue {
             context,
         }
     }
+
+    /// Resolves a relative `String` path against `base_dir` when `target` is
+    /// `File` or `Directory`, keeping the value as a `String`.
+    fn resolve_relative_path(&self, target: &Type, base_dir: &EvaluationPath) -> Self {
+        if let Self::String(s) = self
+            && matches!(
+                target.as_primitive(),
+                Some(PrimitiveType::File | PrimitiveType::Directory)
+            )
+            && let Some(resolved) = base_dir.resolve_relative(s)
+        {
+            return Self::String(resolved.into());
+        }
+
+        self.clone()
+    }
 }
 
 impl fmt::Display for PrimitiveValue {
@@ -1632,6 +1667,22 @@ impl From<String> for PrimitiveValue {
     }
 }
 
+/// Parses a string as a `Boolean` according to the rules of string-to-primitive
+/// coercion.
+///
+/// Leading and trailing whitespace is ignored and the comparison is
+/// case-insensitive.
+pub(crate) fn parse_boolean(s: &str) -> Option<bool> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if s.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 impl Coercible for PrimitiveValue {
     fn coerce(&self, context: Option<&dyn EvaluationContext>, target: &Type) -> Result<Self> {
         if target.is_union() || target.is_none() || self.ty().eq(target) {
@@ -1672,26 +1723,50 @@ impl Coercible for PrimitiveValue {
                     .with_context(|| format!("cannot coerce type `Float` to {target:#}"))
             }
             Self::String(s) => {
-                target
+                let ty = target
                     .as_primitive()
-                    .and_then(|ty| match ty {
-                        // String -> String
-                        PrimitiveType::String => Some(Self::String(s.clone())),
-                        // String -> File
-                        PrimitiveType::File => Some(Self::File(
-                            context
-                                .and_then(|c| c.host_path(&GuestPath(s.clone())))
-                                .unwrap_or_else(|| s.clone().into()),
-                        )),
-                        // String -> Directory
-                        PrimitiveType::Directory => Some(Self::Directory(
-                            context
-                                .and_then(|c| c.host_path(&GuestPath(s.clone())))
-                                .unwrap_or_else(|| s.clone().into()),
-                        )),
-                        _ => None,
-                    })
-                    .with_context(|| format!("cannot coerce type `String` to {target:#}"))
+                    .with_context(|| format!("cannot coerce type `String` to {target:#}"))?;
+
+                let invalid = |kind: &str| {
+                    anyhow!(
+                        "cannot coerce type `String` to {target:#}: `{s}` is not a valid {kind}"
+                    )
+                };
+
+                match ty {
+                    // String -> String
+                    PrimitiveType::String => Ok(Self::String(s.clone())),
+                    // String -> File
+                    PrimitiveType::File => Ok(Self::File(
+                        context
+                            .and_then(|c| {
+                                c.host_path(&GuestPath(s.clone()))
+                                    .or_else(|| c.resolve_path(s))
+                            })
+                            .unwrap_or_else(|| s.clone().into()),
+                    )),
+                    // String -> Directory
+                    PrimitiveType::Directory => Ok(Self::Directory(
+                        context
+                            .and_then(|c| {
+                                c.host_path(&GuestPath(s.clone()))
+                                    .or_else(|| c.resolve_path(s))
+                            })
+                            .unwrap_or_else(|| s.clone().into()),
+                    )),
+                    // String -> Int
+                    PrimitiveType::Integer => crate::stdlib::numbers::parse_int(s)
+                        .map(Self::Integer)
+                        .ok_or_else(|| invalid("integer")),
+                    // String -> Float
+                    PrimitiveType::Float => crate::stdlib::numbers::parse_float(s)
+                        .map(|v| Self::Float(v.into()))
+                        .ok_or_else(|| invalid("float")),
+                    // String -> Boolean
+                    PrimitiveType::Boolean => parse_boolean(s)
+                        .map(Self::Boolean)
+                        .ok_or_else(|| invalid("boolean")),
+                }
             }
             Self::File(p) => {
                 target
@@ -2840,6 +2915,141 @@ impl CompoundValue {
         }
         .boxed()
     }
+
+    /// Recursively resolves relative `String` values headed for `File` or
+    /// `Directory` positions in `target` against `base_dir`.
+    fn resolve_relative_paths(&self, target: &Type, base_dir: &EvaluationPath) -> Self {
+        let Type::Compound(target_ty, _) = target else {
+            return self.clone();
+        };
+
+        match (self, target_ty) {
+            (Self::Array(array), CompoundType::Array(target_ty)) => {
+                let elem_ty = target_ty.element_type();
+                let elements = array
+                    .as_slice()
+                    .iter()
+                    .map(|v| v.resolve_relative_paths(elem_ty, base_dir))
+                    .collect();
+                Self::Array(Array::new_unchecked(array.ty(), elements))
+            }
+            (Self::Pair(pair), CompoundType::Pair(target_ty)) => Self::Pair(Pair::new_unchecked(
+                pair.ty(),
+                pair.left()
+                    .resolve_relative_paths(target_ty.left_type(), base_dir),
+                pair.right()
+                    .resolve_relative_paths(target_ty.right_type(), base_dir),
+            )),
+            (Self::Map(map), CompoundType::Map(target_ty)) => {
+                let key_ty = target_ty.key_type();
+                let value_ty = target_ty.value_type();
+                let entries = map
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.resolve_relative_path(key_ty, base_dir),
+                            v.resolve_relative_paths(value_ty, base_dir),
+                        )
+                    })
+                    .collect();
+                Self::Map(Map::new_unchecked(map.ty(), entries))
+            }
+            (Self::Map(map), CompoundType::Custom(CustomType::Struct(struct_ty))) => {
+                let entries =
+                    map.iter()
+                        .map(|(k, v)| {
+                            let member_ty =
+                                k.coerce(None, &PrimitiveType::String.into()).ok().and_then(
+                                    |name| struct_ty.members().get(name.unwrap_string().as_str()),
+                                );
+                            let v = match member_ty {
+                                Some(ty) => v.resolve_relative_paths(ty, base_dir),
+                                None => v.clone(),
+                            };
+                            (k.clone(), v)
+                        })
+                        .collect();
+                Self::Map(Map::new_unchecked(map.ty(), entries))
+            }
+            (Self::Object(object), CompoundType::Custom(CustomType::Struct(struct_ty))) => {
+                let members = object
+                    .iter()
+                    .map(|(k, v)| {
+                        let v = match struct_ty.members().get(k) {
+                            Some(ty) => v.resolve_relative_paths(ty, base_dir),
+                            None => v.clone(),
+                        };
+                        (k.to_string(), v)
+                    })
+                    .collect();
+                Self::Object(Object::new(members))
+            }
+            (Self::Struct(s), CompoundType::Custom(CustomType::Struct(struct_ty))) => {
+                let members: IndexMap<_, _> = s
+                    .iter()
+                    .map(|(k, v)| {
+                        let v = match struct_ty.members().get(k) {
+                            Some(ty) => v.resolve_relative_paths(ty, base_dir),
+                            None => v.clone(),
+                        };
+                        (k.to_string(), v)
+                    })
+                    .collect();
+                Self::Struct(Struct::new_unchecked(s.ty(), s.name().clone(), members))
+            }
+            (Self::Object(object), CompoundType::Map(map_ty)) => {
+                let resolve_keys = matches!(
+                    map_ty.key_type().as_primitive(),
+                    Some(PrimitiveType::File | PrimitiveType::Directory)
+                );
+                let value_ty = map_ty.value_type();
+                let members = object
+                    .iter()
+                    .map(|(k, v)| {
+                        let k = if resolve_keys {
+                            base_dir
+                                .resolve_relative(k)
+                                .map(|p| p.as_str().to_owned())
+                                .unwrap_or_else(|| k.to_string())
+                        } else {
+                            k.to_string()
+                        };
+                        (k, v.resolve_relative_paths(value_ty, base_dir))
+                    })
+                    .collect();
+                Self::Object(Object::new(members))
+            }
+            (Self::Struct(s), CompoundType::Map(map_ty)) => {
+                let resolve_keys = matches!(
+                    map_ty.key_type().as_primitive(),
+                    Some(PrimitiveType::File | PrimitiveType::Directory)
+                );
+                let value_ty = map_ty.value_type();
+                if resolve_keys {
+                    // Coercing `Object` to `Map` follows the same rules as
+                    // `Struct` to `Map`, while allowing resolved path keys.
+                    let members = s
+                        .iter()
+                        .map(|(k, v)| {
+                            let k = base_dir
+                                .resolve_relative(k)
+                                .map(|p| p.as_str().to_owned())
+                                .unwrap_or_else(|| k.to_string());
+                            (k, v.resolve_relative_paths(value_ty, base_dir))
+                        })
+                        .collect();
+                    Self::Object(Object::new(members))
+                } else {
+                    let members: IndexMap<_, _> = s
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.resolve_relative_paths(value_ty, base_dir)))
+                        .collect();
+                    Self::Struct(Struct::new_unchecked(s.ty(), s.name().clone(), members))
+                }
+            }
+            _ => self.clone(),
+        }
+    }
 }
 
 impl fmt::Display for CompoundValue {
@@ -2964,12 +3174,12 @@ impl Coercible for CompoundValue {
                                 let v = v
                                     .coerce(context, value_ty)
                                     .with_context(|| format!("failed to coerce member `{n}`"))?;
-                                Ok((
-                                    PrimitiveValue::new_string(n)
-                                        .coerce(context, key_ty)
-                                        .expect("should coerce"),
-                                    v,
-                                ))
+                                let k = PrimitiveValue::new_string(n)
+                                    .coerce(context, key_ty)
+                                    .with_context(|| {
+                                        format!("failed to coerce member name `{n}`")
+                                    })?;
+                                Ok((k, v))
                             })
                             .collect::<Result<_>>()?,
                     )));
@@ -2993,12 +3203,12 @@ impl Coercible for CompoundValue {
                                 let v = v
                                     .coerce(context, value_ty)
                                     .with_context(|| format!("failed to coerce member `{n}`"))?;
-                                Ok((
-                                    PrimitiveValue::new_string(n)
-                                        .coerce(context, key_ty)
-                                        .expect("should coerce"),
-                                    v,
-                                ))
+                                let k = PrimitiveValue::new_string(n)
+                                    .coerce(context, key_ty)
+                                    .with_context(|| {
+                                        format!("failed to coerce member name `{n}`")
+                                    })?;
+                                Ok((k, v))
                             })
                             .collect::<Result<_>>()?,
                     )));
@@ -3256,6 +3466,9 @@ pub(crate) struct TaskPostEvaluationData {
     disks: Map,
     /// The maximum number of retries for the task.
     max_retries: i64,
+    /// Whether the task may be retried when output validation fails (WDL
+    /// 1.4+).
+    retry_on_validation_failure: bool,
 }
 
 /// Represents a `task.previous` value containing data from a previous attempt.
@@ -3281,7 +3494,7 @@ impl PreviousTaskDataValue {
     ///
     /// Returns `Some(Value::None)` for valid fields when there is no previous
     /// data (first attempt).
-    pub fn field(&self, name: &str) -> Option<Value> {
+    pub fn field(&self, version: SupportedVersion, name: &str) -> Option<Value> {
         match name {
             TASK_FIELD_MEMORY => Some(
                 self.0
@@ -3352,6 +3565,16 @@ impl PreviousTaskDataValue {
                         Value::new_none(Type::from(PrimitiveType::Integer).optional())
                     }),
             ),
+            TASK_FIELD_RETRY_ON_VALIDATION_FAILURE if version >= SupportedVersion::V1(V1::Four) => {
+                Some(
+                    self.0
+                        .as_ref()
+                        .map(|data| Value::from(data.retry_on_validation_failure))
+                        .unwrap_or_else(|| {
+                            Value::new_none(Type::from(PrimitiveType::Boolean).optional())
+                        }),
+                )
+            }
             _ => None,
         }
     }
@@ -3511,6 +3734,7 @@ impl TaskPostEvaluationValue {
         constraints: &TaskExecutionConstraints,
         max_retries: i64,
         preemptible: i64,
+        retry_on_validation_failure: bool,
         attempt: i64,
         meta: Object,
         parameter_meta: Object,
@@ -3555,6 +3779,7 @@ impl TaskPostEvaluationValue {
                         .collect(),
                 ),
                 max_retries,
+                retry_on_validation_failure,
             }),
             attempt,
             meta,
@@ -3660,6 +3885,11 @@ impl TaskPostEvaluationValue {
         self.0.preemptible
     }
 
+    /// Gets whether the task may be retried when output validation fails.
+    pub fn retry_on_validation_failure(&self) -> bool {
+        self.0.data.retry_on_validation_failure
+    }
+
     /// Sets the container image after task execution has completed.
     pub(crate) fn set_container(&mut self, container: String) {
         let inner = Arc::get_mut(&mut self.0).expect("task value must be uniquely owned to mutate");
@@ -3741,6 +3971,9 @@ impl TaskPostEvaluationValue {
             }
             TASK_FIELD_PREEMPTIBLE if version >= SupportedVersion::V1(V1::Four) => {
                 Some(self.0.preemptible.into())
+            }
+            TASK_FIELD_RETRY_ON_VALIDATION_FAILURE if version >= SupportedVersion::V1(V1::Four) => {
+                Some(self.0.data.retry_on_validation_failure.into())
             }
             _ => None,
         }
@@ -4281,8 +4514,97 @@ mod tests {
                     .coerce(None, &PrimitiveType::Boolean.into())
                     .unwrap_err()
             ),
-            "cannot coerce type `String` to type `Boolean`"
+            "cannot coerce type `String` to type `Boolean`: `foo` is not a valid boolean"
         );
+        // String -> Int (invalid)
+        assert_eq!(
+            format!(
+                "{e:#}",
+                e = value
+                    .coerce(None, &PrimitiveType::Integer.into())
+                    .unwrap_err()
+            ),
+            "cannot coerce type `String` to type `Int`: `foo` is not a valid integer"
+        );
+        // String -> Float (invalid)
+        assert_eq!(
+            format!(
+                "{e:#}",
+                e = value
+                    .coerce(None, &PrimitiveType::Float.into())
+                    .unwrap_err()
+            ),
+            "cannot coerce type `String` to type `Float`: `foo` is not a valid float"
+        );
+
+        let coerce = |s: &str, ty: PrimitiveType| {
+            PrimitiveValue::new_string(s).coerce(None, &Type::from(ty).optional())
+        };
+
+        // String -> Int
+        assert_eq!(
+            coerce(" \t42\n", PrimitiveType::Integer).unwrap(),
+            PrimitiveValue::Integer(42)
+        );
+        assert_eq!(
+            coerce("-9223372036854775808", PrimitiveType::Integer).unwrap(),
+            PrimitiveValue::Integer(i64::MIN)
+        );
+        assert_eq!(
+            coerce("0x10", PrimitiveType::Integer).unwrap(),
+            PrimitiveValue::Integer(16)
+        );
+        assert_eq!(
+            coerce("0o755", PrimitiveType::Integer).unwrap(),
+            PrimitiveValue::Integer(0o755)
+        );
+        assert_eq!(
+            coerce("-0b1010", PrimitiveType::Integer).unwrap(),
+            PrimitiveValue::Integer(-10)
+        );
+        for invalid in ["", "4 2", "1.0", "9223372036854775808", "0755"] {
+            assert!(
+                coerce(invalid, PrimitiveType::Integer).is_err(),
+                "{invalid}"
+            );
+        }
+
+        // String -> Float
+        assert_eq!(
+            coerce(" 3.5 ", PrimitiveType::Float).unwrap(),
+            PrimitiveValue::Float(3.5.into())
+        );
+        assert_eq!(
+            coerce("42", PrimitiveType::Float).unwrap(),
+            PrimitiveValue::Float(42.0.into())
+        );
+        assert_eq!(
+            coerce("0x10", PrimitiveType::Float).unwrap(),
+            PrimitiveValue::Float(16.0.into())
+        );
+        assert_eq!(
+            coerce("1e3", PrimitiveType::Float).unwrap(),
+            PrimitiveValue::Float(1000.0.into())
+        );
+        for invalid in ["", "abc", "1e400", "inf", "NaN", "1.0.0", "0755"] {
+            assert!(coerce(invalid, PrimitiveType::Float).is_err(), "{invalid}");
+        }
+
+        // String -> Boolean
+        assert_eq!(
+            coerce(" TRUE ", PrimitiveType::Boolean).unwrap(),
+            PrimitiveValue::Boolean(true)
+        );
+        assert_eq!(
+            coerce("False", PrimitiveType::Boolean).unwrap(),
+            PrimitiveValue::Boolean(false)
+        );
+        for invalid in ["", "yes", "1", "t"] {
+            assert!(
+                coerce(invalid, PrimitiveType::Boolean).is_err(),
+                "{invalid}"
+            );
+        }
 
         struct Context;
 
@@ -4693,7 +5015,7 @@ mod tests {
         assert_eq!(
             format!("{e:#}", e = string_to_file.coerce(None, &ty).unwrap_err()),
             "failed to coerce map key for element at index 0: cannot coerce type `String` to type \
-             `Int`"
+             `Int`: `foo` is not a valid integer"
         );
 
         // Map[String, File] -> Map[String, Int] (invalid)
@@ -4792,7 +5114,8 @@ mod tests {
         let ty = PairType::new(PrimitiveType::Integer, PrimitiveType::Integer).into();
         assert_eq!(
             format!("{e:#}", e = value.coerce(None, &ty).unwrap_err()),
-            "failed to coerce pair's left value: cannot coerce type `String` to type `Int`"
+            "failed to coerce pair's left value: cannot coerce type `String` to type `Int`: `foo` \
+             is not a valid integer"
         );
     }
 
@@ -5019,6 +5342,77 @@ mod tests {
                 .resolve_paths(false, true, None, None, &translate)
                 .await
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn resolve_relative_paths_targets_only_string_to_path_positions() {
+        let base_dir: EvaluationPath = "https://example.com/caller/".parse().unwrap();
+
+        // String -> File resolves against caller base_dir while staying String.
+        let resolved = Value::from(PrimitiveValue::new_string("data/a.txt"))
+            .resolve_relative_paths(&PrimitiveType::File.into(), &base_dir);
+        assert_eq!(
+            resolved.as_string().expect("should remain string").as_str(),
+            "https://example.com/caller/data/a.txt"
+        );
+
+        // File -> String is left untouched as File so callee coercion handles
+        // container guest-path translation.
+        let file = Value::from(PrimitiveValue::new_file("/host/a.txt"));
+        let untouched = file.resolve_relative_paths(&PrimitiveType::String.into(), &base_dir);
+        assert_eq!(
+            untouched.as_file().expect("should remain file").as_str(),
+            "/host/a.txt"
+        );
+
+        // Pair[String, File] -> Pair[File, String] resolves left and preserves
+        // right as File.
+        let pair_val = Value::from(Pair::new_unchecked(
+            PairType::new(PrimitiveType::String, PrimitiveType::File),
+            PrimitiveValue::new_string("rel.txt").into(),
+            PrimitiveValue::new_file("/host/b.txt").into(),
+        ));
+        let target_pair = PairType::new(PrimitiveType::File, PrimitiveType::String).into();
+        let resolved_pair = pair_val.resolve_relative_paths(&target_pair, &base_dir);
+        let pair = resolved_pair.as_pair().expect("should remain pair");
+        assert_eq!(
+            pair.left()
+                .as_string()
+                .expect("left should remain string")
+                .as_str(),
+            "https://example.com/caller/rel.txt"
+        );
+        assert_eq!(
+            pair.right()
+                .as_file()
+                .expect("right should remain file")
+                .as_str(),
+            "/host/b.txt"
+        );
+
+        // Map[File, String] -> Struct { File sample } matches member via key
+        // coercion to String and resolves the member value.
+        let struct_ty: Type = StructType::new("S", [("sample", PrimitiveType::File)]).into();
+        let map_val = Value::from(Map::new_unchecked(
+            MapType::new(PrimitiveType::File, PrimitiveType::String),
+            [(
+                PrimitiveValue::new_file("sample"),
+                PrimitiveValue::new_string("sub/x.txt").into(),
+            )]
+            .into_iter()
+            .collect(),
+        ));
+        let resolved_map = map_val.resolve_relative_paths(&struct_ty, &base_dir);
+        let (_, val) = resolved_map
+            .as_map()
+            .expect("should remain map")
+            .iter()
+            .next()
+            .expect("should have entry");
+        assert_eq!(
+            val.as_string().expect("should remain string").as_str(),
+            "https://example.com/caller/sub/x.txt"
         );
     }
 }
