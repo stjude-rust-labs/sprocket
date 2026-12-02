@@ -24,6 +24,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reported by static analysis and instead fail during evaluation
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
 
+### Changed
+
+* Dropping an `Analyzer` no longer waits for its queue thread to finish. The wait could deadlock
+  when the drop ran on the runtime that the analyzer was created on and an import was downloading
+  ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
+* An `Analyzer` downloads documents and materializes module imports on a runtime it owns, with one
+  worker thread, instead of the caller's runtime. A download still in progress after the caller's
+  runtime shuts down no longer aborts the process
+  ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
+
 ### Fixed
 
 * Fixed inverted WDL 1.3 version checks (`<=` instead of `>=`) in document definition count
