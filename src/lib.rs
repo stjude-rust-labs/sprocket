@@ -317,7 +317,7 @@ async fn real_main() -> CommandResult<()> {
             commands::doc::doc(args, config, output).await
         }
         Commands::Dev(commands::DevCommands::Flowchart(args)) => {
-            commands::flowchart::flowchart(args, &config, colorize).await
+            commands::flowchart::flowchart(args, config, output).await
         }
         Commands::Dev(commands::DevCommands::Lock(args)) => {
             commands::lock::lock(args, config, output).await

@@ -12,13 +12,13 @@ use wdl::ast::Ast;
 use wdl::ast::AstNode as _;
 use wdl::ast::AstToken as _;
 use wdl::ast::Severity;
-use wdl::diagnostics::Mode;
 use wdl::diagnostics::emit_diagnostics;
 
 use crate::Config;
 use crate::analysis::Analysis;
 use crate::analysis::Source;
 use crate::commands::CommandError;
+use crate::commands::CommandOutput;
 use crate::commands::CommandResult;
 
 /// The type of diagram to render.
@@ -60,15 +60,12 @@ pub struct Args {
     /// callees, `2` for their callees, and so on.
     #[arg(long, value_name = "DEPTH")]
     pub depth: Option<usize>,
-
-    /// The report mode for diagnostics.
-    #[arg(short = 'm', long, value_name = "MODE")]
-    pub report_mode: Option<Mode>,
 }
 
 /// Runs the `dev flowchart` subcommand.
-pub async fn flowchart(args: Args, config: &Config, colorize: bool) -> CommandResult<()> {
-    let report_mode = args.report_mode.unwrap_or_default();
+pub async fn flowchart(args: Args, config: Config, output: CommandOutput) -> CommandResult<()> {
+    let report_mode = config.common.report_mode;
+    let colorize = output.colorize();
     if !args.source.is_singular() {
         return Err(anyhow!("source must be a single document").into());
     }
@@ -145,6 +142,6 @@ pub async fn flowchart(args: Args, config: &Config, colorize: bool) -> CommandRe
     let diagram = match args.kind {
         FlowchartType::Mermaid => mermaid::render(&workflow, document, args.depth),
     };
-    println!("{diagram}");
+    print!("{diagram}");
     Ok(())
 }
