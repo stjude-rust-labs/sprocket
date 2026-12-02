@@ -27,6 +27,10 @@ Rust library do not; executable compatibility is defined by the
 * WDL `String` values now coerce to `Int`, `Float`, and `Boolean`, per
   [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added support for WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778), gated by `feature_flags.wdl_1_4`.
+  `sprocket dev server` metrics report the new `output_validation_failed` retry cause as "retried:
+  output validation failed" ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
