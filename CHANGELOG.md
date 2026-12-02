@@ -46,6 +46,8 @@ Rust library do not; executable compatibility is defined by the
   runs share a call cache: call cache entries are now written to a temporary file and atomically
   renamed into place, and are read without taking a file lock
   ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
+  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
 
 ## 0.34.1 - 2026-11-18
 

@@ -14,6 +14,8 @@ use std::path::absolute;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
+use std::time::SystemTime;
 
 use anyhow::Context as _;
 use anyhow::Result;
@@ -29,6 +31,7 @@ use tokio_retry2::RetryError;
 use tokio_retry2::strategy::ExponentialBackoff;
 use tracing::debug;
 use tracing::error;
+use tracing::info;
 use tracing::warn;
 
 use crate::EngineEvent;
@@ -61,6 +64,16 @@ const SINGULARITY_ENV_PREFIX: &str = "SINGULARITYENV";
 
 /// The name of the file that is used as an advisory lock for the image cache.
 const LOCK_FILE_NAME: &str = ".lock";
+
+/// The file name suffix of a partially pulled image in the image cache.
+const PARTIAL_IMAGE_SUFFIX: &str = ".partial.sif";
+
+/// The age after which a partially pulled image is treated as abandoned.
+///
+/// A partially pulled image remains in the cache only when Sprocket exits
+/// during a pull. The age keeps an image that another process is still
+/// pulling from being removed.
+const ABANDONED_PARTIAL_IMAGE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The name of the attempt file that stores the scheduler's job ID.
 pub(crate) const JOB_ID_FILE_NAME: &str = "job_id";
@@ -160,6 +173,87 @@ impl Drop for PartialImage {
     }
 }
 
+/// Removes partially pulled images in `cache_dir` that were last modified more
+/// than `max_age` ago.
+///
+/// Failures are logged, not returned. Returns the number of images removed.
+fn remove_abandoned_partial_images(cache_dir: &Path, max_age: Duration) -> usize {
+    let entries = match std::fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!(
+                "failed to read image cache directory `{dir}`: {e}",
+                dir = cache_dir.display()
+            );
+            return 0;
+        }
+    };
+
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                warn!(
+                    "failed to read image cache directory `{dir}`: {e}",
+                    dir = cache_dir.display()
+                );
+                continue;
+            }
+        };
+
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .ends_with(PARTIAL_IMAGE_SUFFIX)
+        {
+            continue;
+        }
+
+        let path = entry.path();
+        let abandoned = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|modified| now.duration_since(modified).is_ok_and(|age| age > max_age));
+        match abandoned {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                warn!(
+                    "failed to read the modification time of `{path}`: {e}",
+                    path = path.display()
+                );
+                continue;
+            }
+        }
+
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                debug!(
+                    "removed abandoned partially pulled image `{path}`",
+                    path = path.display()
+                );
+                removed += 1;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => warn!(
+                "failed to remove abandoned partially pulled image `{path}`: {e}",
+                path = path.display()
+            ),
+        }
+    }
+
+    if removed > 0 {
+        info!(
+            "removed {removed} abandoned partially pulled image(s) from `{dir}`",
+            dir = cache_dir.display()
+        );
+    }
+
+    removed
+}
+
 /// Represents the Apptainer container runtime.
 pub struct ApptainerRuntime {
     /// The shared image cache lock.
@@ -208,6 +302,18 @@ impl ApptainerRuntime {
         let _lock = LockedFile::acquire_shared(&cache_dir.join(LOCK_FILE_NAME), true)
             .await?
             .unwrap();
+
+        // Remove partially pulled images left behind by an earlier process
+        // that exited during a pull. This runs on a detached thread so that a
+        // slow file system neither delays startup nor blocks the async runtime
+        // from shutting down.
+        let dir = cache_dir.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("apptainer-cache-cleanup".into())
+            .spawn(move || remove_abandoned_partial_images(&dir, ABANDONED_PARTIAL_IMAGE_AGE))
+        {
+            warn!("failed to start Apptainer image cache cleanup: {e}");
+        }
 
         Ok(Self {
             _lock,
@@ -506,7 +612,7 @@ impl ApptainerRuntime {
         let temp_path = PartialImage(Some(
             tempfile::Builder::new()
                 .prefix(&format!("{key}."))
-                .suffix(".partial.sif")
+                .suffix(PARTIAL_IMAGE_SUFFIX)
                 .make_in(&self.cache_dir, |_| Ok(()))
                 .with_context(|| {
                     format!(
@@ -1242,10 +1348,48 @@ mod tests {
         for entry in std::fs::read_dir(&cache_dir).unwrap() {
             let name = entry.unwrap().file_name();
             assert!(
-                !name.to_string_lossy().ends_with(".partial.sif"),
+                !name.to_string_lossy().ends_with(PARTIAL_IMAGE_SUFFIX),
                 "unexpected temporary file `{name:?}` in cache"
             );
         }
+    }
+
+    #[test]
+    fn removes_abandoned_partial_images() {
+        let cache_dir = TempDir::new().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+
+        let create = |name: &str, modified: Option<SystemTime>| {
+            let path = cache_dir.path().join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            if let Some(modified) = modified {
+                file.set_modified(modified).unwrap();
+            }
+            path
+        };
+
+        let abandoned = create("key.abc.partial.sif", Some(old));
+        let in_progress = create("key.def.partial.sif", None);
+        let complete = create("key.sif", Some(old));
+        let lock = create("key.lock", Some(old));
+
+        assert_eq!(
+            remove_abandoned_partial_images(cache_dir.path(), ABANDONED_PARTIAL_IMAGE_AGE),
+            1
+        );
+        assert!(!abandoned.exists());
+        assert!(in_progress.exists());
+        assert!(complete.exists());
+        assert!(lock.exists());
+
+        // A missing cache directory is logged, not a panic
+        assert_eq!(
+            remove_abandoned_partial_images(
+                &cache_dir.path().join("missing"),
+                ABANDONED_PARTIAL_IMAGE_AGE
+            ),
+            0
+        );
     }
 
     // `shellcheck` works quite differently on Windows, and since we're not

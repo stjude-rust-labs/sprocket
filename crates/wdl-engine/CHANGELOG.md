@@ -43,6 +43,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs share a call cache: call cache entries are now written to a temporary file and atomically
   renamed into place, and are read without taking a file lock
   ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
+  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
 * Failed coercions of enum choice values, `if` expression branches, array and map literal elements,
   and object or struct members to `Map` keys now produce errors instead of panics
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
