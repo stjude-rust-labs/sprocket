@@ -29,7 +29,6 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use bytesize::ByteSize;
-use cloud_copy::Alphanumeric;
 use crankshaft::events::Event as CrankshaftEvent;
 use crankshaft::events::TaskId;
 use crankshaft::events::TaskResourceUsage;
@@ -89,8 +88,8 @@ const DEFAULT_MONITOR_INTERVAL: u64 = 30;
 /// The default maximum concurrency for `bsub` and `bkill` operations.
 const DEFAULT_MAX_CONCURRENCY: u32 = 10;
 
-/// The length, in bytes, of the generated monitor tag.
-const MONITOR_TAG_LENGTH: usize = 10;
+/// The maximum number of jobs to request per `bjobs` invocation.
+const MAX_JOBS_PER_QUERY: usize = 1000;
 
 /// Truncates an LSF job name if the size of the job name exceeds the maximum.
 ///
@@ -175,13 +174,16 @@ impl FromStr for JobState {
 }
 
 /// The expected job record structure output by `bjobs`.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct JobRecord {
     /// The LSF job id.
     #[serde(rename = "JOBID")]
     job_id: String,
+    /// The error message for the record.
+    #[serde(default, rename = "ERROR")]
+    error: String,
     /// The job state.
-    #[serde(rename = "STAT")]
+    #[serde(default, rename = "STAT")]
     state: String,
     /// The job exit code (may be empty).
     #[serde(default, rename = "EXIT_CODE")]
@@ -258,8 +260,6 @@ fn parse_lsf_seconds(value: &str) -> Option<u64> {
 /// Represents information about an LSF job.
 #[derive(Debug)]
 struct Job {
-    /// The current tick count of the job.
-    tick: u64,
     /// The Crankshaft identifier for the job.
     crankshaft_id: TaskId,
     /// The last known state of the job.
@@ -272,15 +272,8 @@ struct Job {
 }
 
 /// State used by the LSF task monitor.
-#[derive(Debug)]
+#[derive(Default, Debug)]
 struct MonitorState {
-    /// The current tick count of the monitor.
-    ///
-    /// This is used to cheaply keep track of jobs that aren't in `bjobs`
-    /// output.
-    tick: u64,
-    /// The current tag used for grouping tasks being monitored together.
-    tag: String,
     /// The map of jobs being monitored.
     ///
     /// The key is the LSF job identifier.
@@ -288,27 +281,6 @@ struct MonitorState {
 }
 
 impl MonitorState {
-    /// Constructs a new monitor state.
-    fn new() -> Self {
-        Self {
-            tick: 0,
-            tag: String::new(),
-            jobs: HashMap::new(),
-        }
-    }
-
-    /// Gets the current tag to use for jobs.
-    ///
-    /// If there is no tag currently, a new tag is created.
-    fn current_tag(&mut self) -> &str {
-        // Create a new tag if there isn't one
-        if self.tag.is_empty() {
-            self.tag = Alphanumeric::new(MONITOR_TAG_LENGTH).to_string();
-        }
-
-        &self.tag
-    }
-
     /// Adds a new job to the monitor state.
     fn add_job(
         &mut self,
@@ -317,11 +289,9 @@ impl MonitorState {
         events: &Events,
         completed: oneshot::Sender<Result<u8>>,
     ) {
-        let tick = self.tick;
         let prev = self.jobs.insert(
             job_id,
             Job {
-                tick,
                 crankshaft_id,
                 state: JobState::Pending,
                 events: events.clone(),
@@ -340,8 +310,6 @@ impl MonitorState {
     ///
     /// This is also responsible for sending "task started" events.
     fn update_jobs(&mut self, records: Vec<JobRecord>) {
-        let tick = self.tick;
-
         for record in records {
             let Ok(job_id) = record.job_id.parse() else {
                 warn!(
@@ -355,6 +323,16 @@ impl MonitorState {
                 // Ignore unknown jobs
                 continue;
             };
+
+            if !record.error.is_empty() {
+                let job = self.jobs.remove(&job_id).unwrap();
+                let _ = job.completed.send(Err(anyhow!(
+                    "LSF job `{id}` encountered an error: {error}",
+                    id = record.job_id,
+                    error = record.error
+                )));
+                continue;
+            }
 
             match record.state.parse::<JobState>() {
                 Ok(job_state) => {
@@ -422,26 +400,12 @@ impl MonitorState {
 
                         job.state = job_state;
                     }
-
-                    job.tick = tick;
                 }
                 Err(e) => {
                     let job = self.jobs.remove(&job_id).unwrap();
                     let _ = job.completed.send(Err(e));
                 }
             }
-        }
-
-        // Every job must have been updated otherwise we cannot monitor it
-        for (id, job) in self.jobs.extract_if(|_, j| j.tick != tick) {
-            let _ = job.completed.send(Err(anyhow!(
-                "LSF job `{id}` was missing from `bjobs` output: cannot monitor associated task"
-            )));
-        }
-
-        // Reset the current tag if there are no more jobs being monitored
-        if self.jobs.is_empty() {
-            self.tag.clear();
         }
     }
 }
@@ -467,10 +431,10 @@ struct Monitor {
 
 impl Monitor {
     /// Constructs a new LSF monitor using the given update interval.
-    fn new(interval: Duration, job_name_prefix: Option<String>) -> Self {
+    fn new(interval: Duration) -> Self {
         let (tx, rx) = oneshot::channel();
-        let state = Arc::new(Mutex::new(MonitorState::new()));
-        tokio::spawn(Self::monitor(state.clone(), interval, job_name_prefix, rx));
+        let state = Arc::new(Mutex::new(MonitorState::default()));
+        tokio::spawn(Self::monitor(state.clone(), interval, rx));
 
         Self {
             state,
@@ -489,13 +453,6 @@ impl Monitor {
         command_path: &Path,
     ) -> Result<SubmittedJob> {
         let task_name = request.name.to_string();
-        let tag = self
-            .state
-            .lock()
-            .expect("failed to lock state")
-            .current_tag()
-            .to_string();
-
         let mut command = Command::new("bsub");
 
         // Set the queue to use if specified in configuration
@@ -521,9 +478,9 @@ impl Monitor {
         }
 
         // Format a name for the LSF job; job names do not have to be unique,
-        // but we should not truncate the prefix or tag
+        // but we should not truncate the prefix
         let job_name = format!(
-            "{prefix}{sep}{tag}-{task_name}",
+            "{prefix}{sep}{task_name}",
             prefix = config.job_name_prefix.as_deref().unwrap_or(""),
             sep = if config.job_name_prefix.is_some() {
                 "-"
@@ -632,7 +589,6 @@ impl Monitor {
     async fn monitor(
         state: Arc<Mutex<MonitorState>>,
         interval: Duration,
-        job_name_prefix: Option<String>,
         mut drop: oneshot::Receiver<()>,
     ) {
         debug!(
@@ -648,36 +604,33 @@ impl Monitor {
             select! {
                 _ = &mut drop => break,
                 _ = timer.tick() => {
-                    let search_prefix = {
-                        let mut state = state.lock().expect("failed to lock state");
+                    let jobs: Vec<u64> = {
+                        let state = state.lock().expect("failed to lock state");
 
                         // If there are no jobs to monitor, do nothing
                         if state.jobs.is_empty() {
                             continue;
                         }
 
-                        // Increment the tick count
-                        state.tick = state.tick.wrapping_add(1);
-
-                        // Format the search prefix for reading the jobs
-                        assert!(!state.tag.is_empty(), "tag should not be empty");
-                        format!(
-                            "{prefix}{sep}{tag}*",
-                            prefix = job_name_prefix.as_deref().unwrap_or(""),
-                            sep = if job_name_prefix.is_some() {
-                                "-"
-                            } else {
-                                ""
-                            },
-                            tag = state.tag
-                        )
+                        // Collect the current set of job ids
+                        state.jobs.keys().copied().collect()
                     };
 
-                    // Read the records using `bjobs` and then update the state
-                    Self::handle_query_result(
-                        state.as_ref(),
-                        Self::read_job_records(&search_prefix).await,
-                    );
+                    // Read the records in chunks using `bjobs` and then update the state
+                    let (chunks, remainder) = jobs.as_chunks::<MAX_JOBS_PER_QUERY>();
+                    for ids in chunks {
+                        Self::handle_query_result(
+                            state.as_ref(),
+                            Self::read_job_records(ids).await,
+                        );
+                    }
+
+                    if !remainder.is_empty() {
+                        Self::handle_query_result(
+                            state.as_ref(),
+                            Self::read_job_records(remainder).await,
+                        );
+                    }
                 }
             }
         }
@@ -699,7 +652,7 @@ impl Monitor {
     }
 
     /// Reads the current job records using `bjobs`.
-    async fn read_job_records(search_prefix: &str) -> Result<Vec<JobRecord>> {
+    async fn read_job_records(jobs: &[u64]) -> Result<Vec<JobRecord>> {
         /// The expected output of `bjobs`.
         #[derive(Deserialize)]
         struct Output {
@@ -709,16 +662,17 @@ impl Monitor {
         }
 
         let mut command = Command::new("bjobs");
-        let command = command
-            .arg("-a") // all jobs
-            .arg("-J")
-            .arg(search_prefix)
+        let mut command = command
             .arg("-json") // JSON output
             .arg("-o") // output specified fields
             .arg("jobid stat exit_code max_mem avg_mem cpu_used ru_utime ru_stime")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        for id in jobs {
+            command = command.arg(id.to_string());
+        }
 
         trace!(
             "spawning `bjobs` to monitor tasks: `{command:?}`",
@@ -773,10 +727,9 @@ impl LsfApptainerBackend {
             .as_lsf_apptainer()
             .context("configured backend is not LSF Apptainer")?;
 
-        let monitor = Monitor::new(
-            Duration::from_secs(backend_config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL)),
-            backend_config.job_name_prefix.clone(),
-        );
+        let monitor = Monitor::new(Duration::from_secs(
+            backend_config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL),
+        ));
 
         let permits = Semaphore::new(
             backend_config
@@ -1141,6 +1094,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
 
 #[cfg(test)]
 mod tests {
+    use pretty_assertions::assert_eq;
     use tokio::sync::oneshot::error::TryRecvError;
     use tracing_test::traced_test;
 
@@ -1149,7 +1103,7 @@ mod tests {
     #[test]
     #[traced_test]
     fn monitor_continues_after_bjobs_error() {
-        let mut state = MonitorState::new();
+        let mut state = MonitorState::default();
         let (completed_tx, mut completed_rx) = oneshot::channel();
         state.add_job(42, 0, &Events::default(), completed_tx);
         let state = Mutex::new(state);
@@ -1179,11 +1133,7 @@ mod tests {
                 job_id: "42".to_string(),
                 state: "DONE".to_string(),
                 exit_code: "0".to_string(),
-                avg_memory: String::new(),
-                max_memory: String::new(),
-                cpu_used: String::new(),
-                user_cpu_time: String::new(),
-                system_cpu_time: String::new(),
+                ..Default::default()
             }]),
         );
 
@@ -1244,6 +1194,7 @@ mod tests {
             cpu_used: "324.00 second(s)".to_string(),
             user_cpu_time: "300.00".to_string(),
             system_cpu_time: "24.00".to_string(),
+            ..Default::default()
         };
 
         let utilization = record.utilization();
@@ -1259,12 +1210,41 @@ mod tests {
             job_id: "1234".to_string(),
             state: "EXIT".to_string(),
             exit_code: "1".to_string(),
-            avg_memory: String::new(),
-            max_memory: String::new(),
-            cpu_used: String::new(),
-            user_cpu_time: String::new(),
-            system_cpu_time: String::new(),
+            ..Default::default()
         };
         assert!(record.utilization().is_empty());
+    }
+
+    #[test]
+    fn it_handles_a_record_error() {
+        let mut state = MonitorState::default();
+        let (completed_tx, mut completed_rx) = oneshot::channel();
+        state.add_job(42, 0, &Events::default(), completed_tx);
+        let state = Mutex::new(state);
+
+        assert!(matches!(completed_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(
+            state
+                .lock()
+                .expect("failed to lock state")
+                .jobs
+                .contains_key(&42)
+        );
+
+        Monitor::handle_query_result(
+            &state,
+            Ok(vec![JobRecord {
+                job_id: "42".into(),
+                error: "not found".into(),
+                ..Default::default()
+            }]),
+        );
+
+        let message = completed_rx
+            .blocking_recv()
+            .expect("job did not complete")
+            .expect_err("job should have failed")
+            .to_string();
+        assert_eq!(message, "LSF job `42` encountered an error: not found");
     }
 }
