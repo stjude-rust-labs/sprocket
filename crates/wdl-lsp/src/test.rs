@@ -108,9 +108,11 @@ impl SprocketTestCache {
         if let Entry::Occupied(mut entry) = docs.entry(uri) {
             if entry.get().document.is_none() {
                 let test_yaml = Arc::make_mut(entry.get_mut());
-                test_yaml.document = match DocumentTests::parse(&test_yaml.source) {
-                    Ok(result) => Some(Document::Parsed(result)),
-                    Err(err) => Some(Document::Failed(err)),
+                let mut diagnostics = Diagnostics::default();
+                test_yaml.document = match DocumentTests::parse(&test_yaml.source, &mut diagnostics)
+                {
+                    Some(result) => Some(Document::Parsed((result, diagnostics))),
+                    None => Some(Document::Failed(diagnostics)),
                 };
             }
 
