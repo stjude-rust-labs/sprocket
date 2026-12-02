@@ -301,12 +301,8 @@ pub fn ensure_no_analysis_errors(
 
 /// Returns the default global module cache root.
 ///
-/// Precedence is `config_root/cache/modules`, then
-/// `dirs::cache_dir()/sprocket/modules`, then a CWD-relative fallback.
+/// Precedence is `<cache dir>/sprocket/modules`, then a CWD-relative fallback.
 pub(crate) fn default_cache_root() -> PathBuf {
-    if let Some(root) = crate::config::config_root() {
-        return root.join("cache").join("modules");
-    }
     if let Some(cache) = dirs::cache_dir() {
         return cache.join("sprocket").join("modules");
     }
@@ -573,12 +569,12 @@ mod tests {
     fn cache_root_uses_global_location() {
         let result = default_cache_root();
         assert!(
-            result.ends_with("cache/modules"),
+            result.ends_with("cache/modules") || result.ends_with("sprocket/modules"),
             "`default_cache_root()` should end with `cache/modules`, got `{}`",
             result.display()
         );
-        // When any OS/config dir is available the path must be absolute.
-        if crate::config::config_root().is_some() || dirs::cache_dir().is_some() {
+        // When any OS cache dir is available the path must be absolute.
+        if dirs::cache_dir().is_some() {
             assert!(
                 result.is_absolute(),
                 "`default_cache_root()` should be absolute, got `{}`",
