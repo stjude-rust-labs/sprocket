@@ -818,9 +818,14 @@ impl LsfApptainerBackend {
             command = command.as_std()
         );
 
-        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT).await?;
+        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT)
+            .await
+            .with_context(|| format!("failed to run `bkill` for LSF job `{job_id}`"))?;
         if !output.status.success() {
-            bail!("`bkill` failed: {status}", status = output.status);
+            bail!(
+                "`bkill` failed for LSF job `{job_id}`: {status}",
+                status = output.status
+            );
         }
 
         Ok(())
@@ -1053,14 +1058,14 @@ impl TaskExecutionBackend for LsfApptainerBackend {
                 let exit_code = tokio::select! {
                     _ = task_token.cancelled() => {
                         if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}` (LSF job `{job_id}`): {e:#}");
+                            error!("failed to cancel task `{name}`: {e:#}");
                         }
 
                         return Ok(None);
                     }
                     _ = token.cancelled() => {
                         if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}` (LSF job `{job_id}`): {e:#}");
+                            error!("failed to cancel task `{name}`: {e:#}");
                         }
 
                         return Ok(None);

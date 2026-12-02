@@ -970,9 +970,14 @@ impl SlurmApptainerBackend {
             command = command.as_std()
         );
 
-        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT).await?;
+        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT)
+            .await
+            .with_context(|| format!("failed to run `scancel` for Slurm job `{job_id}`"))?;
         if !output.status.success() {
-            bail!("`scancel` failed: {status}", status = output.status);
+            bail!(
+                "`scancel` failed for Slurm job `{job_id}`: {status}",
+                status = output.status
+            );
         }
 
         Ok(())
@@ -1215,14 +1220,14 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
                 let exit_code = tokio::select! {
                     _ = task_token.cancelled() => {
                         if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}` (Slurm job `{job_id}`): {e:#}");
+                            error!("failed to cancel task `{name}`: {e:#}");
                         }
 
                         return Ok(None);
                     }
                     _ = token.cancelled() => {
                         if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}` (Slurm job `{job_id}`): {e:#}");
+                            error!("failed to cancel task `{name}`: {e:#}");
                         }
 
                         return Ok(None);
