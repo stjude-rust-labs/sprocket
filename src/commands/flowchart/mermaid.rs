@@ -45,6 +45,7 @@ pub fn render(workflow: &WorkflowDefinition, doc: &Document, max_depth: Option<u
     let statements: Vec<_> = workflow.statements().collect();
     let mut ctx = MermaidCtx {
         dependencies: build_dependencies(workflow, doc),
+        built: HashSet::from([workflow_key(doc, workflow)]),
         max_depth,
         ..Default::default()
     };
@@ -110,6 +111,12 @@ struct MermaidCtx {
     current_depth: usize,
     /// Dependencies between visible workflow statements.
     dependencies: HashMap<SyntaxNode, IndexMap<SyntaxNode, DependencyKind>>,
+    /// Workflow URI-and-name keys whose dependencies have been built.
+    ///
+    /// A workflow called more than once is expanded each time, but its
+    /// statements (and so its dependencies) are the same syntax nodes, so the
+    /// dependencies only need to be built once.
+    built: HashSet<String>,
     /// Entry and exit points emitted for each visible workflow statement.
     emitted: HashMap<SyntaxNode, Rendered>,
 }
@@ -503,8 +510,7 @@ impl MermaidCtx {
         out: &mut String,
         indent: &str,
     ) -> Rendered {
-        let uri = callee_doc.uri().to_string();
-        let cycle_key = format!("{uri}#{}", wf_def.name().text());
+        let cycle_key = workflow_key(callee_doc, wf_def);
 
         if self.max_depth.is_some_and(|max| self.current_depth >= max)
             || !self.call_path.insert(cycle_key.clone())
@@ -521,8 +527,10 @@ impl MermaidCtx {
         };
 
         let body: Vec<_> = wf_def.statements().collect();
-        self.dependencies
-            .extend(build_dependencies(wf_def, callee_doc));
+        if self.built.insert(cycle_key.clone()) {
+            self.dependencies
+                .extend(build_dependencies(wf_def, callee_doc));
+        }
         let subgraph = self.emit_subgraph(&subgraph_label, &body, callee_doc, out, indent);
 
         self.current_depth -= 1;
@@ -574,6 +582,15 @@ fn emit_edge(
     } else {
         writeln!(out, "{indent}{from} {arrow} {to}").unwrap();
     }
+}
+
+/// Returns a key that identifies a workflow across documents.
+fn workflow_key(doc: &Document, workflow: &WorkflowDefinition) -> String {
+    format!(
+        "{uri}#{name}",
+        uri = doc.uri(),
+        name = workflow.name().text()
+    )
 }
 
 /// Finds the definition of a workflow in scope of a document by name.
