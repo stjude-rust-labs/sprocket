@@ -57,6 +57,9 @@ Rust library do not; executable compatibility is defined by the
 * Fixed an inverted WDL 1.3 version check in `wdl-analysis` so enum-only WDL 1.4 documents validate
   cleanly, and empty WDL 1.0–1.2 documents no longer mention `enum`
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* `sprocket inputs --nested-inputs` no longer panics on calls to tasks imported with `import * from`
+  or `import { ... } from`, including renamed and re-exported tasks, and lists nested call inputs in
+  a stable order ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
 
 ## 0.34.1 - 2026-11-18
 
