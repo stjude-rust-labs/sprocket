@@ -725,11 +725,6 @@ impl ServerConfig {
         Duration::from_mins(self.orphan_timeout_minutes)
     }
 
-    /// How long to wait for running tasks after a shutdown signal, if set.
-    pub fn shutdown_timeout(&self) -> Option<Duration> {
-        self.shutdown_timeout_minutes.map(Duration::from_mins)
-    }
-
     /// Validates and normalizes the server configuration.
     ///
     /// This method:
