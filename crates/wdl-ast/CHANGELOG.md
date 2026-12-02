@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` field from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
+  ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added `Expr::Unwrap` and `UnwrapExpr` for the WDL 1.4 postfix unwrap operator (`x!`) from
   [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777)
   ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).

@@ -137,6 +137,11 @@ pub const TASK_FIELDS: &[(&str, &str)] = &[
          access a member of ext using string interpolation to avoid an error if it is not defined.",
     ),
     (
+        TASK_FIELD_PREEMPTIBLE,
+        "An Int suggesting the maximum number of preemptions to tolerate before switching to a \
+         non-preemptible instance.",
+    ),
+    (
         TASK_FIELD_RETRY_ON_VALIDATION_FAILURE,
         "A Boolean indicating whether a task whose output validation fails may be retried.",
     ),
@@ -245,6 +250,11 @@ pub const TASK_HINT_KEYS: &[(&str, &str)] = &[
          struct output.",
     ),
     (
+        TASK_HINT_PREEMPTIBLE,
+        "Suggests the maximum number of preemptions to tolerate on preemptible instances before \
+         switching to a non-preemptible instance.",
+    ),
+    (
         TASK_HINT_SHORT_TASK,
         "A hint to the execution engine about the expected duration of this task. The value of \
          this hint is a Boolean for which true indicates that that this task is not expected to \
@@ -292,6 +302,8 @@ pub const TASK_FIELD_PARAMETER_META: &str = "parameter_meta";
 pub const TASK_FIELD_EXT: &str = "ext";
 /// The name of the `max_retries` task variable field.
 pub const TASK_FIELD_MAX_RETRIES: &str = "max_retries";
+/// The name of the `preemptible` task variable field.
+pub const TASK_FIELD_PREEMPTIBLE: &str = "preemptible";
 /// The name of the `retry_on_validation_failure` task variable field.
 pub const TASK_FIELD_RETRY_ON_VALIDATION_FAILURE: &str = "retry_on_validation_failure";
 
@@ -343,6 +355,8 @@ pub const TASK_HINT_MAX_MEMORY: &str = "max_memory";
 pub const TASK_HINT_MAX_MEMORY_ALIAS: &str = "maxMemory";
 /// The name of the `outputs` task hint.
 pub const TASK_HINT_OUTPUTS: &str = "outputs";
+/// The name of the `preemptible` task hint.
+pub const TASK_HINT_PREEMPTIBLE: &str = "preemptible";
 /// The name of the `short_task` task hint.
 pub const TASK_HINT_SHORT_TASK: &str = "short_task";
 /// The alias of the `short_task` task hint (e.g. `shortTask`).

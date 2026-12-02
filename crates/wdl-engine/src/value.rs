@@ -57,6 +57,7 @@ use wdl_ast::v1::TASK_FIELD_MEMORY;
 use wdl_ast::v1::TASK_FIELD_META;
 use wdl_ast::v1::TASK_FIELD_NAME;
 use wdl_ast::v1::TASK_FIELD_PARAMETER_META;
+use wdl_ast::v1::TASK_FIELD_PREEMPTIBLE;
 use wdl_ast::v1::TASK_FIELD_PREVIOUS;
 use wdl_ast::v1::TASK_FIELD_RETRY_ON_VALIDATION_FAILURE;
 use wdl_ast::v1::TASK_FIELD_RETURN_CODE;
@@ -3705,6 +3706,8 @@ struct TaskPostEvaluationInner {
     ///
     /// A value of `None` indicates there is no deadline.
     end_time: Option<i64>,
+    /// The suggested maximum number of preemptions to tolerate (WDL 1.4+).
+    preemptible: i64,
     /// The previous attempt's task data (WDL 1.3+).
     ///
     /// Contains the evaluated task data from the previous attempt.
@@ -3730,6 +3733,7 @@ impl TaskPostEvaluationValue {
         id: impl Into<String>,
         constraints: &TaskExecutionConstraints,
         max_retries: i64,
+        preemptible: i64,
         retry_on_validation_failure: bool,
         attempt: i64,
         meta: Object,
@@ -3783,6 +3787,7 @@ impl TaskPostEvaluationValue {
             ext,
             return_code: None,
             end_time: None,
+            preemptible,
             previous: PreviousTaskDataValue::empty(),
         }))
     }
@@ -3875,6 +3880,11 @@ impl TaskPostEvaluationValue {
         &self.0.ext
     }
 
+    /// Gets the suggested maximum number of preemptions to tolerate.
+    pub fn preemptible(&self) -> i64 {
+        self.0.preemptible
+    }
+
     /// Gets whether the task may be retried when output validation fails.
     pub fn retry_on_validation_failure(&self) -> bool {
         self.0.data.retry_on_validation_failure
@@ -3958,6 +3968,9 @@ impl TaskPostEvaluationValue {
             }
             TASK_FIELD_PREVIOUS if version >= SupportedVersion::V1(V1::Three) => {
                 Some(HiddenValue::PreviousTaskData(self.0.previous.clone()).into())
+            }
+            TASK_FIELD_PREEMPTIBLE if version >= SupportedVersion::V1(V1::Four) => {
+                Some(self.0.preemptible.into())
             }
             TASK_FIELD_RETRY_ON_VALIDATION_FAILURE if version >= SupportedVersion::V1(V1::Four) => {
                 Some(self.0.data.retry_on_validation_failure.into())

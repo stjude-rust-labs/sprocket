@@ -12,6 +12,10 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811), gated by `feature_flags.wdl_1_4`
+  ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the Sprocket 1.x compatibility and deprecation policy
   ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
 * Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
@@ -34,6 +38,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* The TES backend now tracks preemptions cumulatively across all attempts of a task (including
+  `max_retries` retries) when applying the `preemptible` hint across all WDL versions, including
+  pre-1.4 documents ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).

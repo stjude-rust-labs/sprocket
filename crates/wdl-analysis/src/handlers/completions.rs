@@ -53,6 +53,7 @@ use wdl_ast::v1::TASK_FIELD_META;
 use wdl_ast::v1::TASK_FIELD_PARAMETER_META;
 use wdl_ast::v1::TASK_FIELDS;
 use wdl_ast::v1::TASK_HINT_KEYS;
+use wdl_ast::v1::TASK_HINT_PREEMPTIBLE;
 use wdl_ast::v1::TASK_REQUIREMENT_RETRY_ON_VALIDATION_FAILURE;
 use wdl_ast::v1::TaskDefinition;
 use wdl_ast::v1::WORKFLOW_HINT_KEYS;
@@ -911,6 +912,12 @@ fn add_task_hints_key_completions(
     items: &mut Vec<CompletionItem>,
 ) {
     for (key, desc) in TASK_HINT_KEYS {
+        if *key == TASK_HINT_PREEMPTIBLE
+            && !version.is_some_and(|v| v >= SupportedVersion::V1(V1::Four))
+        {
+            continue;
+        }
+
         let ty = version
             .and_then(|v| task_hint_types(v, key, false))
             .map(|types| {
