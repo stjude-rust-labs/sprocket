@@ -1,5 +1,7 @@
 //! The API server for executing runs (WDL tasks and workflows).
 
+use std::time::Duration;
+
 use anyhow::Context;
 use anyhow::bail;
 use axum::Router;
@@ -232,7 +234,7 @@ async fn serve(
     listener: TcpListener,
     mut signals: mpsc::Receiver<()>,
 ) -> anyhow::Result<()> {
-    let timeout = config.server.shutdown_timeout();
+    let timeout_minutes = config.server.shutdown_timeout_minutes;
     let ServerApp {
         router,
         shutdown,
@@ -261,16 +263,24 @@ async fn serve(
             }
             Some(()) = signals.recv() => match shutdown.signal() {
                 ShutdownStep::Drain => {
+                    let deadline = match timeout_minutes {
+                        Some(minutes) => {
+                            shutdown.spawn_deadline(Duration::from_mins(minutes));
+                            let unit = if minutes == 1 { "minute" } else { "minutes" };
+                            format!(" (at most {minutes} {unit})")
+                        }
+                        None => String::new(),
+                    };
                     warn!(
-                        "shutting down: waiting for running tasks to finish; send the signal \
-                         again to cancel them"
+                        "shutting down: waiting for running tasks to finish{deadline}, then \
+                         canceling the runs in progress; send the signal again to cancel them now"
                     );
-                    if let Some(timeout) = timeout {
-                        shutdown.spawn_deadline(timeout);
-                    }
                 }
                 ShutdownStep::Cancel => {
-                    warn!("shutting down: canceling running tasks; send the signal again to exit now");
+                    warn!(
+                        "shutting down: canceling the runs in progress; send the signal again to \
+                         exit now"
+                    );
                 }
                 ShutdownStep::Exit => {
                     bail!("shutdown forced: runs still in progress will be marked `orphaned`");
@@ -318,8 +328,6 @@ pub async fn run(config: Config, report_mode: Mode, output: CommandOutput) -> an
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use axum::body::Body;
     use axum::http::Request;
     use axum::http::StatusCode;

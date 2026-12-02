@@ -722,13 +722,12 @@ impl ServerConfig {
     /// The duration a session may go without a heartbeat before the runs it
     /// owns are considered orphaned.
     pub fn orphan_timeout(&self) -> Duration {
-        Duration::from_secs(self.orphan_timeout_minutes * 60)
+        Duration::from_mins(self.orphan_timeout_minutes)
     }
 
     /// How long to wait for running tasks after a shutdown signal, if set.
     pub fn shutdown_timeout(&self) -> Option<Duration> {
-        self.shutdown_timeout_minutes
-            .map(|minutes| Duration::from_secs(minutes * 60))
+        self.shutdown_timeout_minutes.map(Duration::from_mins)
     }
 
     /// Validates and normalizes the server configuration.
