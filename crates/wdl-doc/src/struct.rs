@@ -179,14 +179,14 @@ impl Struct {
                 (body)
             }
             div class="main__section" {
+                (meta_markup)
+            }
+            (members)
+            div class="main__section" {
                 sprocket-code language="wdl" copyable expandable line-numbers {
                     (self.definition)
                 }
             }
-            div class="main__section" {
-                (meta_markup)
-            }
-            (members)
         };
         (
             main_container("struct", self.external, markup),

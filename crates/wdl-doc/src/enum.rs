@@ -137,14 +137,14 @@ impl Enum {
                 (body)
             }
             div class="main__section" {
+                (meta_markup)
+            }
+            (choices)
+            div class="main__section" {
                 sprocket-code language="wdl" copyable expandable line-numbers {
                     (definition)
                 }
             }
-            div class="main__section" {
-                (meta_markup)
-            }
-            (choices)
         };
         (
             main_container("enum", self.external, markup),
