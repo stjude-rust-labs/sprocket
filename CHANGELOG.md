@@ -2,13 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
-adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The `wdl` and
+`wdl-*` Rust crates and any separately released Python bindings follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). The `sprocket` executable and its root
+Rust library do not; executable compatibility is defined by the
+[Sprocket compatibility policy](COMPATIBILITY.md).
 
 ## Unreleased
 
 ### Added
 
+* Added the Sprocket 1.x compatibility and deprecation policy
+  ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
+* Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
+  appends the selected task's or workflow's required inputs and their types to the help output
+  ([#1086](https://github.com/stjude-rust-labs/sprocket/issues/1086)).
 * Added the WDL 1.4 `exists` function from
   [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780), gated by `feature_flags.wdl_1_4`
   ([#1386](https://github.com/stjude-rust-labs/sprocket/pull/1386)).
@@ -16,19 +24,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its non-optional type and fails if the value is `None`. This implements
   [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777) and requires
   `feature_flags.wdl_1_4 = true` ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* WDL `String` values now coerce to `Int`, `Float`, and `Boolean`, per
+  [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
+  ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added support for WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778), gated by `feature_flags.wdl_1_4`.
+  `sprocket dev server` metrics report the new `output_validation_failed` retry cause as "retried:
+  output validation failed" ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).
+* Module `exclude` patterns now remove files from content validation, hashing, signing, and imports.
+  Excluded test harnesses can remain beside module files and still run directly from a local
+  checkout ([#1188](https://github.com/stjude-rust-labs/sprocket/pull/1188)).
+* Relative `File` and `Directory` paths in workflows now resolve against the directory of the
+  document that contains the expression, as described in
+  [`openwdl/wdl#788`](https://github.com/openwdl/wdl/pull/788). Paths passed to an imported task or
+  workflow are no longer resolved against the imported document
+  ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
 
 ### Fixed
 
+* `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
+  recognized fields instead of silently skipping it and exiting successfully
+  ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).
+* Fixed WDL 1.4 workflows ignoring `hints { allow_nested_inputs: true }` (and
+  `meta { allowNestedInputs: true }`) during analysis and execution
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* Fixed an inverted WDL 1.3 version check in `wdl-analysis` so enum-only WDL 1.4 documents validate
+  cleanly, and empty WDL 1.0–1.2 documents no longer mention `enum`
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
 * `sprocket inputs --nested-inputs` no longer panics on calls to tasks imported with `import * from`
-  or `import { ... } from`, including renamed and re-exported tasks. It also honors
-  `allow_nested_inputs` in WDL 1.4 workflows and lists nested call inputs in a stable order
-  ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+  or `import { ... } from`, including renamed and re-exported tasks, and lists nested call inputs
+  in a stable order ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
 
 ## 0.34.1 - 2026-11-18
 

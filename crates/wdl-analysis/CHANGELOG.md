@@ -19,9 +19,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777). Unwrapping a non-optional value or a
   value that is always `None` is an error, and use of the operator prior to WDL 1.4 is rejected
   ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Added `String` to `Int`, `Float`, and `Boolean` coercions, per
+  [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797). Invalid values are no longer
+  reported by static analysis and instead fail during evaluation
+  ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added static analysis of WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778), gated by `feature_flags.wdl_1_4`.
+  Analysis checks version support, block placement and duplication, clause condition and message
+  types, and that input validation only depends on input declarations. Task and workflow evaluation
+  graphs include `InputValidation` and `OutputValidation` nodes, and `Visitor` has new
+  `validation_block` and `validation_clause` callbacks. Analysis also checks the WDL 1.4
+  `retry_on_validation_failure` requirement (`Boolean`) and the `task.retry_on_validation_failure`
+  (`Boolean`) and `task.previous.retry_on_validation_failure` (`Boolean?`) fields, which are
+  rejected prior to WDL 1.4 ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+* Added `validation` keyword completions in the input and output sections of WDL 1.4 documents, and
+  `retry_on_validation_failure` completions for WDL 1.4 `requirements` sections and `task` members,
+  from [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Fixed
 
+* Fixed inverted WDL 1.3 version checks (`<=` instead of `>=`) in document definition count
+  validation so enum-only WDL 1.4 documents are accepted, and empty WDL 1.0–1.2 documents no longer
+  mention `enum` in the missing-definition diagnostic
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
 * Updated the `read_tsv` documentation to match
   [`openwdl/wdl#787`](https://github.com/openwdl/wdl/pull/787): the two-argument form statically
   returns `Array[Object]` and its `Boolean` argument must evaluate to `true`.

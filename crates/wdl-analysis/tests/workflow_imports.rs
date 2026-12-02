@@ -630,7 +630,7 @@ async fn has_errors_propagates_through_scope_merging_imports() {
 
 task broken {
     command <<<>>>
-    output { Int out = "not an int" }
+    output { Int out = true }
 }
 "#;
 
