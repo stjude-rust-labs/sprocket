@@ -12,6 +12,12 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
+  only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811), gated by `feature_flags.wdl_1_4`
+  ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the Sprocket 1.x compatibility and deprecation policy
   ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
 * Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
@@ -27,11 +33,18 @@ Rust library do not; executable compatibility is defined by the
 * WDL `String` values now coerce to `Int`, `Float`, and `Boolean`, per
   [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added support for WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778), gated by `feature_flags.wdl_1_4`.
+  `sprocket dev server` metrics report the new `output_validation_failed` retry cause as "retried:
+  output validation failed" ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
 * `sprocket format` allows blank lines in more contexts
   ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* The TES backend now tracks preemptions cumulatively across all attempts of a task (including
+  `max_retries` retries) when applying the `preemptible` hint across all WDL versions, including
+  pre-1.4 documents ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).
@@ -57,6 +70,24 @@ Rust library do not; executable compatibility is defined by the
 * Fixed an inverted WDL 1.3 version check in `wdl-analysis` so enum-only WDL 1.4 documents validate
   cleanly, and empty WDL 1.0–1.2 documents no longer mention `enum`
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* `sprocket inputs --nested-inputs` no longer panics on calls to tasks imported with `import * from`
+  or `import { ... } from`, including renamed and re-exported tasks, and lists nested call inputs in
+  a stable order ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+
+### Fixed
+
+* Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is
+  unresponsive (e.g., on CephFS): cached images are used without taking a file lock, images are
+  pulled to a temporary file and atomically moved into the cache, file lock acquisition no longer
+  blocks async runtime threads, `sacct`, `scancel`, `bjobs`, and `bkill` time out after five
+  minutes, and warnings are emitted for slow lock acquisition and job submission
+  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* Fixed call cache lookups and updates stalling on network file systems (e.g., CephFS) when many
+  runs share a call cache: call cache entries are now written to a temporary file and atomically
+  renamed into place, and are read without taking a file lock
+  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
+  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
 
 ## 0.34.1 - 2026-11-18
 
@@ -101,6 +132,10 @@ Rust library do not; executable compatibility is defined by the
   `backends.<name>.resource_usage_metadata = true`. It reads supported `TaskLog.metadata` keys,
   including Planetary's sampled Kubernetes working-set memory and cumulative CPU time
   ([#1263](https://github.com/stjude-rust-labs/sprocket/pull/1263)).
+* `sprocket server` shuts down gracefully on SIGINT or SIGTERM. It stops taking runs and cancels the
+  ones in progress in two stages, following `failure_mode`, so they end `canceled`. Set
+  `server.shutdown_timeout_minutes` to cancel running tasks after a deadline. `GET /api/v1/info`
+  reports the shutdown `state` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Changed
 
@@ -127,6 +162,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* The server opens its database at paths that contain `?` or `#`, such as canonical Windows paths
+  that start with `\\?\` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 * `test.enable_custom_assertions` is assigned a proper `false` default instead of being a required
   config entry ([#1343](https://github.com/stjude-rust-labs/sprocket/pull/1343)).
 * `read_json` now rejects files with trailing content after the JSON value
