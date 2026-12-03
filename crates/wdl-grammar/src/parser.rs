@@ -721,9 +721,7 @@ where
         F: FnMut(&mut Self, Marker) -> Result<(), (Marker, ParseDiagnostic)>,
     {
         let open_span = self.expect(open)?;
-        self.diagnostic_context
-            .open_delimiters
-            .push((open_span, open.describe()));
+        self.push_open_delimiter(open_span, open);
 
         self.delimited(close, termination, delimiter, recovery, cb);
         self.consume_close_token(open, open_span, close);
