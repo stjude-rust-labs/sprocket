@@ -1135,8 +1135,7 @@ insecure = true
                 "the capture server rejects execution after recording the request"
             );
             post.assert_async().await;
-            let task = task.lock().unwrap();
-            let task = task.as_ref().unwrap();
+            let task = task.lock().unwrap().as_ref().unwrap().clone();
             let outputs = task["outputs"].as_array().unwrap();
             if enabled {
                 let recording = outputs
