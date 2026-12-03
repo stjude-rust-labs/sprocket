@@ -27,6 +27,7 @@ use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use url::Url;
 use wdl::diagnostics::Mode;
+use wdl::engine::CancellationContext;
 use wdl::engine::ContainerImageOverrides;
 
 /// Create a test server with real database and filesystem.
@@ -69,6 +70,7 @@ async fn create_test_server(
         true,
         db.clone(),
         ContainerImageOverrides::default(),
+        CancellationContext::default(),
     )
     .await
     .expect("failed to create run manager service");
@@ -2062,8 +2064,7 @@ version 1.2
     let run = db.get_run(run_id).await.unwrap().unwrap();
     let error_message = run.error.as_ref().unwrap();
     assert!(
-        error_message
-            .contains("there must be at least one task, workflow, struct, or enum definition"),
+        error_message.contains("there must be at least one task, workflow, or struct definition"),
         "error message should indicate no executable target, got: {}",
         error_message
     );
@@ -2099,6 +2100,7 @@ async fn events_are_received_during_execution(pool: sqlx::SqlitePool) {
         true,
         db.clone(),
         ContainerImageOverrides::default(),
+        CancellationContext::default(),
     )
     .await
     .expect("failed to create run manager service");

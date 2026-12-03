@@ -13,6 +13,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#1388](https://github.com/stjude-rust-labs/sprocket/pull/1388)).
 * `textDocument/hover` requests on call aliases will now render the documentation of the source
   task/workflow ([#1421](https://github.com/stjude-rust-labs/sprocket/pull/1421)).
+* Completion and definition requests support WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Fixed
+
+* `textDocument/definition` now resolves struct members and enum choices for structs and enums
+  brought into scope under an alias by a wildcard import, including when a local struct or enum
+  shadows the original name ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
 
 ## 0.25.2 - 2026-11-18
 

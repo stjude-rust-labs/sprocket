@@ -5,13 +5,11 @@ use std::fmt;
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::future::Future;
-use std::mem::ManuallyDrop;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::path::absolute;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use anyhow::Context;
 use anyhow::Error;
@@ -417,15 +415,16 @@ impl IncrementalChange {
 /// individual parsing, resolution, and analysis of documents is performed
 /// across a thread pool.
 ///
-/// Note that dropping the analyzer is a blocking operation as it will wait for
-/// the queue thread to join.
+/// The analyzer downloads documents and materializes module imports on its own
+/// runtime, with one worker thread.
+///
+/// Dropping the analyzer doesn't wait for the queue thread. The thread exits
+/// once it finishes its current request.
 ///
 /// The type parameter is the context type passed to the progress callback.
 pub struct Analyzer<Context> {
     /// The sender for sending analysis requests to the queue.
-    sender: ManuallyDrop<mpsc::UnboundedSender<Request<Context>>>,
-    /// The join handle for the queue task.
-    handle: Option<JoinHandle<()>>,
+    sender: mpsc::UnboundedSender<Request<Context>>,
     /// The config to use during analysis.
     config: Config,
     /// The context used to resolve symbolic module imports.
@@ -606,12 +605,21 @@ where
     {
         let (tx, rx) = mpsc::unbounded_channel();
         let tokio = Handle::current();
+        let io = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("wdl-analysis-io")
+                .enable_all()
+                .build()
+                .expect("failed to create the analysis I/O runtime"),
+        );
         let inner_config = config.clone();
         let inner_resolution = resolution.clone();
-        let handle = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let queue = AnalysisQueue::new(
                 inner_config,
                 tokio,
+                io,
                 inner_resolution,
                 progress,
                 Arc::new(validator),
@@ -620,8 +628,7 @@ where
         });
 
         Self {
-            sender: ManuallyDrop::new(tx),
-            handle: Some(handle),
+            sender: tx,
             config,
             resolution,
         }
@@ -1458,15 +1465,6 @@ impl Default for Analyzer<()> {
     }
 }
 
-impl<C> Drop for Analyzer<C> {
-    fn drop(&mut self) {
-        unsafe { ManuallyDrop::drop(&mut self.sender) };
-        if let Some(handle) = self.handle.take() {
-            handle.join().unwrap();
-        }
-    }
-}
-
 /// Constant that asserts `Analyzer` is `Send + Sync`; if not, it fails to
 /// compile.
 const _: () = {
@@ -1985,8 +1983,7 @@ workflow run {
         )
         .expect("failed to create source document");
 
-        let config = Config::default()
-            .with_feature_flags(crate::config::FeatureFlags::default().with_wdl_1_4());
+        let config = Config::default();
         let analyzer = Analyzer::new(config, |(), _, _, _| async {});
         analyzer
             .add_document(path_to_uri(dir.path().join("source.wdl")).expect("should convert"))
@@ -2105,8 +2102,7 @@ workflow run {
         )
         .unwrap();
 
-        let config = Config::default()
-            .with_feature_flags(crate::config::FeatureFlags::default().with_wdl_1_4());
+        let config = Config::default();
         let resolver: Arc<dyn wdl_modules::Resolver> = Arc::new(MockResolver {
             dep_path: dep_dir.clone(),
         });
@@ -2265,8 +2261,7 @@ workflow run {
         source.push_str("\nworkflow main {}\n");
         fs::write(consumer_dir.join("source.wdl"), &source).unwrap();
 
-        let config = Config::default()
-            .with_feature_flags(crate::config::FeatureFlags::default().with_wdl_1_4());
+        let config = Config::default();
         let resolver = Arc::new(SlowMockResolver {
             dep_path: dep_dir.clone(),
             delay: Duration::from_millis(DELAY_MS),
@@ -2361,5 +2356,276 @@ workflow test {}
             String::from("invalid range"),
         )
         .expect_err("should fail");
+    }
+
+    #[tokio::test]
+    #[test_log::test]
+    async fn disabled_wdl_1_4_flag_still_resolves_symbolic_imports_with_warning() {
+        use wdl_modules::Manifest;
+        use wdl_modules::lockfile::ResolvedSource;
+        use wdl_modules::resolver::MaterializedFile;
+        use wdl_modules::resolver::ResolvedTree;
+        use wdl_modules::resolver::ResolverError;
+
+        #[derive(Debug)]
+        struct MockResolver {
+            dep_path: PathBuf,
+        }
+
+        #[async_trait::async_trait]
+        impl wdl_modules::Resolver for MockResolver {
+            async fn materialize(
+                &self,
+                _consumer: &wdl_modules::module::Module,
+                path: &wdl_modules::symbolic_path::SymbolicPath,
+            ) -> Result<MaterializedFile, ResolverError> {
+                let rel = match path.sub_path() {
+                    Some(sub) => {
+                        let mut p = sub.to_path_buf();
+                        p.set_extension("wdl");
+                        p
+                    }
+                    None => PathBuf::from("index.wdl"),
+                };
+                let manifest_bytes = fs::read(self.dep_path.join("module.json")).unwrap();
+                let manifest = Manifest::parse(&manifest_bytes).unwrap();
+                Ok(MaterializedFile {
+                    path: self.dep_path.join(rel),
+                    module_root: self.dep_path.clone(),
+                    source: ResolvedSource::Path {
+                        path: self.dep_path.clone(),
+                    },
+                    manifest: Arc::new(manifest),
+                })
+            }
+
+            async fn resolve_tree(
+                &self,
+                _consumer: &wdl_modules::module::Module,
+            ) -> Result<ResolvedTree, ResolverError> {
+                Ok(ResolvedTree::default())
+            }
+
+            async fn discover_versions(
+                &self,
+                _name: &wdl_modules::dependency::DependencyName,
+                _source: &wdl_modules::dependency::DependencySource,
+                _scope: wdl_modules::resolver::DependencyScope,
+            ) -> Result<Vec<semver::Version>, ResolverError> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = TempDir::new().expect("failed to create temporary directory");
+
+        let dep_dir = dir.path().join("dep");
+        fs::create_dir_all(&dep_dir).unwrap();
+        fs::write(
+            dep_dir.join("module.json"),
+            r#"{"name":"dep","version":"1.0.0","license":"MIT"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dep_dir.join("index.wdl"),
+            "version 1.4\n\ntask hello {\n    command <<<>>>\n}\n",
+        )
+        .unwrap();
+
+        let consumer_dir = dir.path().join("consumer");
+        fs::create_dir_all(&consumer_dir).unwrap();
+        let dep_path_json = dep_dir.display().to_string().replace('\\', "/");
+        fs::write(
+            consumer_dir.join("module.json"),
+            format!(
+                r#"{{"name":"consumer","version":"0.1.0","license":"MIT","dependencies":{{"dep":{{"path":"{dep_path_json}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(
+            consumer_dir.join("source.wdl"),
+            "version 1.4\n\nimport dep\n\nworkflow main {\n    call dep.hello\n}\n",
+        )
+        .unwrap();
+
+        let config: Config = toml_spanner::from_str("[feature_flags]\nwdl_1_4 = false\n")
+            .expect("config should deserialize");
+        let resolver: Arc<dyn wdl_modules::Resolver> = Arc::new(MockResolver {
+            dep_path: dep_dir.clone(),
+        });
+        let consumer_module = wdl_modules::module::Module::load_from_path(&consumer_dir)
+            .expect("test consumer module should load");
+        let resolution = ResolutionContext::enabled(resolver, consumer_module);
+        let analyzer = Analyzer::new_with_resolution(config, resolution, |(), _, _, _| async {});
+        analyzer
+            .add_document(path_to_uri(consumer_dir.join("source.wdl")).expect("should convert"))
+            .await
+            .expect("should add document");
+
+        let results = analyzer.analyze(()).await.unwrap();
+        let consumer_result = results
+            .iter()
+            .find(|r| r.document.uri().path().contains("source.wdl"))
+            .expect("should find consumer result");
+        let errors: Vec<_> = consumer_result
+            .document
+            .diagnostics()
+            .filter(|d| d.severity() == Severity::Error)
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "symbolic import should still resolve when `wdl_1_4 = false`, got errors: {:?}",
+            errors.iter().map(|d| d.message()).collect::<Vec<_>>()
+        );
+        let warnings: Vec<_> = results
+            .iter()
+            .flat_map(|r| r.document.diagnostics())
+            .filter(|d| {
+                d.severity() == Severity::Warning
+                    && d.message().contains("`wdl_1_4` feature flag is deprecated")
+            })
+            .collect();
+        assert_eq!(
+            warnings.len(),
+            1,
+            "expected one deprecation warning across analyzed documents"
+        );
+    }
+
+    #[tokio::test]
+    #[test_log::test]
+    async fn disabled_wdl_1_4_flag_does_not_warn_on_fallback_version() {
+        let dir = TempDir::new().expect("failed to create temporary directory");
+        let path = dir.path().join("source.wdl");
+        fs::write(&path, "version development\n\nworkflow main {}\n")
+            .expect("failed to write WDL file");
+
+        let config: Config = toml_spanner::from_str("[feature_flags]\nwdl_1_4 = false\n")
+            .expect("config should deserialize");
+        let config = config.with_fallback_version(Some(wdl_ast::SupportedVersion::default()));
+        let analyzer = Analyzer::new(config, |(), _, _, _| async {});
+        analyzer
+            .add_document(path_to_uri(&path).expect("should convert"))
+            .await
+            .expect("should add document");
+
+        let results = analyzer.analyze(()).await.unwrap();
+        assert_eq!(results.len(), 1);
+        let deprecation_warnings: Vec<_> = results[0]
+            .document
+            .diagnostics()
+            .filter(|d| d.message().contains("`wdl_1_4` feature flag is deprecated"))
+            .collect();
+        assert!(
+            deprecation_warnings.is_empty(),
+            "fallback version should not emit `wdl_1_4` deprecation warning, got: {:?}",
+            deprecation_warnings
+                .iter()
+                .map(|d| d.message())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Dropping an analyzer must not wait for an import download, which needs
+    /// the runtime that is running the drop.
+    #[tokio::test(flavor = "current_thread")]
+    async fn drop_during_download_does_not_block() {
+        use std::time::Duration;
+        use std::time::Instant;
+
+        // A server that accepts connections but never replies.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("should bind");
+        let addr = listener.local_addr().expect("should have an address");
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+
+        let dir = TempDir::new().expect("failed to create temporary directory");
+        let path = dir.path().join("main.wdl");
+        fs::write(
+            &path,
+            format!("version 1.1\n\nimport \"http://{addr}/x.wdl\"\n"),
+        )
+        .expect("failed to create test file");
+
+        let analyzer = Analyzer::default();
+        let analysis = async {
+            analyzer
+                .add_document(path_to_uri(&path).expect("should convert to URI"))
+                .await
+                .expect("should add document");
+            analyzer.analyze(()).await
+        };
+
+        // Give up once the download is in progress.
+        tokio::select! {
+            _ = analysis => panic!("analysis should still be downloading"),
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+
+        let start = Instant::now();
+        drop(analyzer);
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "drop took {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// A download that outlives its analyzer must not need the caller's
+    /// runtime. If it did, it would panic once that runtime shut down, and a
+    /// panic on a Rayon thread aborts the process.
+    #[test]
+    fn download_survives_caller_runtime_shutdown() {
+        use std::time::Duration;
+
+        // A server that accepts connections but never replies. It runs on its
+        // own thread, so it outlives the runtime below.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("should bind");
+        let addr = listener.local_addr().expect("should have an address");
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for socket in listener.incoming() {
+                held.push(socket);
+            }
+        });
+
+        let dir = TempDir::new().expect("failed to create temporary directory");
+        let path = dir.path().join("main.wdl");
+        fs::write(
+            &path,
+            format!("version 1.1\n\nimport \"http://{addr}/x.wdl\"\n"),
+        )
+        .expect("failed to create test file");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("should build runtime");
+        runtime.block_on(async {
+            let analyzer = Analyzer::default();
+            let analysis = async {
+                analyzer
+                    .add_document(path_to_uri(&path).expect("should convert to URI"))
+                    .await
+                    .expect("should add document");
+                analyzer.analyze(()).await
+            };
+
+            // Give up once the download is in progress.
+            tokio::select! {
+                _ = analysis => panic!("analysis should still be downloading"),
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
+        });
+        drop(runtime);
+
+        // Without its own runtime, the download panics within a few seconds
+        // and the process aborts.
+        std::thread::sleep(Duration::from_secs(5));
     }
 }

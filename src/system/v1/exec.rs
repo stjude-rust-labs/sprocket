@@ -51,6 +51,7 @@ use crate::system::v1::db::RunStatus;
 use crate::system::v1::db::Session;
 use crate::system::v1::db::SprocketCommand;
 use crate::system::v1::db::SqliteDatabase;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::exec::svc::TaskMonitorSvc;
 use crate::system::v1::fs::IndexPath;
 use crate::system::v1::fs::OutputDirectory;
@@ -154,7 +155,7 @@ pub async fn create_session(
 ) -> Result<Session, DatabaseError> {
     let id = Uuid::new_v4();
     let username = whoami::username()?;
-    db.create_session(id, command, &username).await
+    retry_on_lock(|| db.create_session(id, command, &username)).await
 }
 
 /// Keeps a session's liveness heartbeat running for as long as it is held.
@@ -244,9 +245,9 @@ pub async fn create_run_record(
     let run_name = generate_run_name();
     let source_str = source.to_string();
 
-    let run = db
-        .create_run(run_id, session_id, &run_name, &source_str, target, inputs)
-        .await?;
+    let run =
+        retry_on_lock(|| db.create_run(run_id, session_id, &run_name, &source_str, target, inputs))
+            .await?;
 
     Ok((run_id, run_name, run))
 }
@@ -433,7 +434,7 @@ impl RunnableExecutor {
             );
         }
 
-        let result = match analyze_wdl_document(
+        let analysis = analyze_wdl_document(
             &self.source,
             self.fallback_version,
             self.modules_config.clone(),
@@ -441,9 +442,21 @@ impl RunnableExecutor {
             self.no_ignore,
             self.report_mode,
             self.colorize,
-        )
-        .await
-        {
+        );
+        // Analysis runs no tasks, so the first cancel stops the run.
+        let canceled = self.cancellation.first().clone();
+        let result = tokio::select! {
+            biased;
+            _ = canceled.cancelled() => {
+                if let Err(e) = self.db.cancel_run(self.run_id, Utc::now()).await {
+                    tracing::error!("failed to record run cancellation: {e:#}");
+                }
+                self.runs.lock().await.remove(&self.run_id);
+                return;
+            }
+            result = analysis => result,
+        };
+        let result = match result {
             Ok(result) => result,
             Err(e) => {
                 tracing::error!(
@@ -537,7 +550,9 @@ impl RunnableExecutor {
         };
 
         let run_dir_str = run_dir.relative_path().to_str().expect("path is not UTF-8");
-        if let Err(e) = self.db.update_run_directory(self.run_id, run_dir_str).await {
+        if let Err(e) =
+            retry_on_lock(|| self.db.update_run_directory(self.run_id, run_dir_str)).await
+        {
             tracing::error!(
                 "run `{}` ({}) failed to update directory: {}",
                 &self.run_name,
@@ -780,8 +795,7 @@ async fn set_run_success(
         .context("failed to create index entry")?;
 
         // Update the index directory in the database after successful indexing
-        let updated = db
-            .update_run_index_directory(ctx.run_id, &index_dir)
+        let updated = retry_on_lock(|| db.update_run_index_directory(ctx.run_id, &index_dir))
             .await
             .context("failed to update run index directory")?;
         if !updated {
@@ -791,10 +805,7 @@ async fn set_run_success(
 
     // Retry lock errors so temporary contention does not fail a successful run.
     let completed_at = Utc::now();
-    crate::system::v1::db::retry_on_lock(|| {
-        db.complete_run_with_outputs(ctx.run_id, completed_at, &outputs_str)
-    })
-    .await?;
+    retry_on_lock(|| db.complete_run_with_outputs(ctx.run_id, completed_at, &outputs_str)).await?;
 
     info!(
         "run `{}` ({}) completed successfully",
@@ -841,7 +852,7 @@ async fn execute_workflow_target(
     // Ensure the inputs are for a workflow
     if inputs.as_workflow_inputs().is_none() {
         let error = "inputs are for a task, not a workflow";
-        crate::system::v1::db::retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
+        retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
             .await
             .context("failed to update database")?;
         return Err(anyhow!(error).into());
@@ -905,7 +916,7 @@ async fn execute_task_target(
     // Ensure the inputs are for a task
     if inputs.as_task_inputs().is_none() {
         let error = "inputs are for a workflow, not a task";
-        crate::system::v1::db::retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
+        retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
             .await
             .context("failed to update database")?;
         return Err(anyhow!(error).into());
@@ -976,7 +987,7 @@ pub async fn execute_target(
 ) -> Result<(), EvaluationError> {
     let cancellation_status = cancellation.clone();
     // Retry lock errors so temporary contention does not prevent execution.
-    crate::system::v1::db::retry_on_lock(|| db.start_run(ctx.run_id, ctx.started_at))
+    retry_on_lock(|| db.start_run(ctx.run_id, ctx.started_at))
         .await
         .map_err(anyhow::Error::from)?;
     // Record the execution backend for the run's environment tracking. This

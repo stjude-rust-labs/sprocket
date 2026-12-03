@@ -800,10 +800,6 @@ async fn list_latest_index_entries(pool: SqlitePool) {
     .await
     .unwrap();
 
-    // Sleep to ensure second entry gets a different timestamp.
-    // SQLite `current_timestamp` has second precision.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-
     db.create_index_log_entry(
         run_id_2,
         "./index/yak/output.txt",
@@ -837,6 +833,42 @@ async fn list_latest_index_entries(pool: SqlitePool) {
         .unwrap();
     assert_eq!(result_entry.run_uuid, run_id_2);
     assert_eq!(result_entry.target_path, "./runs/test2/result.json");
+}
+
+#[sqlx::test]
+async fn list_latest_index_entries_uses_insertion_order(pool: SqlitePool) {
+    let db = SqliteDatabase::from_pool(pool.clone()).await.unwrap();
+
+    let session_id = Uuid::new_v4();
+    db.create_session(session_id, SprocketCommand::Run, "test_user")
+        .await
+        .unwrap();
+
+    let run_id = Uuid::new_v4();
+    db.create_run(run_id, session_id, "test", "/test.wdl", Some("task"), "{}")
+        .await
+        .unwrap();
+
+    // The second entry was written by a host whose clock is behind
+    for (target, created_at) in [
+        ("first", "2026-01-01 00:00:01"),
+        ("second", "2026-01-01 00:00:00"),
+    ] {
+        sqlx::query(
+            "insert into index_log (run_id, link_path, target_path, created_at) select r.id, \
+             'output.txt', ?, ? from runs r where r.uuid = ?",
+        )
+        .bind(target)
+        .bind(created_at)
+        .bind(run_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let latest_entries = db.list_latest_index_entries().await.unwrap();
+    assert_eq!(latest_entries.len(), 1);
+    assert_eq!(latest_entries[0].target_path, "second");
 }
 
 #[sqlx::test]
