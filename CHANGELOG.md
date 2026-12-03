@@ -69,9 +69,6 @@ Rust library do not; executable compatibility is defined by the
 * `sprocket inputs --nested-inputs` no longer panics on calls to tasks imported with `import * from`
   or `import { ... } from`, including renamed and re-exported tasks, and lists nested call inputs in
   a stable order ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
-
-### Fixed
-
 * Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is
   unresponsive (e.g., on CephFS): cached images are used without taking a file lock, images are
   pulled to a temporary file and atomically moved into the cache, file lock acquisition no longer
