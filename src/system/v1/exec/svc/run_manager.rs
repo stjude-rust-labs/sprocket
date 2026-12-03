@@ -1005,7 +1005,14 @@ mod tests {
     }
 
     /// A WDL task that runs until canceled.
-    const WAIT_TASK: &str = "version 1.2\n\ntask wait {\n    command <<< sleep 600 >>>\n}\n";
+    ///
+    /// It creates a file named [`STARTED_MARKER`] in its working directory, so
+    /// a test can tell that the shell ran the command.
+    const WAIT_TASK: &str =
+        "version 1.2\n\ntask wait {\n    command <<< touch started && sleep 600 >>>\n}\n";
+
+    /// The file [`WAIT_TASK`] creates once its command starts.
+    const STARTED_MARKER: &str = "started";
 
     /// A config that runs tasks locally, with `dir` as the allowed path.
     fn local_config(dir: &std::path::Path, mode: FailureMode) -> Config {
@@ -1064,6 +1071,61 @@ mod tests {
         path.to_str().expect("path is not UTF-8").to_string()
     }
 
+    /// Waits until a [`WAIT_TASK`] run's command has started.
+    ///
+    /// A run is `running` before its task starts, so the status alone doesn't
+    /// show that the shell ran the command. This waits for the file the command
+    /// creates, somewhere under `dir`.
+    ///
+    /// Panics with the run's status and error if the run ends first or the
+    /// wait times out.
+    async fn wait_for_task_start(db: &Arc<dyn Database>, id: Uuid, dir: &std::path::Path) {
+        /// Returns whether `dir`, or any directory under it, has the marker.
+        fn has_marker(dir: &std::path::Path) -> bool {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return false;
+            };
+            entries.flatten().any(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    has_marker(&path)
+                } else {
+                    entry.file_name() == STARTED_MARKER
+                }
+            })
+        }
+
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                if has_marker(dir) {
+                    return;
+                }
+                let run = db.get_run(id).await.unwrap().unwrap();
+                if matches!(
+                    run.status,
+                    RunStatus::Completed
+                        | RunStatus::Failed
+                        | RunStatus::Canceled
+                        | RunStatus::Orphaned
+                ) {
+                    panic!(
+                        "run ended `{}` before its task started: {:?}",
+                        run.status, run.error
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        if result.is_err() {
+            let run = db.get_run(id).await.unwrap().unwrap();
+            panic!(
+                "task did not start; run is `{}`: {:?}",
+                run.status, run.error
+            );
+        }
+    }
+
     /// Waits until the run has the given status.
     ///
     /// Panics with the run's last status and error if the run ends in another
@@ -1101,12 +1163,12 @@ mod tests {
     #[sqlx::test]
     async fn submit_run_rejected_after_shutdown_starts(pool: SqlitePool) {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().canonicalize().unwrap();
-        let source = write_wait_task(&dir);
+        let dir = temp.path();
+        let source = write_wait_task(dir);
         let (db, session_id) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Slow);
         let manager = test_manager(
-            local_config(&dir, FailureMode::Slow),
+            local_config(dir, FailureMode::Slow),
             db.clone(),
             shutdown.clone(),
         )
@@ -1136,12 +1198,12 @@ mod tests {
     #[sqlx::test]
     async fn shutdown_cancels_running_run(pool: SqlitePool) {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().canonicalize().unwrap();
-        let source = write_wait_task(&dir);
+        let dir = temp.path();
+        let source = write_wait_task(dir);
         let (db, session_id) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Fast);
         let manager = test_manager(
-            local_config(&dir, FailureMode::Fast),
+            local_config(dir, FailureMode::Fast),
             db.clone(),
             shutdown.clone(),
         )
@@ -1157,7 +1219,7 @@ mod tests {
             )
             .await
             .expect("failed to submit run");
-        wait_for_status(&db, response.id, RunStatus::Running).await;
+        wait_for_task_start(&db, response.id, dir).await;
 
         let _ = shutdown.cancel();
         tokio::time::timeout(Duration::from_secs(30), response.handle)
@@ -1172,10 +1234,10 @@ mod tests {
     #[sqlx::test]
     async fn shutdown_cancels_queued_run_without_starting_it(pool: SqlitePool) {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().canonicalize().unwrap();
-        let source = write_wait_task(&dir);
+        let dir = temp.path();
+        let source = write_wait_task(dir);
         let (db, session_id) = test_db(pool).await;
-        let mut config = local_config(&dir, FailureMode::Fast);
+        let mut config = local_config(dir, FailureMode::Fast);
         config.server.max_concurrent_runs = Some(1).into();
         let shutdown = CancellationContext::new(FailureMode::Fast);
         let manager = test_manager(config, db.clone(), shutdown.clone()).await;
@@ -1190,7 +1252,7 @@ mod tests {
             )
             .await
             .expect("failed to submit run");
-        wait_for_status(&db, running.id, RunStatus::Running).await;
+        wait_for_task_start(&db, running.id, dir).await;
         let queued = manager
             .submit_run(
                 session_id,
@@ -1230,7 +1292,7 @@ mod tests {
         });
 
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().canonicalize().unwrap();
+        let dir = temp.path();
         let path = dir.join("hang.wdl");
         std::fs::write(
             &path,
@@ -1243,7 +1305,7 @@ mod tests {
         let (db, session_id) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Fast);
         let manager = test_manager(
-            local_config(&dir, FailureMode::Fast),
+            local_config(dir, FailureMode::Fast),
             db.clone(),
             shutdown.clone(),
         )
@@ -1275,13 +1337,13 @@ mod tests {
     #[sqlx::test]
     async fn drain_waits_for_runs(pool: SqlitePool) {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().canonicalize().unwrap();
-        let source = write_wait_task(&dir);
+        let dir = temp.path();
+        let source = write_wait_task(dir);
         let (db, _) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Fast);
         let (_, tx) = RunManagerSvc::spawn(
             16,
-            local_config(&dir, FailureMode::Fast),
+            local_config(dir, FailureMode::Fast),
             Mode::default(),
             false,
             db.clone(),
@@ -1302,7 +1364,7 @@ mod tests {
         .await
         .unwrap();
         let response = rx.await.unwrap().expect("failed to submit run");
-        wait_for_status(&db, response.id, RunStatus::Running).await;
+        wait_for_task_start(&db, response.id, dir).await;
 
         let _ = shutdown.cancel();
         let (rx_tx, rx) = tokio::sync::oneshot::channel();
