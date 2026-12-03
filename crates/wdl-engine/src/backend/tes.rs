@@ -702,11 +702,7 @@ mod tests {
         use std::time::Duration;
 
         use crankshaft::events::Event;
-        use tokio::io::AsyncBufReadExt;
-        use tokio::io::AsyncReadExt;
-        use tokio::io::AsyncWriteExt;
-        use tokio::io::BufReader;
-        use tokio::net::TcpListener;
+        use mockito::Matcher;
 
         use crate::CancellationContext;
         use crate::Events;
@@ -752,115 +748,178 @@ mod tests {
                 true,
             ),
         ] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
+            let mut server = mockito::Server::new_async().await;
+            let address = server.url();
             let fetched = Arc::new(Mutex::new(Vec::new()));
-            let fetched_by_server = fetched.clone();
             let polls = Arc::new(Mutex::new(Vec::new()));
-            let polls_by_server = polls.clone();
-            let server = tokio::spawn(async move {
-                let mut task = None;
-                let mut submissions = 0;
-                let mut uploaded_recordings = Vec::new();
-                loop {
-                    let (stream, _) = listener.accept().await.unwrap();
-                    let mut stream = BufReader::new(stream);
-                    let mut line = String::new();
-                    stream.read_line(&mut line).await.unwrap();
-                    let request_line = line.clone();
-                    let mut length = 0;
-                    loop {
-                        line.clear();
-                        assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                        if line == "\r\n" {
-                            break;
-                        }
-                        if let Some((key, value)) = line.split_once(':')
-                            && key.eq_ignore_ascii_case("content-length")
-                        {
-                            length = value.trim().parse().unwrap();
+            let task = Arc::new(Mutex::new(None));
+            let submissions = Arc::new(Mutex::new(0));
+            let uploaded_recordings = Arc::new(Mutex::new(Vec::new()));
+
+            let task_for_post = task.clone();
+            let submissions_for_post = submissions.clone();
+            let uploaded_recordings_for_post = uploaded_recordings.clone();
+            let post = server
+                .mock("POST", Matcher::Regex(r"^/.*tasks/?$".to_string()))
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |request| {
+                    let mut created: serde_json::Value =
+                        serde_json::from_slice(request.body().unwrap()).unwrap();
+                    let mut submissions = submissions_for_post.lock().unwrap();
+                    *submissions += 1;
+                    let id = format!("tes-test-{}", *submissions);
+                    created["id"] = id.clone().into();
+                    created["state"] = if preempted && *submissions == 1 {
+                        "PREEMPTED"
+                    } else {
+                        "COMPLETE"
+                    }
+                    .into();
+                    created["logs"] = serde_json::json!([{
+                        "logs": [{"exit_code": 0}],
+                        "outputs": [],
+                        "metadata": if native { serde_json::json!({"cpu_time_ms": 0}) } else { serde_json::json!({}) },
+                    }]);
+                    for output in created["outputs"].as_array().unwrap() {
+                        if output["path"] == GUEST_USAGE_DIR {
+                            let mut url = Url::parse(output["url"].as_str().unwrap()).unwrap();
+                            // Match uploaders that append directory entries
+                            // as URL segments.
+                            url.path_segments_mut().unwrap().push("recording");
+                            uploaded_recordings_for_post
+                                .lock()
+                                .unwrap()
+                                .push(url.path().to_string());
                         }
                     }
-                    let mut body = vec![0; length];
-                    stream.read_exact(&mut body).await.unwrap();
-                    let path = request_line.split_whitespace().nth(1).unwrap();
-                    let (status, response) = if request_line.starts_with("POST ") {
-                        let mut created: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                        submissions += 1;
-                        let id = format!("tes-test-{submissions}");
-                        created["id"] = id.clone().into();
-                        created["state"] = if preempted && submissions == 1 {
-                            "PREEMPTED"
-                        } else {
-                            "COMPLETE"
-                        }
-                        .into();
-                        created["logs"] = serde_json::json!([{
-                            "logs": [{"exit_code": 0}],
-                            "outputs": [],
-                            "metadata": if native { serde_json::json!({"cpu_time_ms": 0}) } else { serde_json::json!({}) },
-                        }]);
-                        for output in created["outputs"].as_array().unwrap() {
-                            if output["path"] == GUEST_USAGE_DIR {
-                                let mut url = Url::parse(output["url"].as_str().unwrap()).unwrap();
-                                // Match uploaders that append directory entries
-                                // as URL segments.
-                                url.path_segments_mut().unwrap().push("recording");
-                                uploaded_recordings.push(url.path().to_string());
+                    *task_for_post.lock().unwrap() = Some(created);
+                    serde_json::json!({"id": id}).to_string().into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let task_for_list = task.clone();
+            let polls_for_list = polls.clone();
+            let list = server
+                .mock("GET", Matcher::Regex(r"^/.*tasks$".to_string()))
+                .match_query(Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |request| {
+                    let path = request.path_and_query();
+                    polls_for_list.lock().unwrap().push(path.to_string());
+                    let tasks = task_for_list
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|task| {
+                            if path.contains("BASIC") {
+                                task.clone()
+                            } else {
+                                serde_json::json!({"id": task["id"], "state": task["state"]})
                             }
-                        }
-                        task = Some(created);
-                        ("200 OK", serde_json::json!({"id": id}).to_string())
-                    } else if path.starts_with("/tasks?") {
-                        polls_by_server.lock().unwrap().push(path.to_string());
-                        let tasks: Vec<_> = task
+                        })
+                        .collect::<Vec<_>>();
+                    serde_json::json!({"tasks": tasks}).to_string().into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let task_for_detail = task.clone();
+            let detail = server
+                .mock(
+                    "GET",
+                    Matcher::Regex(r"^/.*tasks/tes-test-[0-9]+/?$".to_string()),
+                )
+                .match_query(Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |_| {
+                    task_for_detail
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .to_string()
+                        .into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let uploaded_recordings_for_status = uploaded_recordings.clone();
+            let recording_contents = recording.map(str::to_string);
+            let uploaded_recordings_for_body = uploaded_recordings.clone();
+            let body_contents = recording.map(str::to_string);
+            let fetched_for_output = fetched.clone();
+            let output = server
+                .mock("GET", Matcher::Regex(r"^/outputs/.*$".to_string()))
+                .with_status_code_from_request(move |request| {
+                    if recording_contents.is_some()
+                        && uploaded_recordings_for_status
+                            .lock()
+                            .unwrap()
                             .iter()
-                            .map(|task| {
-                                if path.contains("BASIC") {
-                                    task.clone()
-                                } else {
-                                    serde_json::json!({"id": task["id"], "state": task["state"]})
-                                }
-                            })
-                            .collect();
-                        ("200 OK", serde_json::json!({"tasks": tasks}).to_string())
-                    } else if path.starts_with("/tasks/") {
-                        ("200 OK", task.as_ref().unwrap().to_string())
+                            .any(|path| path == request.path())
+                    {
+                        200
                     } else {
-                        assert!(path.starts_with("/outputs/"), "{request_line}");
-                        fetched_by_server.lock().unwrap().push(path.to_string());
-                        match recording {
-                            Some(contents)
-                                if uploaded_recordings.iter().any(|uploaded| uploaded == path) =>
-                            {
-                                ("200 OK", contents.to_string())
-                            }
-                            _ => ("404 Not Found", String::new()),
-                        }
-                    };
-                    stream
-                        .get_mut()
-                        .write_all(
-                            format!(
-                                "HTTP/1.1 {status}\r\nContent-Type: \
-                                 application/json\r\nContent-Length: {}\r\nConnection: \
-                                 close\r\n\r\n{response}",
-                                response.len(),
-                            )
-                            .as_bytes(),
-                        )
-                        .await
-                        .unwrap();
-                }
-            });
+                        404
+                    }
+                })
+                .with_body_from_request(move |request| {
+                    fetched_for_output
+                        .lock()
+                        .unwrap()
+                        .push(request.path().to_string());
+                    if let Some(contents) = &body_contents
+                        && uploaded_recordings_for_body
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|path| path == request.path())
+                    {
+                        contents.as_bytes().to_vec()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            server
+                .mock("PUT", Matcher::Regex(r"^/outputs/.*$".to_string()))
+                .with_status(200)
+                .expect_at_most(100)
+                .create_async()
+                .await;
+
+            server
+                .mock("POST", Matcher::Regex(r"^/outputs/.*$".to_string()))
+                .with_status(200)
+                .expect_at_most(100)
+                .create_async()
+                .await;
+
+            server
+                .mock("HEAD", Matcher::Regex(r"^/outputs/.*$".to_string()))
+                .with_status(200)
+                .expect_at_most(100)
+                .create_async()
+                .await;
+
             let config = toml_spanner::from_str::<Config>(&format!(
                 r#"
 backend = "tes"
 [backends.tes]
 type = "tes"
-service = "http://{address}"
-inputs = "http://{address}/inputs/"
-outputs = "http://{address}/outputs/"
+service = "{address}"
+inputs = "{address}/inputs/"
+outputs = "{address}/outputs/"
 insecure = true
 interval = 1
 cgroup_usage = {enabled}
@@ -931,8 +990,12 @@ cgroup_usage = {enabled}
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            server.abort();
-            let _ = server.await;
+            post.assert_async().await;
+            list.assert_async().await;
+            detail.assert_async().await;
+            if enabled && !(native && metadata_enabled) {
+                output.assert_async().await;
+            }
             assert_eq!(result.exit_code, 0);
             assert_eq!(
                 result.execution_name_override,
@@ -990,11 +1053,7 @@ cgroup_usage = {enabled}
     async fn fallback_recording_has_separate_storage_only_when_observed() {
         use std::time::Duration;
 
-        use tokio::io::AsyncBufReadExt;
-        use tokio::io::AsyncReadExt;
-        use tokio::io::AsyncWriteExt;
-        use tokio::io::BufReader;
-        use tokio::net::TcpListener;
+        use mockito::Matcher;
 
         use crate::CancellationContext;
         use crate::Events;
@@ -1009,46 +1068,30 @@ cgroup_usage = {enabled}
             let cgroup_setting = setting
                 .map(|value| format!("cgroup_usage = {value}"))
                 .unwrap_or_default();
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let mut line = String::new();
-                stream.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with("POST "));
-                let mut length = None;
-                loop {
-                    line.clear();
-                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((key, value)) = line.split_once(':')
-                        && key.eq_ignore_ascii_case("content-length")
-                    {
-                        length = Some(value.trim().parse::<usize>().unwrap());
-                    }
-                }
-                let mut body = vec![0; length.expect("request must have content length")];
-                stream.read_exact(&mut body).await.unwrap();
-                stream
-                    .get_mut()
-                    .write_all(
-                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .await
-                    .unwrap();
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
-            });
+            let mut server = mockito::Server::new_async().await;
+            let address = server.url();
+            let task = Arc::new(Mutex::new(None));
+            let task_for_post = task.clone();
+            let post = server
+                .mock("POST", Matcher::Regex(r"^/.*tasks/?$".to_string()))
+                .with_status(400)
+                .with_body_from_request(move |request| {
+                    let task = serde_json::from_slice::<serde_json::Value>(request.body().unwrap())
+                        .unwrap();
+                    *task_for_post.lock().unwrap() = Some(task);
+                    Vec::new()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
             let config = toml_spanner::from_str::<Config>(&format!(
                 r#"
 backend = "tes"
 [backends.tes]
 type = "tes"
-service = "http://{address}"
-inputs = "http://{address}/inputs/"
-outputs = "http://{address}/outputs/"
+service = "{address}"
+inputs = "{address}/inputs/"
+outputs = "{address}/outputs/"
 insecure = true
 {cgroup_setting}
 "#
@@ -1091,10 +1134,9 @@ insecure = true
                     .is_err(),
                 "the capture server rejects execution after recording the request"
             );
-            let task = tokio::time::timeout(Duration::from_secs(10), server)
-                .await
-                .unwrap()
-                .unwrap();
+            post.assert_async().await;
+            let task = task.lock().unwrap();
+            let task = task.as_ref().unwrap();
             let outputs = task["outputs"].as_array().unwrap();
             if enabled {
                 let recording = outputs
