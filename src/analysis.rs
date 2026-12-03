@@ -301,7 +301,7 @@ pub fn ensure_no_analysis_errors(
 
 /// Returns the default global module cache root.
 ///
-/// Precedence is `<cache dir>/sprocket/modules`, then a CWD-relative fallback.
+/// Precedence is `$SPROCKET_CACHE_ROOT`, `<cache dir>/sprocket/modules`, then a CWD-relative fallback.
 pub(crate) fn default_cache_root() -> PathBuf {
     if let Some(cache) = crate::config::cache_root() {
         return cache.join("modules");
