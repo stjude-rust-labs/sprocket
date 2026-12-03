@@ -142,9 +142,9 @@ impl Enum {
                 }
             }
             (choices)
-            div class="main__section" {
-                h2 id="definition" class="main__section-header py-2" { "Definition" }
-                sprocket-code language="wdl" copyable expandable line-numbers {
+            div class="main__section mt-0" {
+                h2 id="definition" class="main__section-header" { "Definition" }
+                sprocket-code class="pt-8" language="wdl" copyable expandable line-numbers {
                     (definition)
                 }
             }
