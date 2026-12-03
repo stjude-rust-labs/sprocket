@@ -87,9 +87,13 @@ task example {
     }
 
     command <<<
-        cmd ~{if (config["verbose"]) then "--verbose" else ""} ~{if (config["dry_run"])
+        cmd ~{if (config["verbose"])
+            then "--verbose"
+            else ""
+        } ~{if (config["dry_run"])
             then "--dry-run"
-            else ""}
+            else ""
+        }
     >>>
 }
 "#,
