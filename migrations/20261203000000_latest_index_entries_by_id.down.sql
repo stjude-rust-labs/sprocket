@@ -1,3 +1,6 @@
+drop index if exists idx_index_log_link_path_id;
+create index idx_index_log_link_path_created_at on index_log(link_path, created_at desc);
+
 drop view latest_index_entries;
 
 create view latest_index_entries as

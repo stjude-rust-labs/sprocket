@@ -3,6 +3,9 @@
 -- whichever host wrote the entry, so it cannot order entries reliably. `id`
 -- always increases with each insert.
 
+drop index if exists idx_index_log_link_path_created_at;
+create index idx_index_log_link_path_id on index_log(link_path, id desc);
+
 drop view latest_index_entries;
 
 create view latest_index_entries as
