@@ -87,7 +87,7 @@ pub fn config_root() -> Option<PathBuf> {
 /// Returns the user-level Sprocket cache directory.
 ///
 /// The `SPROCKET_CACHE_ROOT` environment variable, when set, overrides the
-/// platform-specific default (this is primarily used to isolate configuration
+/// platform-specific default (this is primarily used to isolate cache
 /// during testing).
 ///
 /// Otherwise, on macOS this is `$HOME/Library/Caches/sprocket`, on Linux it
