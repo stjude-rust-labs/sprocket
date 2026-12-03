@@ -40,8 +40,9 @@ use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
 use crate::config::FailureMode;
 use crate::http::Location;
-use crate::v1::requirements::ImageSource;
 
+mod images;
+pub use images::*;
 mod trie;
 pub mod v1;
 
@@ -469,6 +470,19 @@ impl EvaluationHttpClient {
             .await
     }
 
+    /// Determines if the given URL exists without using the evaluation's
+    /// response cache.
+    ///
+    /// This is used when the result must reflect the URL at the time of the
+    /// call rather than the result of an earlier check.
+    pub async fn exists_uncached(&self, url: &Url, token: &CancellationToken) -> Result<bool> {
+        self.0
+            .engine
+            .http_client()
+            .exists(url, token, &Cache::new(NonZeroUsize::MIN))
+            .await
+    }
+
     /// Gets the content digest of the resource identified by the given URL.
     ///
     /// Returns `Ok(None)` if the resource has no associated content digest.
@@ -543,6 +557,8 @@ pub enum RetryCause {
     },
     /// The attempt was preempted by the execution environment.
     Preempted,
+    /// The attempt's outputs failed the task's output validation block.
+    OutputValidationFailed,
 }
 
 impl fmt::Display for RetryCause {
@@ -552,6 +568,7 @@ impl fmt::Display for RetryCause {
                 write!(f, "unacceptable exit code {code}")
             }
             Self::Preempted => write!(f, "preempted"),
+            Self::OutputValidationFailed => write!(f, "output validation failed"),
         }
     }
 }
@@ -581,10 +598,24 @@ pub struct TaskConstraintsSnapshot {
     /// A map of disk mount points to the initial amount of disk space
     /// allocated, in bytes.
     pub disks: BTreeMap<String, i64>,
+    /// The effective maximum number of retries for the attempt.
+    ///
+    /// Task/input requirements override the configuration default. When retries
+    /// are disabled in configuration, this is zero regardless of requirements.
+    pub max_retries: u64,
+    /// The resolved `preemptible` hint: the number of times the task may be
+    /// preempted before it must be run on non-preemptible resources.
+    pub preemptible: Option<i64>,
+    /// The resolved `max_cpu` hint, if provided.
+    pub max_cpu: Option<f64>,
+    /// The resolved `max_memory` hint in bytes, if provided.
+    pub max_memory: Option<i64>,
 }
 
-impl From<&TaskExecutionConstraints> for TaskConstraintsSnapshot {
-    fn from(constraints: &TaskExecutionConstraints) -> Self {
+impl TaskConstraintsSnapshot {
+    /// Constructs a snapshot with the resolved execution constraints and retry
+    /// limit.
+    pub fn new(constraints: &TaskExecutionConstraints, max_retries: u64) -> Self {
         Self {
             container: constraints.sources.first().map(ImageSource::uri),
             cpu: constraints.cpu,
@@ -596,6 +627,10 @@ impl From<&TaskExecutionConstraints> for TaskConstraintsSnapshot {
                 .iter()
                 .map(|(k, v)| (k.clone(), *v))
                 .collect(),
+            max_retries,
+            preemptible: None,
+            max_cpu: None,
+            max_memory: None,
         }
     }
 }
@@ -608,6 +643,13 @@ pub enum EngineEvent {
     ///
     /// This is the first event emitted for any attempt and precedes both
     /// input localization and submission of the task to the backend.
+    ///
+    /// For a task with an input `validation` block, the event for the first
+    /// attempt is emitted only after the task's inputs have been evaluated
+    /// and validated; if input validation fails, no attempt is made and this
+    /// event is not emitted. Any [`EngineEvent::TaskLocalizing`] event for
+    /// inputs localized during input evaluation is emitted immediately after
+    /// this event.
     TaskInitializing {
         /// The id of the task being evaluated.
         id: String,
@@ -641,6 +683,16 @@ pub enum EngineEvent {
         /// The resolved execution constraints for this attempt.
         constraints: TaskConstraintsSnapshot,
     },
+    /// The execution backend accepted a task execution attempt and assigned it
+    /// an ID of its own.
+    ///
+    /// Sent by the LSF and Slurm backends once the scheduler accepts the job.
+    TaskSubmitted {
+        /// The unique name of the task for this attempt.
+        name: String,
+        /// The ID the backend assigned, such as an LSF or Slurm job ID.
+        external_id: String,
+    },
     /// A task execution attempt failed and is being retried.
     ///
     /// A retry from the evaluator mints a new attempt name, which is
@@ -662,6 +714,23 @@ pub enum EngineEvent {
         id: String,
         /// The unique name of the task for this attempt.
         name: String,
+    },
+    /// The disk space used by a task execution attempt's work directory.
+    ///
+    /// Measured by the engine after the attempt's execution returns, when the
+    /// work directory is on a local file system; attempts whose work
+    /// directory is remote (e.g. on the TES backend) do not report it. This
+    /// complements the scheduler-observed measurements a backend may report
+    /// through Crankshaft's `TaskResourceUsage` event.
+    ///
+    /// Note: this measures the directory's size at the end of execution, not
+    /// its high-water mark, and does not include scratch space written
+    /// outside the work directory.
+    TaskDiskUsage {
+        /// The unique name of the task for this attempt.
+        name: String,
+        /// The size of the attempt's work directory, in bytes.
+        disk_used: u64,
     },
     /// A locally running task has been parked by the engine due to insufficient
     /// resources.
@@ -873,6 +942,18 @@ pub(crate) trait EvaluationContext: Send + Sync {
     /// Gets the value of the given name in scope.
     fn resolve_name(&self, name: &str, span: Span) -> Result<Value, Diagnostic>;
 
+    /// Gets the type that analysis declared for the given name, as referenced
+    /// at the given span of the document being evaluated.
+    ///
+    /// Unlike the type of a name's value, the declared type preserves
+    /// optionality.
+    ///
+    /// Returns `None` if the declared type of the name is unknown.
+    fn declared_type(&self, name: &str, span: Span) -> Option<Type> {
+        let _ = (name, span);
+        None
+    }
+
     /// Resolves a type name to a type.
     fn resolve_type_name(&self, name: &str, span: Span) -> Result<Type, Diagnostic>;
 
@@ -930,6 +1011,19 @@ pub(crate) trait EvaluationContext: Send + Sync {
     /// Returns `None` if there is no host path representation of the guest
     /// path.
     fn host_path(&self, path: &GuestPath) -> Option<HostPath> {
+        let _ = path;
+        None
+    }
+
+    /// Resolves a relative path in the evaluation context.
+    ///
+    /// Returns `Some` when the context resolves relative paths eagerly (for
+    /// example, workflows resolve relative paths against the containing
+    /// document's directory).
+    ///
+    /// Returns `None` if relative paths should remain relative or if the given
+    /// path is not relative.
+    fn resolve_path(&self, path: &str) -> Option<HostPath> {
         let _ = path;
         None
     }
@@ -1172,7 +1266,10 @@ impl EvaluatedTask {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     use super::*;
+    use crate::LibraryApiSpec;
 
     #[test]
     fn cancellation_slow() {
@@ -1443,6 +1540,14 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "kind": "preempted" }));
         assert_eq!(cause.to_string(), "preempted");
 
+        let cause = RetryCause::OutputValidationFailed;
+        let json = serde_json::to_value(cause).expect("cause should serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({ "kind": "output_validation_failed" })
+        );
+        assert_eq!(cause.to_string(), "output validation failed");
+
         let parsed: RetryCause = serde_json::from_value(
             serde_json::json!({ "kind": "unacceptable_exit_code", "code": 1 }),
         )
@@ -1453,7 +1558,9 @@ mod tests {
     #[test]
     fn constraints_snapshot_captures_the_resolved_resources() {
         let constraints = TaskExecutionConstraints {
-            sources: vec![ImageSource::Library("example.org/tools/tool:1".to_string())],
+            sources: vec![ImageSource::Library(
+                LibraryApiSpec::from_str("example.org/tools/tool:1").unwrap(),
+            )],
             cpu: 4.0,
             memory: 8 * 1024 * 1024 * 1024,
             gpu: vec!["nvidia-tesla-t4".to_string()],
@@ -1461,11 +1568,17 @@ mod tests {
             disks: [("/".to_string(), 10i64)].into_iter().collect(),
         };
 
-        let snapshot = TaskConstraintsSnapshot::from(&constraints);
+        let snapshot = TaskConstraintsSnapshot::new(&constraints, 3);
         assert_eq!(
             snapshot.container.as_deref(),
             Some("library://example.org/tools/tool:1")
         );
+        assert_eq!(snapshot.max_retries, 3);
+        // The curated hints are populated at emission, not from the
+        // constraints.
+        assert_eq!(snapshot.preemptible, None);
+        assert_eq!(snapshot.max_cpu, None);
+        assert_eq!(snapshot.max_memory, None);
         assert_eq!(snapshot.cpu, 4.0);
         assert_eq!(snapshot.memory, 8 * 1024 * 1024 * 1024);
         assert_eq!(snapshot.gpu, ["nvidia-tesla-t4"]);

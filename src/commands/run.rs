@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::fs::File;
@@ -17,6 +18,7 @@ use anyhow::anyhow;
 use anyhow::bail;
 use chrono::Utc;
 use clap::Parser;
+use clap::ValueEnum;
 use colored::Colorize as _;
 use crankshaft::events::Event as CrankshaftEvent;
 use futures::FutureExt as _;
@@ -31,9 +33,11 @@ use tokio_util::sync::CancellationToken;
 use tracing::Level;
 use tracing::error;
 use tracing::span;
+use tracing::warn;
 use tracing_indicatif::span_ext::IndicatifSpanExt as _;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::layer;
+use url::Url;
 use wdl::analysis::Document;
 use wdl::ast::AstNode as _;
 use wdl::ast::Severity;
@@ -48,6 +52,7 @@ use wdl::engine::EngineEvent;
 use wdl::engine::EvaluationError;
 use wdl::engine::EvaluationPath;
 use wdl::engine::Events;
+use wdl::engine::ImageOverrideResolutionFailureMode;
 use wdl::engine::Inputs;
 use wdl::engine::TaskInputs;
 use wdl::engine::WorkflowInputs;
@@ -63,10 +68,15 @@ use crate::analysis::Source;
 use crate::commands::CommandError;
 use crate::commands::CommandOutput;
 use crate::commands::CommandResult;
+use crate::commands::lock::LOCK_FILE;
 use crate::commands::uses_docker_backend;
 use crate::commands::warn_docker_termination;
+use crate::for_each_line;
 use crate::inputs::Invocation;
+use crate::lock::file::LockFile;
+use crate::log_output;
 use crate::system::v1::db::Database;
+use crate::system::v1::db::RunBackend;
 use crate::system::v1::db::SprocketCommand;
 use crate::system::v1::exec::HeartbeatGuard;
 use crate::system::v1::exec::RunContext;
@@ -83,6 +93,8 @@ use crate::system::v1::fs::IndexPath;
 use crate::system::v1::fs::OutputDirectory;
 use crate::system::v1::fs::RunDirectory;
 
+mod help;
+
 /// The delay in showing the progress bar.
 ///
 /// This is to prevent the progress bar from flashing on the screen for
@@ -96,16 +108,25 @@ const LATEST: &str = "_latest";
 /// The log file in the output directory for writing `sprocket` output to
 const LOG_FILE_NAME: &str = "output.log";
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+pub enum LockTarget {
+    /// Fail if a container image is missing from the `sprocket.lock`.
+    Images,
+    /// Fail if `module-lock.json` is missing or out of date instead of
+    /// regenerating it before evaluation.
+    Modules,
+}
+
 /// Arguments to the `run` subcommand.
 #[derive(Parser, Debug)]
-#[clap(disable_version_flag = true)]
+#[clap(disable_version_flag = true, disable_help_flag = true)]
 pub struct Args {
     /// The WDL source file to run.
     ///
     /// The source file may be specified by either a local file path, a URL, or
     /// a WDL module directory containing a `module.json`.
-    #[clap(value_name = "SOURCE")]
-    pub source: Source,
+    #[clap(value_name = "SOURCE", required_unless_present = "help")]
+    pub source: Option<Source>,
 
     /// The inputs for the task or workflow.
     ///
@@ -141,10 +162,13 @@ pub struct Args {
     #[clap(short, long, value_name = "OUTPUT_DIR")]
     pub output_dir: Option<PathBuf>,
 
-    /// Fail if `module-lock.json` is missing or out of date instead of
-    /// regenerating it before evaluation.
-    #[clap(long)]
-    pub locked: bool,
+    /// Force the execution to use existing lockfiles.
+    #[clap(long, num_args = 0.., require_equals = true, value_delimiter = ',', default_missing_value = "images,modules", value_name = "LOCK_TARGETS")]
+    pub locked: Option<Vec<LockTarget>>,
+
+    /// Run without locking container images to digests.
+    #[clap(long, conflicts_with = "locked")]
+    pub unlocked: bool,
 
     /// The index path to index the run outputs under.
     ///
@@ -191,6 +215,10 @@ pub struct Args {
     #[clap(long, env, value_name = "REGION")]
     pub aws_default_region: Option<String>,
 
+    /// The AWS endpoint URL; overrides configuration.
+    #[clap(long, value_name = "URL")]
+    pub aws_endpoint_url: Option<Url>,
+
     /// The Google Cloud Storage HMAC access key to use; overrides
     /// configuration.
     #[clap(long, env, value_name = "KEY", requires = "google_hmac_secret")]
@@ -232,6 +260,18 @@ pub struct Args {
     // See `show_task_stderr` for why an explicit `display_order` is set.
     #[clap(long, value_name = "SUFFIX", display_order = 101)]
     pub suffix: Option<String>,
+
+    /// Print help information.
+    // See `show_task_stderr` for why an explicit `display_order` is set.
+    #[arg(
+        short = 'h',
+        long = "help",
+        action = clap::ArgAction::SetTrue,
+        help = "Print help",
+        long_help = "Print help (see a summary with '-h')",
+        display_order = 102
+    )]
+    pub help: bool,
 }
 
 impl Args {
@@ -252,6 +292,11 @@ impl Args {
         // Apply the AWS default region to the engine config
         if let Some(region) = &self.aws_default_region {
             config.storage.s3.region = Some(region.clone());
+        }
+
+        // Apply the S3 endpoint URL to the engine config
+        if let Some(endpoint) = &self.aws_endpoint_url {
+            config.storage.s3.endpoint = Some(endpoint.clone());
         }
 
         // Apply the AWS auth to the engine config
@@ -326,8 +371,6 @@ struct Task {
 }
 
 impl Task {
-    const STDERR_BUFFER_SIZE: usize = 4096;
-
     fn new(name: Arc<String>, token: CancellationToken) -> Self {
         Self {
             name,
@@ -708,62 +751,38 @@ async fn progress(
                             state.canceled += 1;
                             Some(id)
                         }
+                        CrankshaftEvent::TaskResourceUsage { .. } => {
+                            // Utilization is recorded by the metrics
+                            // collector, not displayed in the progress bar.
+                            continue;
+                        }
                         CrankshaftEvent::TaskStderr { id, message } if show_stderr => {
                             let Some(task) = state.tasks.get_mut(&id) else {
                                 continue;
                             };
 
-                            if task.stderr_buffer.capacity() == 0 {
-                                task.stderr_buffer.reserve(Task::STDERR_BUFFER_SIZE);
-                            }
-
-                            task.stderr_buffer.extend_from_slice(&message);
-                            while let Some(line_end) = task.stderr_buffer.iter().position(|&b| b == b'\n') {
-                                if line_end > Task::STDERR_BUFFER_SIZE {
-                                    tracing::warn!(
-                                        target: "task-stderr",
-                                        "{} {}",
-                                        task.name.magenta().bold(),
-                                        format!("line too long, dropped {line_end} bytes").yellow()
-                                    );
-                                } else {
-                                    let line_bytes = &task.stderr_buffer[..line_end];
-                                    let line = String::from_utf8_lossy(line_bytes);
-                                    tracing::debug!(
-                                        target: "task-stderr",
-                                        "{} {}",
-                                        task.name.magenta().bold(),
-                                        line.blue()
-                                    );
-                                }
-
-                                task.stderr_buffer.drain(..=line_end);
-                            }
-
-                            if task.stderr_buffer.len() > Task::STDERR_BUFFER_SIZE {
-                                tracing::warn!(
-                                    target: "task-stderr",
-                                    "{} {}",
-                                    task.name.magenta().bold(),
-                                    format!("line too long, dropped {} bytes", task.stderr_buffer.len()).yellow()
-                                );
-                                task.stderr_buffer.clear();
-                            }
-
-                            if task.stderr_buffer.capacity() > Task::STDERR_BUFFER_SIZE {
-                                task.stderr_buffer.shrink_to(Task::STDERR_BUFFER_SIZE);
-                            }
+                            for_each_line(&message, &mut task.stderr_buffer, |line| {
+                                log_output!(tracing::Level::DEBUG, "task-stderr", task.name, line);
+                            });
 
                             continue
                         }
-                        CrankshaftEvent::TaskResourceUsage { .. } |
                         CrankshaftEvent::TaskContainerCreated { .. }
                         | CrankshaftEvent::TaskContainerExited { .. }
                         | CrankshaftEvent::TaskStdout { .. }
                         | CrankshaftEvent::TaskStderr { .. } => continue,
                     };
 
-                    if let Some(id) = removed && let Some(task) = state.tasks.remove(&id) {
+                    if let Some(id) = removed && let Some(mut task) = state.tasks.remove(&id) {
+                        if !task.stderr_buffer.is_empty() {
+                            log_output!(
+                                tracing::Level::DEBUG,
+                                "task-stderr",
+                                task.name,
+                                &String::from_utf8_lossy(&task.stderr_buffer)
+                            );
+                            task.stderr_buffer.clear();
+                        }
                         state.executing.swap_remove(&task.name);
                     }
 
@@ -794,6 +813,10 @@ async fn progress(
                             // The failed attempt is finished; the retry is
                             // announced separately and re-enters preparation.
                             state.depart(&Arc::new(prior_name));
+                        }
+                        EngineEvent::TaskDiskUsage { .. } => {
+                            // Disk usage is recorded by the metrics
+                            // collector, not displayed in the progress bar.
                         }
                         EngineEvent::ReusedCachedExecutionResult { name, .. } => {
                             state.depart(&Arc::new(name));
@@ -896,15 +919,22 @@ pub fn inputs_to_json(target: &str, inputs: &Inputs) -> Result<String> {
 
 /// The main function for the `run` subcommand.
 pub async fn run(
-    args: Args,
+    mut args: Args,
     mut config: Config,
     output: CommandOutput,
     handle: FileReloadHandle,
     filter_handle: FilterReloadHandle,
 ) -> CommandResult<()> {
-    let source = match args.source {
-        Source::Directory(ref dir) => crate::analysis::resolve_module_entrypoint(dir)?,
-        ref other => other.clone(),
+    if args.help {
+        return help::display_help(&args, &config, output).await;
+    }
+
+    let source = match args.source.as_ref() {
+        Some(Source::Directory(dir)) => crate::analysis::resolve_module_entrypoint(dir)?,
+        Some(other) => other.clone(),
+        // The source is required by Clap unless `--help` is given, which is
+        // handled above.
+        None => unreachable!("the source is required unless `--help` is given"),
     };
     assert!(source.is_singular());
 
@@ -919,16 +949,58 @@ pub async fn run(
     }
 
     let report_mode = config.common.report_mode;
+
+    let lock_file = if args.unlocked {
+        LockFile::default()
+    } else {
+        let file = LockFile::locate(&source, report_mode, output)?;
+        if args
+            .locked
+            .as_ref()
+            .is_some_and(|targets| targets.contains(&LockTarget::Images))
+            && file.is_none()
+        {
+            return Err(anyhow!("--locked cannot be used without a `{LOCK_FILE}` present").into());
+        }
+
+        file.unwrap_or_default()
+    };
+
     if let Some(output_dir) = &args.output_dir {
-        config.run.output_dir.clone_from(output_dir);
+        config.run.engine.output_dir.clone_from(output_dir);
     }
+
+    // Respect the AWS SDK environment variables for endpoint
+    // Order of precedence is: CLI option, AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL
+    args.aws_endpoint_url = args.aws_endpoint_url.take().or(
+        if !env::var("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")
+            .map(|v| v == "true")
+            .unwrap_or(false)
+        {
+            env::var("AWS_ENDPOINT_URL_S3")
+                .ok()
+                .or_else(|| env::var("AWS_ENDPOINT_URL").ok())
+                .map(|s| {
+                    s.parse()
+                        .with_context(|| format!("invalid endpoint URL `{s}`"))
+                })
+                .transpose()?
+        } else {
+            None
+        },
+    );
+
     args.apply_engine_config(&mut config.run.engine);
 
     // Bring a stale or missing module lockfile up to date before executing so
     // the run proceeds against a consistent, reproducible tree, unless
     // `--locked` asked for the run to fail instead.
     if let Some(dir) = source.local_start_dir() {
-        let policy = if args.locked {
+        let policy = if args
+            .locked
+            .as_ref()
+            .is_some_and(|targets| targets.contains(&LockTarget::Modules))
+        {
             crate::commands::module::auto_lock::LockfilePolicy::RequireCurrent
         } else {
             crate::commands::module::auto_lock::LockfilePolicy::Regenerate
@@ -1031,6 +1103,15 @@ pub async fn run(
 
     let uses_docker = uses_docker_backend(&config.run.engine);
     let cancellation = CancellationContext::new(config.run.engine.failure_mode);
+    // Capture the backend before the engine configuration is moved into
+    // execution; used for the run's metrics summary.
+    let backend = config
+        .run
+        .engine
+        .backend()
+        .ok()
+        .map(|b| RunBackend::new(&config.run.engine.backend, &b));
+
     let engine = Engine::new(config.run.engine)
         .await
         .context("failed to create WDL evaluation engine")?;
@@ -1069,11 +1150,35 @@ pub async fn run(
         cancellation.second().clone(),
     ));
 
+    // Collect execution metrics alongside evaluation; the collector returns
+    // once evaluation completes and the event channels close.
+    let metrics_collector = tokio::spawn(crate::metrics::collect_metrics(
+        events
+            .subscribe_crankshaft()
+            .expect("should have Crankshaft events"),
+        events
+            .subscribe_engine()
+            .expect("should have engine events"),
+        events
+            .subscribe_transfer()
+            .expect("should have transfer events"),
+    ));
+
     // Since CLI pre-resolves paths via `into_resolved_json()`, the `base_dir`
     // passed to `execute_target()` is not used for path resolution. We pass
     // CWD as a placeholder.
     let cwd = std::env::current_dir().context("failed to get current working directory")?;
     let base_dir = EvaluationPath::from(cwd.as_path());
+
+    let mut image_overrides = lock_file.as_container_overrides();
+    if args
+        .locked
+        .as_ref()
+        .is_some_and(|targets| targets.contains(&LockTarget::Images))
+        && let Some(overrides) = image_overrides.as_mut()
+    {
+        overrides.set_failure_mode(ImageOverrideResolutionFailureMode::Error);
+    }
 
     let mut execute = Box::pin(execute_target(
         db.clone(),
@@ -1082,6 +1187,7 @@ pub async fn run(
         engine,
         events,
         cancellation.clone(),
+        image_overrides.unwrap_or_default(),
         &target,
         inputs,
         &run_dir,
@@ -1118,6 +1224,42 @@ pub async fn run(
             res = &mut execute => {
                 let _ = transfer_progress.await;
                 let _ = crankshaft_progress.await;
+
+                // Write the collected execution metrics to the run directory.
+                // This is best-effort: a failure to write metrics must not
+                // fail the run.
+                if let Ok(collector) = metrics_collector.await {
+                    let status = match &res {
+                        Ok(()) if cancellation.state() == CancellationContextState::NotCanceled => {
+                            crate::system::v1::db::RunStatus::Completed
+                        }
+                        Ok(()) | Err(EvaluationError::Canceled) => {
+                            crate::system::v1::db::RunStatus::Canceled
+                        }
+                        Err(_) => crate::system::v1::db::RunStatus::Failed,
+                    };
+                    let summary = crate::metrics::local_run_summary(
+                        ctx.run_id,
+                        &ctx.run_generated_name,
+                        status,
+                        ctx.started_at,
+                        backend.clone(),
+                        collector.transfer_totals(),
+                    );
+                    let response = collector.into_response(summary);
+                    let metrics_file = run_dir.root().join("metrics.json");
+                    match serde_json::to_string_pretty(&response) {
+                        Ok(json) => {
+                            if let Err(e) = std::fs::write(&metrics_file, json) {
+                                warn!(
+                                    "failed to write metrics file `{path}`: {e:#}",
+                                    path = metrics_file.display()
+                                );
+                            }
+                        }
+                        Err(e) => warn!("failed to serialize run metrics: {e:#}"),
+                    }
+                }
 
                 return match res {
                     Ok(()) => {
@@ -1233,7 +1375,7 @@ async fn setup_run_context(
     inputs: &Inputs,
 ) -> Result<(RunContext, RunDirectory, Arc<dyn Database>, HeartbeatGuard)> {
     // Set up output directory structure
-    let output_dir = OutputDirectory::new(config.run.output_dir.clone());
+    let output_dir = OutputDirectory::new(config.run.engine.output_dir.clone());
 
     // Acquire an exclusive lock on the output directory to serialize setup
     // operations across concurrent processes (e.g., database creation,

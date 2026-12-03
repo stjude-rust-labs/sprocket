@@ -233,6 +233,11 @@ async fn list_remote(
             }
         }
 
+        // If the path ends with a slash, it is a directory
+        if path.ends_with('/') {
+            continue;
+        }
+
         let name = path
             .rsplit('/')
             .next()
@@ -314,6 +319,7 @@ mod tests {
     use wdl_ast::SupportedVersion;
     use wdl_ast::version::V1;
 
+    use crate::ContainerImageOverrides;
     use crate::PrimitiveValue;
     use crate::Value;
     use crate::v1::tests::TestEnv;
@@ -416,7 +422,7 @@ mod tests {
             (0, PrimitiveType::File.into()),
             (0, PrimitiveType::Integer.into()),
             (0, ArrayType::new(PrimitiveType::Directory).into()),
-            (1, PrimitiveType::String.into()),
+            (1, PrimitiveType::File.into()),
             (2, PrimitiveType::Integer.into()),
             (3, PrimitiveType::Boolean.into()),
         ] {
@@ -1076,7 +1082,11 @@ task list_task {
         }
 
         let engine = Engine::new(Config::local()).await.unwrap();
-        let evaluator = engine.create_v1_evaluator(Events::default(), Default::default());
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            Default::default(),
+            ContainerImageOverrides::default(),
+        );
         let mut inputs = WorkflowInputs::default();
         inputs.set(
             "directory",

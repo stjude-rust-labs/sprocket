@@ -81,6 +81,21 @@ pub fn runtime_type_mismatch(
         .with_label(format!("this expects {expected:#}"), expected_span)
 }
 
+/// Creates a "runtime argument type mismatch" diagnostic.
+pub fn runtime_argument_type_mismatch(
+    e: anyhow::Error,
+    name: &str,
+    expected: &Type,
+    actual: &Type,
+    span: Span,
+) -> Diagnostic {
+    let e = e.context(format!(
+        "type mismatch: argument to function `{name}` expects {expected:#}, but found {actual:#}"
+    ));
+
+    Diagnostic::error(format!("{e:#}")).with_label(format!("this is {actual:#}"), span)
+}
+
 /// Creates an "if conditional mismatch" diagnostic.
 pub fn if_conditional_mismatch(e: anyhow::Error, actual: &Type, actual_span: Span) -> Diagnostic {
     let e = e.context(format!(
@@ -134,6 +149,16 @@ pub fn exponentiation_requirement(span: Span) -> Diagnostic {
         .with_highlight(span)
 }
 
+/// Creates an "unwrap operator requirement" diagnostic.
+pub fn unwrap_requirement(span: Span) -> Diagnostic {
+    Diagnostic::error("use of the unwrap operator requires WDL version 1.4").with_highlight(span)
+}
+
+/// Creates an "unwrapped `None`" diagnostic.
+pub fn unwrapped_none(span: Span) -> Diagnostic {
+    Diagnostic::error("cannot unwrap a `None` value").with_label("this evaluated to `None`", span)
+}
+
 /// Creates a "multi-line string requirement" diagnostic.
 pub fn multiline_string_requirement(span: Span) -> Diagnostic {
     Diagnostic::error("use of multi-line strings requires WDL version 1.2").with_highlight(span)
@@ -183,6 +208,46 @@ pub fn task_execution_failed(e: &anyhow::Error, name: &str, id: &str, span: Span
         format!("task execution failed for task `{name}`: {e:#}")
     })
     .with_label("this task failed to execute", span)
+}
+
+/// Represents a single failing clause of an input or output validation block.
+#[derive(Debug, Clone)]
+pub struct ValidationFailure {
+    /// The description of the failure.
+    ///
+    /// This is either the evaluated message of the clause or a description of
+    /// the evaluation error that occurred.
+    pub description: String,
+    /// The label to use for the failing clause.
+    pub label: &'static str,
+    /// The span of the expression associated with the failure.
+    pub span: Span,
+}
+
+/// Creates a "validation failed" diagnostic.
+///
+/// The failures are expected to be in source order.
+pub fn validation_failed(
+    io: Io,
+    task: bool,
+    name: &str,
+    failures: &[ValidationFailure],
+) -> Diagnostic {
+    let mut message = format!(
+        "{io} validation failed for {kind} `{name}`:",
+        kind = if task { "task" } else { "workflow" },
+    );
+
+    for failure in failures {
+        message.push_str("\n  - ");
+        message.push_str(&failure.description);
+    }
+
+    failures
+        .iter()
+        .fold(Diagnostic::error(message), |diagnostic, failure| {
+            diagnostic.with_label(failure.label, failure.span)
+        })
 }
 
 /// Creates an "unknown enum" diagnostic.

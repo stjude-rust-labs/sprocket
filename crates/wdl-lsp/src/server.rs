@@ -122,6 +122,9 @@ struct ClientSupport {
     pub work_done_progress: bool,
     /// Whether or not the client supports configuration change notifications.
     pub did_change_configuration: bool,
+    /// Whether or not the client supports `textDocument/prepareRename`
+    /// requests.
+    pub prepare_rename: bool,
 }
 
 impl ClientSupport {
@@ -157,6 +160,12 @@ impl ClientSupport {
                         .map(|c| c.dynamic_registration == Some(true))
                         .unwrap_or(false)
                 })
+                .unwrap_or(false),
+            prepare_rename: capabilities
+                .text_document
+                .as_ref()
+                .and_then(|c| c.rename.as_ref())
+                .and_then(|c| c.prepare_support)
                 .unwrap_or(false),
         }
     }
@@ -401,7 +410,7 @@ pub(crate) struct ServerState<S> {
     config: ServerConfig,
     /// Level filter reload handle.
     log_handle: Option<FilterReloadHandle<S>>,
-    /// Known `sprocket dev test` YAML files.
+    /// Known `sprocket test` YAML files.
     pub(crate) test_yamls: SprocketTestCache,
 }
 
@@ -579,6 +588,11 @@ enum Request {
         params: DocumentDiagnosticParams,
         tx: RequestResponseSender<DocumentDiagnosticReportResult>,
     },
+    /// `textDocument/documentLink`
+    DocumentLink {
+        params: DocumentLinkParams,
+        tx: RequestResponseSender<Option<Vec<DocumentLink>>>,
+    },
     /// `textDocument/symbol`
     DocumentSymbol {
         params: DocumentSymbolParams,
@@ -628,6 +642,11 @@ enum Request {
     Rename {
         params: RenameParams,
         tx: RequestResponseSender<Option<WorkspaceEdit>>,
+    },
+    /// `textDocument/prepareRename`
+    PrepareRename {
+        params: TextDocumentPositionParams,
+        tx: RequestResponseSender<Option<PrepareRenameResponse>>,
     },
     /// `textDocument/semanticTokens/full`
     SemanticTokensFull {
@@ -946,6 +965,10 @@ impl<S: 'static> Server<S> {
                         let state = state.read().await;
                         Self::document_diagnostic(params, tx, &state, &options).await
                     }
+                    Request::DocumentLink { params, tx } => {
+                        let state = state.read().await;
+                        Self::document_link(params, tx, &state).await
+                    }
                     Request::DocumentSymbol { params, tx } => {
                         let state = state.read().await;
                         Self::document_symbol(params, tx, &state).await
@@ -985,6 +1008,10 @@ impl<S: 'static> Server<S> {
                     Request::Rename { params, tx } => {
                         let state = state.read().await;
                         Self::rename(params, tx, &state).await
+                    }
+                    Request::PrepareRename { params, tx } => {
+                        let state = state.read().await;
+                        Self::prepare_rename(params, tx, &state).await
                     }
                     Request::SemanticTokensFull { params, tx } => {
                         let state = state.read().await;
@@ -1115,6 +1142,22 @@ impl<S: 'static> Server<S> {
                         )
                     })
             });
+
+        let _ = tx.send(results);
+    }
+
+    /// `textDocument/documentLink` request handler.
+    async fn document_link(
+        params: DocumentLinkParams,
+        tx: RequestResponseSender<Option<Vec<DocumentLink>>>,
+        state: &ServerState<S>,
+    ) {
+        let results = state
+            .config
+            .analyzer
+            .document_link(ProgressToken::default(), params.text_document.uri)
+            .await
+            .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
 
         let _ = tx.send(results);
     }
@@ -1378,6 +1421,29 @@ impl<S: 'static> Server<S> {
                 position,
                 SourcePositionEncoding::UTF16,
                 params.new_name,
+            )
+            .await
+            .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
+
+        let _ = tx.send(result);
+    }
+
+    /// `textDocument/prepareRename` request handler.
+    async fn prepare_rename(
+        params: TextDocumentPositionParams,
+        tx: RequestResponseSender<Option<PrepareRenameResponse>>,
+        state: &ServerState<S>,
+    ) {
+        let position = SourcePosition::new(params.position.line, params.position.character);
+
+        let result = state
+            .config
+            .analyzer
+            .prepare_rename(
+                ProgressToken::default(),
+                params.text_document.uri,
+                position,
+                SourcePositionEncoding::UTF16,
             )
             .await
             .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
@@ -1832,7 +1898,14 @@ impl<S: 'static> LanguageServer for Server<S> {
                         ..Default::default()
                     }),
                     hover_provider: Some(HoverProviderCapability::Simple(true)),
-                    rename_provider: Some(OneOf::Left(true)),
+                    rename_provider: Some(if client_support.prepare_rename {
+                        OneOf::Right(RenameOptions {
+                            prepare_provider: Some(true),
+                            work_done_progress_options: Default::default(),
+                        })
+                    } else {
+                        OneOf::Left(true)
+                    }),
                     semantic_tokens_provider: Some(
                         SemanticTokensServerCapabilities::SemanticTokensOptions(
                             SemanticTokensOptions {
@@ -1858,6 +1931,10 @@ impl<S: 'static> LanguageServer for Server<S> {
                     folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
                     code_lens_provider: Some(CodeLensOptions {
                         resolve_provider: Some(false),
+                    }),
+                    document_link_provider: Some(DocumentLinkOptions {
+                        resolve_provider: None,
+                        work_done_progress_options: Default::default(),
                     }),
                     ..Default::default()
                 },
@@ -2062,6 +2139,18 @@ impl<S: 'static> LanguageServer for Server<S> {
         self.request(move |tx| Message::Request(Request::CodeLens { params, tx }))
     }
 
+    fn document_link(
+        &mut self,
+        mut params: DocumentLinkParams,
+    ) -> BoxFuture<'static, Result<Option<Vec<DocumentLink>>, Self::Error>> {
+        normalize_uri_path(&mut params.text_document.uri);
+        if to_wdl_file_path(&params.text_document.uri).is_some() {
+            self.request(move |tx| Message::Request(Request::DocumentLink { params, tx }))
+        } else {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
     fn formatting(
         &mut self,
         mut params: DocumentFormattingParams,
@@ -2081,6 +2170,18 @@ impl<S: 'static> LanguageServer for Server<S> {
         normalize_uri_path(&mut params.text_document_position.text_document.uri);
         if to_wdl_file_path(&params.text_document_position.text_document.uri).is_some() {
             self.request(move |tx| Message::Request(Request::Rename { params, tx }))
+        } else {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    fn prepare_rename(
+        &mut self,
+        mut params: TextDocumentPositionParams,
+    ) -> BoxFuture<'static, Result<Option<PrepareRenameResponse>, Self::Error>> {
+        normalize_uri_path(&mut params.text_document.uri);
+        if to_wdl_file_path(&params.text_document.uri).is_some() {
+            self.request(move |tx| Message::Request(Request::PrepareRename { params, tx }))
         } else {
             Box::pin(async { Ok(None) })
         }

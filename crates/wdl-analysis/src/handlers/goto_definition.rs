@@ -33,12 +33,13 @@ use wdl_ast::v1;
 
 use crate::SourcePosition;
 use crate::SourcePositionEncoding;
+use crate::document::Callable;
 use crate::document::Document;
 use crate::document::EnumRef;
 use crate::document::StructRef;
 use crate::graph::DocumentGraph;
-use crate::graph::ParseState;
 use crate::handlers::TypeEvalContext;
+use crate::handlers::common::ensure_analyzed;
 use crate::handlers::common::find_identifier_token_at_offset;
 use crate::handlers::common::get_imported_doc_context;
 use crate::handlers::common::location_from_span;
@@ -63,21 +64,7 @@ pub fn goto_definition(
     position: SourcePosition,
     encoding: SourcePositionEncoding,
 ) -> Result<Option<Location>> {
-    let index = graph
-        .get_index(document_uri)
-        .ok_or_else(|| anyhow!("document `{document_uri}` not found in graph"))?;
-
-    let node = graph.get(index);
-    let (root, lines) = match node.parse_state() {
-        ParseState::Parsed { lines, root, .. } => {
-            (SyntaxNode::new_root(root.clone()), lines.clone())
-        }
-        _ => bail!("document `{document_uri}` has not been parsed"),
-    };
-
-    let Some(analysis_doc) = node.document() else {
-        bail!("document analysis data not available for {document_uri}");
-    };
+    let (_, root, lines, document) = ensure_analyzed(graph, document_uri)?;
 
     let offset = position_to_offset(&lines, position, encoding)?;
     let Some(token) = find_identifier_token_at_offset(&root, offset) else {
@@ -88,12 +75,12 @@ pub fn goto_definition(
     let parent_node = token.parent().expect("identifier has not parent");
 
     // Context based resolution
-    if let Some(location) = resolve_by_context(&parent_node, &token, analysis_doc, &lines, graph)? {
+    if let Some(location) = resolve_by_context(&parent_node, &token, document, &lines, graph)? {
         return Ok(Some(location));
     }
 
     // Scope based resolution
-    if let Some(scope_ref) = analysis_doc.find_scope_by_position(token.span().start())
+    if let Some(scope_ref) = document.find_scope_by_position(token.span().start())
         && let Some(name_def) = scope_ref.lookup(ident_text)
     {
         if let Type::Call(_) = name_def.ty() {
@@ -115,8 +102,8 @@ pub fn goto_definition(
                 return resolve_call_target(
                     target.inner(),
                     callee_name.inner(),
-                    analysis_doc,
-                    lines,
+                    document,
+                    &lines,
                     graph,
                 );
             }
@@ -130,7 +117,7 @@ pub fn goto_definition(
     }
 
     // Global resolution
-    resolve_global_identifier(analysis_doc, ident_text, document_uri, &lines, graph)
+    resolve_global_identifier(document, ident_text, document_uri, &lines, graph)
 }
 
 /// Resolves identifier definition based on their parent node's syntax kind.
@@ -147,7 +134,7 @@ fn resolve_by_context(
         }
 
         SyntaxKind::CallTargetNode => {
-            resolve_call_target(parent_node, token, analysis_doc, lines.clone(), graph)
+            resolve_call_target(parent_node, token, analysis_doc, lines, graph)
         }
         SyntaxKind::ImportStatementNode => {
             resolve_import_namespace(parent_node, token, &analysis_doc.uri(), lines)
@@ -180,7 +167,7 @@ fn resolve_by_context(
         }
 
         SyntaxKind::CallInputItemNode => {
-            resolve_call_input_item(parent_node, token, analysis_doc, lines, graph)
+            resolve_call_input_item(parent_node, token, analysis_doc, graph)
         }
 
         // This case is handled by scope resolution.
@@ -211,8 +198,6 @@ fn resolve_type_reference(
                 )?));
             }
             EnumRef::Imported(e) => {
-                let source = e.source();
-
                 let is_aliased_import = enum_info
                     .ty()
                     .and_then(|t| t.as_enum())
@@ -226,17 +211,17 @@ fn resolve_type_reference(
                         enum_info.name_span(),
                         lines,
                     )?));
-                } else {
-                    // Return the location in the imported file.
-                    if let Some(ctx) = get_imported_doc_context(&source, graph)
-                        && let Some(original_enum) = ctx.doc.enum_by_name(ident_text)
-                    {
-                        return Ok(Some(location_from_span(
-                            ctx.uri,
-                            original_enum.name_span(),
-                            ctx.lines,
-                        )?));
-                    }
+                }
+
+                if let Some((def_doc, _)) = resolve_defining_enum(e.document(), ident_text)
+                    && let Some(ctx) = get_imported_doc_context(&def_doc.uri(), graph)
+                    && let Some(original_enum) = ctx.doc.enum_by_name(ident_text)
+                {
+                    return Ok(Some(location_from_span(
+                        ctx.uri,
+                        original_enum.name_span(),
+                        ctx.lines,
+                    )?));
                 }
             }
         }
@@ -252,7 +237,6 @@ fn resolve_type_reference(
                 )?));
             }
             StructRef::Imported(s) => {
-                let source = s.source();
                 let is_aliased_import = struct_info
                     .ty()
                     .and_then(|t| t.as_struct())
@@ -266,17 +250,17 @@ fn resolve_type_reference(
                         struct_info.name_span(),
                         lines,
                     )?));
-                } else {
-                    // Return the location in the imported file.
-                    if let Some(ctx) = get_imported_doc_context(&source, graph)
-                        && let Some(original_struct) = ctx.doc.struct_by_name(ident_text)
-                    {
-                        return Ok(Some(location_from_span(
-                            ctx.uri,
-                            original_struct.name_span(),
-                            ctx.lines,
-                        )?));
-                    }
+                }
+
+                if let Some((def_doc, original_struct)) =
+                    resolve_defining_struct(s.document(), ident_text)
+                    && let Some(ctx) = get_imported_doc_context(&def_doc.uri(), graph)
+                {
+                    return Ok(Some(location_from_span(
+                        ctx.uri,
+                        original_struct.name_span(),
+                        ctx.lines,
+                    )?));
                 }
             }
         }
@@ -317,7 +301,7 @@ fn resolve_call_target(
     parent_node: &SyntaxNode,
     token: &SyntaxToken,
     analysis_doc: &Document,
-    mut lines: Arc<LineIndex>,
+    lines: &Arc<LineIndex>,
     graph: &DocumentGraph,
 ) -> Result<Option<Location>> {
     let target = wdl_ast::v1::CallTarget::cast(parent_node.clone()).unwrap();
@@ -331,7 +315,7 @@ fn resolve_call_target(
             return Ok(Some(location_from_span(
                 &analysis_doc.uri(),
                 ns_info.span(),
-                &lines,
+                lines,
             )?));
         }
 
@@ -357,40 +341,23 @@ fn resolve_call_target(
             return Ok(None);
         };
 
-        lines = node.parse_state().lines().cloned().unwrap();
-
         imported_doc
     } else {
-        // NOTE: Local calls
+        // NOTE: Local or unqualified imported calls
         analysis_doc
     };
 
-    let Some(callable) = target_doc.callable_by_name(callee_name_str) else {
+    let Some((callable, source_doc, source_lines)) =
+        callable_source_doc_and_lines(graph, target_doc, callee_name_str)
+    else {
         return Ok(None);
     };
 
-    let mut source_uri = target_doc.uri();
-    let mut name_span = callable.name_span();
-
-    // Re-exported definition, need to find the actual source...
-    if callable.is_imported() {
-        let Some(source_doc) = callable.source_document() else {
-            return Ok(None);
-        };
-
-        let Some(source_callable) = source_doc.local_callable_by_name(callable.source_name())
-        else {
-            return Ok(None);
-        };
-
-        let node = graph.get(graph.get_index(&source_doc.uri()).unwrap());
-
-        source_uri = source_doc.uri();
-        name_span = source_callable.name_span();
-        lines = node.parse_state().lines().cloned().unwrap();
-    }
-
-    Ok(Some(location_from_span(&source_uri, name_span, &lines)?))
+    Ok(Some(location_from_span(
+        &source_doc.uri(),
+        callable.name_span(),
+        &source_lines,
+    )?))
 }
 
 /// Resolves import namespace identifier to their definition locations.
@@ -589,8 +556,22 @@ fn resolve_access_expression(
         }
 
         // Check for struct definition in local document.
+        // An aliased import is in scope under its local name rather than the
+        // name of the struct type, and a local struct may shadow that name, so
+        // match on the resolved type before falling back to the name.
         let struct_def = analysis_doc
-            .struct_by_name(struct_ty.name())
+            .structs()
+            .find(|s| {
+                s.ty()
+                    .and_then(|t| t.as_struct())
+                    .is_some_and(|t| t.ptr_eq(struct_ty))
+            })
+            .or_else(|| {
+                analysis_doc
+                    .structs()
+                    .find(|s| s.ty().and_then(|t| t.as_struct()) == Some(struct_ty))
+            })
+            .or_else(|| analysis_doc.struct_by_name(struct_ty.name()))
             .ok_or_else(|| {
                 anyhow!(
                     "definition not found for struct `{name}`",
@@ -602,7 +583,9 @@ fn resolve_access_expression(
             // The struct was imported, so its definition lives in the source
             // document the import resolved to.
             StructRef::Imported(s) => {
-                let source = s.source();
+                let source = resolve_defining_struct(s.document(), struct_ty.name())
+                    .map(|(doc, _)| doc.uri())
+                    .unwrap_or_else(|| s.source());
 
                 // SAFETY: `source` is the URI the import resolved to, which is
                 // guaranteed to be present in the graph.
@@ -686,18 +669,24 @@ fn resolve_access_expression(
         }
 
         // Check for enum definition in local document.
-        let enum_def = analysis_doc.enum_by_name(enum_ty.name()).ok_or_else(|| {
-            anyhow!(
-                "definition not found for enum `{name}`",
-                name = enum_ty.name()
-            )
-        })?;
+        // The type name reference holds the local (possibly aliased) name.
+        let enum_def = analysis_doc
+            .enum_by_name(ty.name())
+            .or_else(|| analysis_doc.enum_by_name(enum_ty.name()))
+            .ok_or_else(|| {
+                anyhow!(
+                    "definition not found for enum `{name}`",
+                    name = enum_ty.name()
+                )
+            })?;
 
         let (uri, def_lines) = match enum_def {
             // The enum was imported, so its definition lives in the source
             // document the import resolved to.
             EnumRef::Imported(e) => {
-                let source = e.source();
+                let source = resolve_defining_enum(e.document(), enum_ty.name())
+                    .map(|(doc, _)| doc.uri())
+                    .unwrap_or_else(|| e.source());
 
                 // SAFETY: `source` is the URI the import resolved to, which is
                 // guaranteed to be present in the graph.
@@ -732,7 +721,7 @@ fn resolve_access_expression(
             return Ok(None);
         };
 
-        let (uri, callee_lines) = match call_ty.namespace() {
+        let target_doc = match call_ty.namespace() {
             Some(ns_name) => {
                 // SAFETY: `namespace` returns `Some` only when the call target
                 // was imported from a namespace that exists in the document.
@@ -741,37 +730,61 @@ fn resolve_access_expression(
                 // SAFETY: `ns.source` comes from a valid namespace entry which
                 // guarantees the document is present in the graph.
                 let imported_node = graph.get(graph.get_index(&ns.source()).unwrap());
+                let Some(imported_doc) = imported_node.document() else {
+                    return Ok(None);
+                };
 
-                // SAFETY: we successfully resolved the node above; it is in
-                // `ParseState::Parsed`, which always has a valid lines field.
-                let lines = imported_node.parse_state().lines().unwrap();
-                (ns.source(), lines)
+                imported_doc
             }
-            None => (analysis_doc.uri(), lines),
+            None => analysis_doc,
+        };
+
+        let Some((_, doc, callee_lines)) =
+            callable_source_doc_and_lines(graph, target_doc, call_ty.name())
+        else {
+            return Ok(None);
         };
 
         // Returns found call output definition location.
         return Ok(Some(location_from_span(
-            &uri,
+            &doc.uri(),
             output.name_span(),
-            callee_lines,
+            &callee_lines,
         )?));
     }
 
     if let Some(enum_ty) = target_type.as_enum() {
         // Check for enum definition in local document.
-        let enum_def = analysis_doc.enum_by_name(enum_ty.name()).ok_or_else(|| {
-            anyhow!(
-                "definition not found for enum `{name}`",
-                name = enum_ty.name()
-            )
-        })?;
+        // An aliased import is in scope under its local name rather than the
+        // name of the enum type, and a local enum may shadow that name, so
+        // match on the resolved type before falling back to the name.
+        let enum_def = analysis_doc
+            .enums()
+            .find(|e| {
+                e.ty()
+                    .and_then(|t| t.as_enum())
+                    .is_some_and(|t| t.ptr_eq(enum_ty))
+            })
+            .or_else(|| {
+                analysis_doc
+                    .enums()
+                    .find(|e| e.ty().and_then(|t| t.as_enum()) == Some(enum_ty))
+            })
+            .or_else(|| analysis_doc.enum_by_name(enum_ty.name()))
+            .ok_or_else(|| {
+                anyhow!(
+                    "definition not found for enum `{name}`",
+                    name = enum_ty.name()
+                )
+            })?;
 
         let (uri, def_lines) = match enum_def {
             // The enum was imported, so its definition lives in the source
             // document the import resolved to.
             EnumRef::Imported(e) => {
-                let source = e.source();
+                let source = resolve_defining_enum(e.document(), enum_ty.name())
+                    .map(|(doc, _)| doc.uri())
+                    .unwrap_or_else(|| e.source());
 
                 // SAFETY: `source` is the URI the import resolved to, which is
                 // guaranteed to be present in the graph.
@@ -872,7 +885,9 @@ fn resolve_struct_literal_item(
     if let Some(struct_info) = analysis_doc.struct_by_name(struct_name.text()) {
         let (uri, def_lines) = match struct_info {
             StructRef::Imported(e) => {
-                let source = e.source();
+                let source = resolve_defining_struct(e.document(), struct_name.text())
+                    .map(|(doc, _)| doc.uri())
+                    .unwrap_or_else(|| e.source());
 
                 // SAFETY: `source` is the URI the import resolved to, which is
                 // guaranteed to be present in the graph.
@@ -917,7 +932,6 @@ fn resolve_call_input_item(
     parent_node: &SyntaxNode,
     token: &SyntaxToken,
     analysis_doc: &Document,
-    lines: &Arc<LineIndex>,
     graph: &DocumentGraph,
 ) -> Result<Option<Location>> {
     let Some(input_item) = wdl_ast::v1::CallInputItem::cast(parent_node.clone()) else {
@@ -950,15 +964,19 @@ fn resolve_call_input_item(
 
             let target = call_stmt.target();
             let mut target_names = target.names();
-            let (target_name, target_namespace) = match (target_names.next(), target_names.next()) {
+            let (target_name, target_namespace) = match (
+                target_names.next(),
+                target_names.next(),
+                target_names.next(),
+            ) {
                 // Namespaced call
-                (Some(ns), Some(name)) => (name, Some(ns)),
-                // Local call
-                (Some(name), None) => (name, None),
+                (Some(ns), Some(name), None) => (name, Some(ns)),
+                // Local or imported without a namespace call
+                (Some(name), None, None) => (name, None),
                 _ => return Ok(None),
             };
 
-            if let Some(ns_str) = target_namespace {
+            let target_doc = if let Some(ns_str) = target_namespace {
                 let Some(ns) = analysis_doc.namespace(ns_str.text()) else {
                     return Ok(None);
                 };
@@ -970,31 +988,45 @@ fn resolve_call_input_item(
                     return Ok(None);
                 };
 
-                // SAFETY: we successfully resolved the node above; it is in
-                // `ParseState::Parsed`, which always has a valid lines field.
-                let imported_lines = node.parse_state().lines().unwrap();
-
-                return find_target_input_parameter(
-                    imported_doc,
-                    target_name.text(),
-                    token,
-                    &ns.source(),
-                    imported_lines,
-                );
+                imported_doc
             } else {
-                // Local tasks/workflow inputs
-                return find_target_input_parameter(
-                    analysis_doc,
-                    target_name.text(),
-                    token,
-                    &analysis_doc.uri(),
-                    lines,
-                );
-            }
+                // Locally defined or imported without a namespace task/workflow
+                // inputs
+                analysis_doc
+            };
+
+            return find_target_input_parameter(target_doc, target_name.text(), token, graph);
         }
         current = node.parent();
     }
     Ok(None)
+}
+
+/// Attempt to find a [`Callable`] with the given `target_name`
+///
+/// If the callable exists, it is returned alongside the _defining_ document and
+/// its [`LineIndex`].
+fn callable_source_doc_and_lines<'a>(
+    graph: &DocumentGraph,
+    doc: &'a Document,
+    target_name: &str,
+) -> Option<(Callable<'a>, &'a Document, Arc<LineIndex>)> {
+    fn doc_lines(graph: &DocumentGraph, doc: &Document) -> Option<Arc<LineIndex>> {
+        let node = graph.get(graph.get_index(&doc.uri())?);
+        node.parse_state().lines().cloned()
+    }
+
+    let callable = doc.callable_by_name(target_name)?;
+
+    if !callable.is_imported() {
+        let lines = doc_lines(graph, doc)?;
+        return Some((callable, doc, lines));
+    }
+
+    let source_doc = callable.source_document()?;
+    let local_callable = source_doc.local_callable_by_name(callable.source_name())?;
+    let lines = doc_lines(graph, source_doc)?;
+    Some((local_callable, source_doc, lines))
 }
 
 /// Finds input parameter definitions in tasks and workflows.
@@ -1002,10 +1034,11 @@ fn find_target_input_parameter(
     doc: &Document,
     target_name: &str,
     token: &SyntaxToken,
-    uri: &Url,
-    lines: &Arc<LineIndex>,
+    graph: &DocumentGraph,
 ) -> Result<Option<Location>> {
-    let Some(callable) = doc.local_callable_by_name(target_name) else {
+    let Some((callable, source_doc, lines)) =
+        callable_source_doc_and_lines(graph, doc, target_name)
+    else {
         return Ok(None);
     };
 
@@ -1018,7 +1051,11 @@ fn find_target_input_parameter(
     };
 
     if let Some(ident) = scope.lookup(token.text()) {
-        return Ok(Some(location_from_span(uri, ident.span(), lines)?));
+        return Ok(Some(location_from_span(
+            &source_doc.uri(),
+            ident.span(),
+            &lines,
+        )?));
     }
 
     Ok(None)
@@ -1061,4 +1098,43 @@ fn find_global_definition_in_doc(
     }
 
     Ok(None)
+}
+
+/// Walks transitive struct imports to find the defining document.
+fn resolve_defining_struct<'a>(
+    mut doc: &'a Document,
+    name: &'a str,
+) -> Option<(&'a Document, &'a crate::document::Struct)> {
+    let mut current_name = name;
+    while let Some(struct_ref) = doc.struct_by_name(current_name) {
+        match struct_ref {
+            StructRef::Local(s) => return Some((doc, s)),
+            StructRef::Imported(s) => {
+                current_name = s
+                    .ty()
+                    .and_then(|ty| ty.as_struct())
+                    .map(|s| s.name().as_str())?;
+                doc = s.document();
+            }
+        }
+    }
+    None
+}
+
+/// Walks transitive enum imports to find the defining document.
+fn resolve_defining_enum<'a>(
+    mut doc: &'a Document,
+    name: &'a str,
+) -> Option<(&'a Document, &'a crate::document::Enum)> {
+    let mut current_name = name;
+    while let Some(enum_ref) = doc.enum_by_name(current_name) {
+        match enum_ref {
+            EnumRef::Local(e) => return Some((doc, e)),
+            EnumRef::Imported(e) => {
+                current_name = e.ty().and_then(|ty| ty.as_enum()).map(|e| e.name())?;
+                doc = e.document();
+            }
+        }
+    }
+    None
 }

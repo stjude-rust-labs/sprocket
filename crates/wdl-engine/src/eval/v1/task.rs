@@ -23,6 +23,8 @@ use indexmap::IndexMap;
 use itertools::Itertools;
 use path_clean::clean;
 use petgraph::algo::toposort;
+use petgraph::graph::DiGraph;
+use petgraph::graph::NodeIndex;
 use rev_buf_reader::RevBufReader;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -62,12 +64,15 @@ use wdl_ast::v1::TASK_REQUIREMENT_RETURN_CODES;
 use wdl_ast::v1::TASK_REQUIREMENT_RETURN_CODES_ALIAS;
 use wdl_ast::v1::TaskDefinition;
 use wdl_ast::v1::TaskHintsSection;
+use wdl_ast::v1::ValidationBlock;
 use wdl_ast::version::V1;
 
 use super::Evaluator;
+use super::validation::evaluate_validation;
 use crate::CancellationContextState;
 use crate::Coercible;
 use crate::CompoundValue;
+use crate::ContainerImageOverrides;
 use crate::ContentKind;
 use crate::EngineEvent;
 use crate::EvaluationContext;
@@ -162,6 +167,22 @@ where
         .find_map(|key| lookup(key).map(|value| (*key, value)))
 }
 
+/// Coerces a requirement or hint value to the first of the given types it
+/// matches or successfully coerces to.
+///
+/// An exact type match is preferred so that, for example, `memory: "1024"`
+/// remains a `String` rather than coercing to an `Int`.
+fn coerce_to_any(value: &Value, types: &[Type], context: &dyn EvaluationContext) -> Option<Value> {
+    let ty = value.ty();
+    if types.contains(&ty) {
+        return Some(value.clone());
+    }
+
+    types
+        .iter()
+        .find_map(|target| value.coerce(Some(context), target).ok())
+}
+
 /// Parses an integer or byte-unit string into a byte count using the supplied
 /// `error_message` formatter when conversion fails.
 ///
@@ -230,7 +251,7 @@ fn strip_url_path_prefix(url: &Url, base: &Url) -> Option<String> {
     if url.scheme() == base.scheme()
         && url.authority() == base.authority()
         && url.host_str() == base.host_str()
-        && url.port() == base.port()
+        && url.port_or_known_default() == base.port_or_known_default()
     {
         return strip_path_prefix(url.path(), base.path())
             .map(PathBuf::into_os_string)
@@ -238,6 +259,29 @@ fn strip_url_path_prefix(url: &Url, base: &Url) -> Option<String> {
     }
 
     None
+}
+
+/// Recursively computes the total size, in bytes, of the files in a
+/// directory.
+///
+/// Symbolic links are not followed and contribute nothing to the total, so
+/// links back into the inputs (or elsewhere) are not counted as space used by
+/// the directory.
+fn directory_size(dir: &Path) -> std::io::Result<u64> {
+    let mut total = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if metadata.is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            total += directory_size(&entry.path())?;
+        } else {
+            total += metadata.len();
+        }
+    }
+    Ok(total)
 }
 
 /// Used to evaluate expressions in tasks.
@@ -344,6 +388,14 @@ impl EvaluationContext for TaskEvaluationContext<'_, '_> {
         Err(unknown_name(name, span))
     }
 
+    fn declared_type(&self, name: &str, span: Span) -> Option<Type> {
+        self.state
+            .document
+            .find_scope_by_position(span.start())?
+            .lookup(name)
+            .map(|n| n.ty().clone())
+    }
+
     fn resolve_type_name(&self, name: &str, span: Span) -> Result<Type, Diagnostic> {
         crate::resolve_type_name(self.state.document, name, span)
     }
@@ -423,6 +475,14 @@ struct EvaluatedSections {
     constraints: TaskExecutionConstraints,
 }
 
+/// Represents a failure to evaluate the outputs of a task.
+enum OutputsFailure {
+    /// An output declaration failed to evaluate.
+    Output(Diagnostic),
+    /// The output validation block failed.
+    Validation(Diagnostic),
+}
+
 /// Represents task evaluation state.
 struct State<'a> {
     /// The top-level evaluator.
@@ -464,6 +524,16 @@ struct State<'a> {
     backend_inputs: InputTrie,
     /// A bi-map of host paths and guest paths.
     path_map: BiHashMap<HostPath, GuestPath>,
+    /// Whether or not the first execution attempt has been announced with a
+    /// `TaskInitializing` event.
+    ///
+    /// When a task has an input validation block, the announcement is
+    /// deferred until the inputs have been successfully validated so that a
+    /// task failing input validation is never associated with an attempt.
+    initialized: bool,
+    /// Whether or not a `TaskLocalizing` event was deferred because inputs
+    /// were localized before the first attempt was announced.
+    localizing_pending: bool,
 }
 
 impl<'a> State<'a> {
@@ -517,7 +587,23 @@ impl<'a> State<'a> {
             inputs: Default::default(),
             backend_inputs,
             path_map: Default::default(),
+            initialized: false,
+            localizing_pending: false,
         })
+    }
+
+    /// Announces the first execution attempt of the task.
+    ///
+    /// Any `TaskLocalizing` event deferred while evaluating inputs prior to
+    /// the announcement is emitted after the `TaskInitializing` event.
+    fn notify_initialized(&mut self, id: &str) {
+        self.evaluator
+            .notify_task_initializing(id, &self.task_name, 0);
+        self.initialized = true;
+
+        if mem::take(&mut self.localizing_pending) {
+            self.evaluator.notify_task_localizing(&self.task_name);
+        }
     }
 
     /// Adds backend inputs to the state for any `File` or `Directory` values
@@ -640,8 +726,14 @@ impl<'a> State<'a> {
 
         // Notify that the task is transferring inputs; this path localizes
         // eagerly during input and declaration evaluation, before the
-        // task's sections are evaluated.
-        self.evaluator.notify_task_localizing(&self.task_name);
+        // task's sections are evaluated. If the first attempt has not yet
+        // been announced (i.e. the task's inputs are pending validation),
+        // the notification is deferred until the announcement.
+        if self.initialized {
+            self.evaluator.notify_task_localizing(&self.task_name);
+        } else {
+            self.localizing_pending = true;
+        }
 
         // Wait for the downloads to complete
         while let Some(result) = downloads.join_next().await {
@@ -1020,16 +1112,14 @@ impl<'a> State<'a> {
             let expr = item.expr();
             let mut value = evaluator.evaluate_expr(&expr).await?;
             if let Some(types) = types {
-                value = types
-                    .iter()
-                    .find_map(|ty| {
-                        value
-                            .coerce(Some(&TaskEvaluationContext::new(self, scope_index)), ty)
-                            .ok()
-                    })
-                    .ok_or_else(|| {
-                        multiple_type_mismatch(types, name.span(), &value.ty(), expr.span())
-                    })?;
+                value = coerce_to_any(
+                    &value,
+                    types,
+                    &TaskEvaluationContext::new(self, scope_index),
+                )
+                .ok_or_else(|| {
+                    multiple_type_mismatch(types, name.span(), &value.ty(), expr.span())
+                })?;
             }
 
             if requirement {
@@ -1085,16 +1175,12 @@ impl<'a> State<'a> {
             // Evaluate and coerce to the expected type
             let expr = item.expr();
             let value = evaluator.evaluate_expr(&expr).await?;
-            let value = types
-                .iter()
-                .find_map(|ty| {
-                    value
-                        .coerce(Some(&TaskEvaluationContext::new(self, scope_index)), ty)
-                        .ok()
-                })
-                .ok_or_else(|| {
-                    multiple_type_mismatch(types, name.span(), &value.ty(), expr.span())
-                })?;
+            let value = coerce_to_any(
+                &value,
+                types,
+                &TaskEvaluationContext::new(self, scope_index),
+            )
+            .ok_or_else(|| multiple_type_mismatch(types, name.span(), &value.ty(), expr.span()))?;
 
             requirements.insert(name.text().to_string(), value);
         }
@@ -1228,6 +1314,7 @@ impl<'a> State<'a> {
         id: &str,
         definition: &TaskDefinition<SyntaxNode>,
         inputs: &TaskInputs,
+        image_overrides: &ContainerImageOverrides,
         attempt: u64,
         previous_task_data: Option<Arc<TaskPostEvaluationData>>,
     ) -> EvaluationResult<EvaluatedSections> {
@@ -1299,7 +1386,7 @@ impl<'a> State<'a> {
             .evaluator
             .engine()
             .backend()
-            .constraints(inputs, &requirements, &hints)
+            .constraints(inputs, &requirements, image_overrides, &hints)
             .with_context(|| {
                 format!(
                     "failed to get constraints for task `{task}`",
@@ -1313,6 +1400,9 @@ impl<'a> State<'a> {
         if version >= Some(SupportedVersion::V1(V1::Two)) {
             let max_retries =
                 requirements::max_retries(inputs, &requirements, self.evaluator.engine().config())?;
+            let preemptible = hints::preemptible_value(inputs, &hints);
+            let retry_on_validation_failure =
+                requirements::retry_on_validation_failure(inputs, &requirements);
 
             let mut task = TaskPostEvaluationValue::new(
                 self.task.name(),
@@ -1324,6 +1414,8 @@ impl<'a> State<'a> {
                         task = self.task.name()
                     )
                 })?,
+                preemptible,
+                retry_on_validation_failure,
                 attempt.try_into().with_context(|| {
                     format!(
                         "too many attempts were made to run task `{task}`",
@@ -1487,6 +1579,83 @@ impl<'a> State<'a> {
             })?;
 
         self.scopes[OUTPUT_SCOPE_INDEX.0].insert(name.text(), value);
+        Ok(())
+    }
+
+    /// Evaluates the task's input validation block.
+    async fn evaluate_input_validation(
+        &mut self,
+        id: &str,
+        block: &ValidationBlock<SyntaxNode>,
+    ) -> Result<(), Diagnostic> {
+        debug!(
+            task_id = id,
+            task_name = self.task.name(),
+            document = %self.document.uri(),
+            "evaluating input validation",
+        );
+
+        let name = self.task.name().to_string();
+        let mut evaluator = ExprEvaluator::new(TaskEvaluationContext::new(self, ROOT_SCOPE_INDEX));
+        evaluate_validation(&mut evaluator, block, Io::Input, true, &name).await
+    }
+
+    /// Evaluates the task's output validation block.
+    async fn evaluate_output_validation(
+        &mut self,
+        id: &str,
+        block: &ValidationBlock<SyntaxNode>,
+        evaluated: &EvaluatedTask,
+    ) -> Result<(), Diagnostic> {
+        debug!(
+            task_id = id,
+            task_name = self.task.name(),
+            document = %self.document.uri(),
+            "evaluating output validation",
+        );
+
+        let name = self.task.name().to_string();
+        let mut evaluator = ExprEvaluator::new(
+            TaskEvaluationContext::new(self, TASK_SCOPE_INDEX)
+                .with_work_dir(&evaluated.result.work_dir)
+                .with_stdout(&evaluated.result.stdout)
+                .with_stderr(&evaluated.result.stderr)
+                .with_post_execution(),
+        );
+        evaluate_validation(&mut evaluator, block, Io::Output, true, &name).await
+    }
+
+    /// Evaluates the outputs and output validation of the task for an
+    /// execution attempt.
+    ///
+    /// The given nodes are the remaining nodes of the task's evaluation graph
+    /// in topological order, which are expected to be only outputs and the
+    /// output validation block.
+    async fn evaluate_outputs(
+        &mut self,
+        id: &str,
+        graph: &DiGraph<TaskGraphNode<SyntaxNode>, bool>,
+        nodes: &[NodeIndex],
+        evaluated: &EvaluatedTask,
+    ) -> Result<(), OutputsFailure> {
+        for index in nodes {
+            match &graph[*index] {
+                TaskGraphNode::Output(decl) => {
+                    self.evaluate_output(id, decl, evaluated)
+                        .await
+                        .map_err(OutputsFailure::Output)?;
+                }
+                TaskGraphNode::OutputValidation(block) => {
+                    self.evaluate_output_validation(id, block, evaluated)
+                        .await
+                        .map_err(OutputsFailure::Validation)?;
+                }
+                _ => {
+                    unreachable!("only outputs should be evaluated after the command")
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -1741,11 +1910,42 @@ impl Evaluator {
         // begins, so that even localization performed while evaluating
         // inputs and declarations is attributable to the task.
         let mut state = State::new(self, document, task, &temp_dir, self.generate_task_name(id))?;
-        self.notify_task_initializing(id, &state.task_name, 0);
+
+        // If the task has an input validation block, the announcement of the
+        // first attempt is deferred until the inputs have been validated; a
+        // task that fails input validation never makes an execution attempt
+        let mut input_validation = graph.node_weights().find_map(|n| match n {
+            TaskGraphNode::InputValidation(block) => Some(block.clone()),
+            _ => None,
+        });
+
+        if input_validation.is_none() {
+            state.notify_initialized(id);
+        }
+
         let nodes = toposort(&graph, None).expect("graph should be acyclic");
         let mut current = 0;
         while current < nodes.len() {
-            match &graph[nodes[current]] {
+            let node = &graph[nodes[current]];
+
+            // The input validation block is evaluated after the inputs and
+            // before the first node that is not an input; every node that is
+            // not an input depends on the input validation block, so this
+            // preserves the evaluation order of the graph while ensuring that
+            // inputs not referenced by the block are also evaluated first
+            if !matches!(
+                node,
+                TaskGraphNode::Input(_) | TaskGraphNode::InputValidation(_)
+            ) && let Some(block) = input_validation.take()
+            {
+                state
+                    .evaluate_input_validation(id, &block)
+                    .await
+                    .map_err(|d| EvaluationError::new(state.document.clone(), d))?;
+                state.notify_initialized(id);
+            }
+
+            match node {
                 TaskGraphNode::Input(decl) => {
                     state
                         .evaluate_input(id, decl, &inputs)
@@ -1758,9 +1958,12 @@ impl Evaluator {
                         .await
                         .map_err(|d| EvaluationError::new(state.document.clone(), d))?;
                 }
-                TaskGraphNode::Output(_) => {
-                    // Stop at the first output
+                TaskGraphNode::Output(_) | TaskGraphNode::OutputValidation(_) => {
+                    // Stop at the first output (or output validation)
                     break;
+                }
+                TaskGraphNode::InputValidation(_) => {
+                    // Evaluated before the first node that is not an input
                 }
                 TaskGraphNode::Command(_)
                 | TaskGraphNode::Runtime(_)
@@ -1774,10 +1977,24 @@ impl Evaluator {
             current += 1;
         }
 
+        // Evaluate the input validation if every node was an input
+        if let Some(block) = input_validation.take() {
+            state
+                .evaluate_input_validation(id, &block)
+                .await
+                .map_err(|d| EvaluationError::new(state.document.clone(), d))?;
+            state.notify_initialized(id);
+        }
+
         // Execute the task in a retry loop
         let mut cached;
         let mut attempt = 0;
+        let mut preemptions = 0u64;
         let mut previous_task_data: Option<Arc<TaskPostEvaluationData>> = None;
+        // Whether or not to bypass the call cache lookup; this is set when a
+        // result from the call cache fails output validation so that the
+        // next attempt is executed
+        let mut bypass_cache = false;
         let mut evaluated = loop {
             if self.cancellation().state() != CancellationContextState::NotCanceled {
                 return Err(EvaluationError::Canceled);
@@ -1799,6 +2016,7 @@ impl Evaluator {
                     id,
                     &definition,
                     &inputs,
+                    self.image_overrides(),
                     attempt,
                     previous_task_data.clone(),
                 )
@@ -1816,22 +2034,23 @@ impl Evaluator {
                 .into());
             }
 
+            // Determine whether an output validation failure may be retried
+            let retry_on_validation_failure =
+                requirements::retry_on_validation_failure(&inputs, &requirements);
+
             // Localize the inputs now
             state.localize_inputs(id).await?;
 
-            // Calculate the cache key on the first attempt only
-            let mut key = if attempt == 0
-                && let Some(cache) = self.engine().call_cache()
-            {
+            // Calculate the cache key
+            let mut key = if let Some(cache) = self.engine().call_cache() {
                 if hints::cacheable(&inputs, &hints, self.engine().config()) {
                     // The configured default container is only part of the
-                    // cache key when the task has no
-                    // `container` requirement of its own. When
-                    // the task does specify `container`, the requirement is
-                    // already covered by the `requirements`
-                    // digest, so including the default here
-                    // would be redundant; when it doesn't, a change to the
-                    // configured default must invalidate the cache entry.
+                    // cache key when the task has no `container` requirement of
+                    // its own. When the task does specify `container`, the
+                    // requirement is already covered by the `requirements`
+                    // digest, so including the default here would be redundant;
+                    // when it doesn't, a change to the configured default must
+                    // invalidate the cache entry.
                     let default_container =
                         if requirements::has_container_requirement(&inputs, &requirements) {
                             None
@@ -1904,7 +2123,9 @@ impl Evaluator {
 
             // Lookup the results from the cache
             cached = false;
-            let result = if let Some(cache_key) = &key {
+            let result = if let Some(cache_key) = &key
+                && !bypass_cache
+            {
                 match self
                     .engine()
                     .call_cache()
@@ -1931,8 +2152,7 @@ impl Evaluator {
                         }
 
                         // We're serving the results from the call cache; no
-                        // need to update, so set
-                        // the key to `None`
+                        // need to update, so set the key to `None`
                         key = None;
                         Some(results)
                     }
@@ -1967,11 +2187,13 @@ impl Evaluator {
                     attempt_dir.push(attempt.to_string());
 
                     // Notify that the attempt is being submitted for
-                    // execution, along with its resolved constraints.
-                    self.notify_task_executing(
-                        &state.task_name,
-                        TaskConstraintsSnapshot::from(&constraints),
-                    );
+                    // execution, along with its resolved constraints and the
+                    // curated hints and retry policy that inform metrics.
+                    let mut snapshot = TaskConstraintsSnapshot::new(&constraints, max_retries);
+                    snapshot.preemptible = hints::preemptible(&inputs, &hints).ok();
+                    snapshot.max_cpu = hints::max_cpu(&inputs, &hints);
+                    snapshot.max_memory = hints::max_memory(&inputs, &hints).ok().flatten();
+                    self.notify_task_executing(&state.task_name, snapshot);
 
                     match self
                         .engine()
@@ -1989,11 +2211,15 @@ impl Evaluator {
                             base_dir: &state.base_dir,
                             attempt_dir: &attempt_dir,
                             temp_dir: &temp_dir,
+                            preemptions,
                         })
                         .await
                     {
                         Ok(None) => return Err(EvaluationError::Canceled),
-                        Ok(Some(result)) => result,
+                        Ok(Some(result)) => {
+                            preemptions = preemptions.saturating_add(result.preemptions);
+                            result
+                        }
                         Err(e) => {
                             return Err(EvaluationError::new(
                                 state.document.clone(),
@@ -2003,6 +2229,30 @@ impl Evaluator {
                     }
                 }
             };
+
+            // Report the disk space used by the attempt's work directory when
+            // it is on a local file system. This is best-effort and skipped
+            // for cached results.
+            if !cached && let Some(work_dir) = result.work_dir.as_local() {
+                let work_dir = work_dir.to_path_buf();
+                match tokio::task::spawn_blocking(move || directory_size(&work_dir)).await {
+                    Ok(Ok(disk_used)) => {
+                        self.notify_task_disk_usage(&state.task_name, disk_used);
+                    }
+                    Ok(Err(e)) => {
+                        debug!(
+                            "failed to measure work directory size for task `{name}`: {e:#}",
+                            name = state.task.name()
+                        );
+                    }
+                    Err(e) => {
+                        debug!(
+                            "failed to measure work directory size for task `{name}`: {e:#}",
+                            name = state.task.name()
+                        );
+                    }
+                }
+            }
 
             // Update the task variable for the execution result
             if version >= SupportedVersion::V1(V1::Two) {
@@ -2032,36 +2282,15 @@ impl Evaluator {
                     break EvaluatedTask::new(cached, result, Some(error));
                 }
 
-                attempt += 1;
-
-                if let Some(task) = state.scopes[TASK_SCOPE_INDEX.0].names.get(TASK_VAR_NAME) {
-                    // SAFETY: task variable should always be TaskPostEvaluation
-                    // at this point
-                    let task = task.as_task_post_evaluation().unwrap();
-                    previous_task_data = Some(task.data().clone());
-                }
-
-                // Mint the next attempt's name now so that the retry
-                // announcement can link the failed attempt to its successor;
-                // the `TaskInitializing` event at the top of the loop
-                // announces the new attempt under this name.
-                let prior_name = result
-                    .execution_name_override
-                    .as_deref()
-                    .unwrap_or(&state.task_name);
-                let next_name = self.generate_task_name(id);
-                self.notify_task_retrying(
-                    prior_name,
-                    &next_name,
+                self.transition_to_retry(
+                    &mut state,
+                    id,
+                    &result,
                     RetryCause::UnacceptableExitCode {
                         code: result.exit_code,
                     },
-                );
-                state.task_name = next_name;
-
-                info!(
-                    "retrying execution of task `{name}` (retry {attempt})",
-                    name = state.task.name()
+                    &mut attempt,
+                    &mut previous_task_data,
                 );
                 continue;
             }
@@ -2076,13 +2305,28 @@ impl Evaluator {
                 ));
             }
 
-            // Task execution succeeded; update the cache entry if we have a key
-            if let Some(key) = key {
+            // Evaluate the outputs and output validation for the attempt
+            let evaluated = EvaluatedTask::new(cached, result, None);
+            let outcome = state
+                .evaluate_outputs(id, &graph, &nodes[current..], &evaluated)
+                .await;
+
+            // Update the cache entry if we have a key and the result didn't
+            // fail output validation; a result that failed output validation
+            // must never be cached
+            if let Some(key) = key
+                && !matches!(outcome, Err(OutputsFailure::Validation(_)))
+            {
                 match self
                     .engine()
                     .call_cache()
                     .expect("should have cache")
-                    .put(key, &result, self.digests(), self.cancellation().second())
+                    .put(
+                        key,
+                        &evaluated.result,
+                        self.digests(),
+                        self.cancellation().second(),
+                    )
                     .await
                 {
                     Ok(key) => {
@@ -2103,26 +2347,57 @@ impl Evaluator {
                 }
             }
 
-            // Task execution succeeded, break out of the retry loop
-            break EvaluatedTask::new(cached, result, None);
-        };
+            match outcome {
+                Ok(()) => {
+                    // Task execution succeeded, break out of the retry loop
+                    break evaluated;
+                }
+                Err(OutputsFailure::Output(diagnostic)) => {
+                    // Output evaluation errors are not retried
+                    return Err(EvaluationError::new(state.document.clone(), diagnostic));
+                }
+                Err(OutputsFailure::Validation(diagnostic)) => {
+                    // Fail with the validation error if retrying on
+                    // validation failure is disabled or there are too many
+                    // retries
+                    if !retry_on_validation_failure || attempt >= max_retries {
+                        return Err(EvaluationError::new(state.document.clone(), diagnostic));
+                    }
 
-        // Evaluate the outputs if the task executed successfully
-        if !evaluated.failed() {
-            for index in &nodes[current..] {
-                match &graph[*index] {
-                    TaskGraphNode::Output(decl) => {
-                        state
-                            .evaluate_output(id, decl, &evaluated)
-                            .await
-                            .map_err(|d| EvaluationError::new(state.document.clone(), d))?;
+                    info!(
+                        task_id = id,
+                        task_name = state.task.name(),
+                        document = %state.document.uri(),
+                        "{message}",
+                        message = diagnostic.message()
+                    );
+
+                    // A cached result that failed output validation would
+                    // fail again if served from the cache, so execute the
+                    // task for any subsequent attempt
+                    if evaluated.cached {
+                        bypass_cache = true;
                     }
-                    _ => {
-                        unreachable!("only outputs should be evaluated after the command")
-                    }
+
+                    // Recreate the output scope for the next attempt; note
+                    // that the scope must remain linked to the root scope
+                    state.scopes[OUTPUT_SCOPE_INDEX.0] = Scope::new(ROOT_SCOPE_INDEX);
+
+                    self.transition_to_retry(
+                        &mut state,
+                        id,
+                        &evaluated.result,
+                        RetryCause::OutputValidationFailed,
+                        &mut attempt,
+                        &mut previous_task_data,
+                    );
+                    continue;
                 }
             }
+        };
 
+        // Expose the outputs if the task executed successfully
+        if !evaluated.failed() {
             // Take the output scope and return it in declaration sort order
             let mut outputs: Outputs = mem::take(&mut state.scopes[OUTPUT_SCOPE_INDEX.0]).into();
             if let Some(section) = definition.output() {
@@ -2142,6 +2417,48 @@ impl Evaluator {
         }
 
         Ok(evaluated)
+    }
+
+    /// Transitions the task's evaluation state to the next execution attempt.
+    ///
+    /// This snapshots the `task` variable of the failed attempt for use as
+    /// `task.previous`, mints the name of the next attempt, and notifies that
+    /// the task is being retried.
+    #[allow(clippy::too_many_arguments)]
+    fn transition_to_retry(
+        &self,
+        state: &mut State<'_>,
+        id: &str,
+        result: &TaskExecutionResult,
+        cause: RetryCause,
+        attempt: &mut u64,
+        previous_task_data: &mut Option<Arc<TaskPostEvaluationData>>,
+    ) {
+        *attempt += 1;
+
+        if let Some(task) = state.scopes[TASK_SCOPE_INDEX.0].names.get(TASK_VAR_NAME) {
+            // SAFETY: task variable should always be TaskPostEvaluation
+            // at this point
+            let task = task.as_task_post_evaluation().unwrap();
+            *previous_task_data = Some(task.data().clone());
+        }
+
+        // Mint the next attempt's name now so that the retry
+        // announcement can link the failed attempt to its successor;
+        // the `TaskInitializing` event at the top of the retry loop
+        // announces the new attempt under this name.
+        let prior_name = result
+            .execution_name_override
+            .as_deref()
+            .unwrap_or(&state.task_name);
+        let next_name = self.generate_task_name(id);
+        self.notify_task_retrying(prior_name, &next_name, cause);
+        state.task_name = next_name;
+
+        info!(
+            "retrying execution of task `{name}` (retry {attempt})",
+            name = state.task.name()
+        );
     }
 
     /// Determines if the task failed based on its requirements and exit code.
@@ -2396,9 +2713,11 @@ mod tests {
 
     use crate::CancellationContext;
     use crate::CancellationContextState;
+    use crate::ContainerImageOverrides;
     use crate::Engine;
     use crate::EngineEvent;
     use crate::EvaluationPath;
+    use crate::EvaluationResult;
     use crate::Events;
     use crate::Object;
     #[cfg(unix)]
@@ -2415,6 +2734,7 @@ mod tests {
     use crate::config::DockerBackendConfig;
     use crate::config::FailureMode;
     use crate::config::LocalBackendConfig;
+    use crate::config::RetryConfig;
     use crate::eval::EvaluatedTask;
     use crate::http::tests::NotImplementedHttpClient;
     use crate::resubmit_task_name;
@@ -2440,6 +2760,7 @@ mod tests {
             &self,
             _inputs: &TaskInputs,
             _requirements: &Object,
+            _image_overrides: &ContainerImageOverrides,
             _hints: &Object,
         ) -> Result<TaskExecutionConstraints> {
             Ok(TaskExecutionConstraints {
@@ -2499,6 +2820,7 @@ mod tests {
                             .expect("path should be UTF-8"),
                     )
                     .into(),
+                    preemptions: 0,
                 }))
             }
             .boxed()
@@ -2510,7 +2832,7 @@ mod tests {
     fn create_config(mode: CallCachingMode, root_dir: &Path) -> Config {
         let mut config = Config::default();
         config.task.cache = mode;
-        config.task.cache_dir = root_dir.join("cache").to_string_lossy().into();
+        config.task.cache_dir = root_dir.join("cache");
         config
             .backends
             .insert("default".into(), DockerBackendConfig::default().into());
@@ -2533,6 +2855,28 @@ mod tests {
         root_dir: &Path,
         source: &str,
     ) -> (EvaluatedTask, Vec<EngineEvent>) {
+        let (evaluated, events) = try_evaluate_task_with_engine(engine, root_dir, source).await;
+        (evaluated.unwrap(), events)
+    }
+
+    /// Evaluates a simple task that may fail evaluation and collects its
+    /// events.
+    async fn try_evaluate_task_with_events(
+        config: Config,
+        root_dir: &Path,
+        source: &str,
+    ) -> (EvaluationResult<EvaluatedTask>, Vec<EngineEvent>) {
+        let engine = Engine::new(config).await.unwrap();
+        try_evaluate_task_with_engine(engine, root_dir, source).await
+    }
+
+    /// Evaluates a simple task that may fail evaluation with the given engine
+    /// and collects its events.
+    async fn try_evaluate_task_with_engine(
+        engine: Engine,
+        root_dir: &Path,
+        source: &str,
+    ) -> (EvaluationResult<EvaluatedTask>, Vec<EngineEvent>) {
         fs::write(root_dir.join("source.wdl"), source).expect("failed to write WDL source file");
 
         // Analyze the source file
@@ -2554,7 +2898,11 @@ mod tests {
         let document = results.first().expect("should have result").document();
         let events = Events::default().with_engine(100);
         let mut receiver = events.subscribe_engine().unwrap();
-        let evaluator = engine.create_v1_evaluator(events, CancellationContext::default());
+        let evaluator = engine.create_v1_evaluator(
+            events,
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
         let runs_dir = root_dir.join("runs");
         let evaluated = evaluator
             .evaluate_task(
@@ -2565,8 +2913,7 @@ mod tests {
                 TaskInputs::default(),
                 &runs_dir,
             )
-            .await
-            .unwrap();
+            .await;
 
         let mut received = Vec::new();
         while let Ok(event) = receiver.try_recv() {
@@ -2579,6 +2926,53 @@ mod tests {
     /// Helper for evaluating a simple task with the given call cache mode.
     async fn evaluate_task(config: Config, root_dir: &Path, source: &str) -> EvaluatedTask {
         evaluate_task_with_events(config, root_dir, source).await.0
+    }
+
+    #[tokio::test]
+    async fn execution_snapshots_capture_the_effective_retry_limit() {
+        for (case, retries, requirements, expected) in [
+            ("default", RetryConfig::default(), "", vec![0]),
+            ("configuration fallback", 3.into(), "", vec![3, 3, 3, 3]),
+            (
+                "requirement override",
+                3.into(),
+                "requirements { max_retries: 1 }",
+                vec![1, 1],
+            ),
+            (
+                "disabled retries",
+                RetryConfig::Disabled,
+                "requirements { max_retries: 3 }",
+                vec![0],
+            ),
+        ] {
+            let source = format!(
+                r#"
+version 1.2
+
+task test {{
+    command <<<exit 1>>>
+    {requirements}
+}}
+"#
+            );
+            let root_dir = tempdir().expect("failed to create temporary directory");
+            let mut config = Config::local();
+            config.task.retries = retries;
+
+            let (evaluated, events) =
+                evaluate_task_with_events(config, root_dir.path(), &source).await;
+            assert!(evaluated.failed(), "{case}");
+
+            let retry_limits = events
+                .iter()
+                .filter_map(|event| match event {
+                    EngineEvent::TaskExecuting { constraints, .. } => Some(constraints.max_retries),
+                    _ => None,
+                })
+                .collect::<Vec<u64>>();
+            assert_eq!(retry_limits, expected, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -2754,7 +3148,7 @@ task test {
         let root_dir = tempdir().expect("failed to create temporary directory");
         let mut config = Config::default();
         config.task.cache = CallCachingMode::On;
-        config.task.cache_dir = root_dir.path().join("cache").to_string_lossy().into();
+        config.task.cache_dir = root_dir.path().join("cache");
         config
             .backends
             .insert("default".into(), LocalBackendConfig::default().into());
@@ -2779,6 +3173,646 @@ task test {
             !second_events
                 .iter()
                 .any(|event| matches!(event, EngineEvent::TaskExecuting { .. }))
+        );
+    }
+
+    /// Creates a configuration using the local backend.
+    fn local_config(root_dir: &Path, mode: CallCachingMode) -> Config {
+        let mut config = Config::default();
+        config.task.cache = mode;
+        config.task.cache_dir = root_dir.join("cache");
+        config
+            .backends
+            .insert("default".into(), LocalBackendConfig::default().into());
+        config
+    }
+
+    /// Filters the given events to those relevant to execution attempts.
+    fn attempt_events(events: &[EngineEvent]) -> Vec<&EngineEvent> {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    EngineEvent::TaskInitializing { .. }
+                        | EngineEvent::TaskLocalizing { .. }
+                        | EngineEvent::TaskExecuting { .. }
+                        | EngineEvent::TaskRetrying { .. }
+                        | EngineEvent::ReusedCachedExecutionResult { .. }
+                )
+            })
+            .collect()
+    }
+
+    /// Gets the evaluation error message of the given result.
+    fn error_message(result: EvaluationResult<EvaluatedTask>) -> String {
+        match result {
+            Ok(_) => panic!("expected task evaluation to fail"),
+            Err(crate::EvaluationError::Source(e)) => e.diagnostic.message().to_string(),
+            Err(e) => panic!("unexpected evaluation error: {e}", e = e.to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn input_validation_failure_makes_no_attempt() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    input {
+        Int minimum = 5
+        Int value = 1
+
+        validation {
+            value >= minimum: "value ~{value} must be at least ~{minimum}",
+            false: "always fails",
+        }
+    }
+
+    Int quotient = 1 / 0
+
+    command <<<touch ran>>>
+
+    requirements {
+        max_retries: 3
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (result, events) = try_evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert_eq!(
+            error_message(result),
+            "input validation failed for task `test`:\n  - value 1 must be at least 5\n  - always \
+             fails"
+        );
+
+        // No attempt should have been announced, localized, or executed
+        assert!(
+            attempt_events(&events).is_empty(),
+            "unexpected attempt events: {events:?}"
+        );
+        assert!(!root_dir.path().join("runs").join("attempts").exists());
+    }
+
+    #[tokio::test]
+    async fn input_validation_success_announces_attempt_before_execution() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    input {
+        Int value = 1
+
+        validation {
+            value > 0: "value must be positive",
+        }
+    }
+
+    command <<<echo ~{value}>>>
+
+    output {
+        Int out = read_int(stdout())
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (evaluated, events) = evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert!(!evaluated.failed());
+        assert_eq!(evaluated.outputs.get("out").unwrap().as_integer(), Some(1));
+
+        let [
+            EngineEvent::TaskInitializing {
+                name: initializing,
+                attempt: 0,
+                ..
+            },
+            EngineEvent::TaskExecuting {
+                name: executing, ..
+            },
+        ] = attempt_events(&events).as_slice()
+        else {
+            panic!("unexpected execution event sequence: {events:?}");
+        };
+        assert_eq!(initializing, executing);
+    }
+
+    #[tokio::test]
+    async fn output_validation_failure_is_retried() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    input {
+        Int expected = 1
+    }
+
+    command <<<echo "attempt ~{task.attempt}">>>
+
+    requirements {
+        max_retries: 3
+    }
+
+    output {
+        Int attempt = task.attempt
+        Int expected_attempt = expected
+        Float? previous_cpu = task.previous.cpu
+        String out = read_string(stdout())
+
+        validation {
+            attempt == expected_attempt: "attempt ~{attempt} is not attempt ~{expected}",
+            attempt == 0 || defined(previous_cpu): "the previous attempt should be available",
+        }
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (evaluated, events) = evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert!(!evaluated.failed());
+        assert!(!evaluated.cached());
+
+        let outputs = evaluated.outputs.iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(
+            outputs,
+            ["attempt", "expected_attempt", "previous_cpu", "out"]
+        );
+        assert_eq!(
+            evaluated.outputs.get("attempt").unwrap().as_integer(),
+            Some(1)
+        );
+        assert_eq!(
+            evaluated
+                .outputs
+                .get("expected_attempt")
+                .unwrap()
+                .as_integer(),
+            Some(1)
+        );
+        assert!(!evaluated.outputs.get("previous_cpu").unwrap().is_none());
+        assert_eq!(
+            evaluated
+                .outputs
+                .get("out")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .as_str(),
+            "attempt 1"
+        );
+
+        let [
+            EngineEvent::TaskInitializing {
+                name: first,
+                attempt: 0,
+                ..
+            },
+            EngineEvent::TaskExecuting { .. },
+            EngineEvent::TaskRetrying {
+                prior_name,
+                next_name,
+                cause: RetryCause::OutputValidationFailed,
+            },
+            EngineEvent::TaskInitializing {
+                name: second,
+                attempt: 1,
+                ..
+            },
+            EngineEvent::TaskExecuting { .. },
+        ] = attempt_events(&events).as_slice()
+        else {
+            panic!("unexpected execution event sequence: {events:?}");
+        };
+        assert_eq!(first, prior_name);
+        assert_eq!(second, next_name);
+    }
+
+    #[tokio::test]
+    async fn output_validation_retries_exhausted() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    command <<<echo "attempt ~{task.attempt}">>>
+
+    requirements {
+        max_retries: 1
+    }
+
+    output {
+        String out = read_string(stdout())
+
+        validation {
+            false: "~{out} failed",
+        }
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (result, events) = try_evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert_eq!(
+            error_message(result),
+            "output validation failed for task `test`:\n  - attempt 1 failed"
+        );
+
+        let events = attempt_events(&events);
+        let executions = events
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::TaskExecuting { .. }))
+            .count();
+        assert_eq!(executions, 2, "unexpected events: {events:?}");
+        let retries = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    EngineEvent::TaskRetrying {
+                        cause: RetryCause::OutputValidationFailed,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(retries, 1, "unexpected events: {events:?}");
+    }
+
+    #[tokio::test]
+    async fn output_validation_failure_is_not_cached() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    command <<<echo "hello">>>
+
+    output {
+        String out = read_string(stdout())
+
+        validation {
+            out == "goodbye": "unexpected output `~{out}`",
+        }
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::On);
+        for _ in 0..2 {
+            let (result, events) =
+                try_evaluate_task_with_events(config.clone(), root_dir.path(), SOURCE).await;
+            assert_eq!(
+                error_message(result),
+                "output validation failed for task `test`:\n  - unexpected output `hello`"
+            );
+
+            // Every run should execute the task as the failing result was
+            // never cached
+            let events = attempt_events(&events);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        EngineEvent::TaskInitializing { attempt: 0, .. },
+                        EngineEvent::TaskExecuting { .. },
+                    ]
+                ),
+                "unexpected events: {events:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_result_failing_output_validation_is_reexecuted() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    command <<<echo "hello">>>
+
+    requirements {
+        max_retries: 1
+    }
+
+    output {
+        String out = read_string(stdout())
+
+        validation {
+            task.attempt > 0: "the first attempt always fails validation",
+        }
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::On);
+
+        // The first run fails validation on the first attempt (which is not
+        // cached) and the second attempt is executed and cached
+        let (evaluated, events) =
+            evaluate_task_with_events(config.clone(), root_dir.path(), SOURCE).await;
+        assert!(!evaluated.cached());
+        let events = attempt_events(&events);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    EngineEvent::TaskInitializing { attempt: 0, .. },
+                    EngineEvent::TaskExecuting { .. },
+                    EngineEvent::TaskRetrying {
+                        cause: RetryCause::OutputValidationFailed,
+                        ..
+                    },
+                    EngineEvent::TaskInitializing { attempt: 1, .. },
+                    EngineEvent::TaskExecuting { .. },
+                ]
+            ),
+            "unexpected events: {events:?}"
+        );
+
+        // The second run uses the cached result for the first attempt, which
+        // fails validation; the second attempt must bypass the call cache
+        let (evaluated, events) = evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert!(!evaluated.cached());
+        assert_eq!(
+            evaluated
+                .outputs
+                .get("out")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .as_str(),
+            "hello"
+        );
+        let events = attempt_events(&events);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    EngineEvent::TaskInitializing { attempt: 0, .. },
+                    EngineEvent::ReusedCachedExecutionResult { .. },
+                    EngineEvent::TaskRetrying {
+                        cause: RetryCause::OutputValidationFailed,
+                        ..
+                    },
+                    EngineEvent::TaskInitializing { attempt: 1, .. },
+                    EngineEvent::TaskExecuting { .. },
+                ]
+            ),
+            "unexpected events: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_on_validation_failure_defaults_to_true() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    command <<<>>>
+
+    output {
+        Boolean retry = task.retry_on_validation_failure
+        Boolean? previous_retry = task.previous.retry_on_validation_failure
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (evaluated, _) = evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert!(!evaluated.failed());
+        assert_eq!(
+            evaluated.outputs.get("retry").unwrap().as_boolean(),
+            Some(true)
+        );
+        assert!(evaluated.outputs.get("previous_retry").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn output_validation_failure_is_not_retried_when_disabled() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    command <<<echo "attempt ~{task.attempt}">>>
+
+    requirements {
+        max_retries: 1
+        retry_on_validation_failure: false
+    }
+
+    output {
+        String out = read_string(stdout())
+
+        validation {
+            false: "~{out} failed",
+        }
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (result, events) = try_evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert_eq!(
+            error_message(result),
+            "output validation failed for task `test`:\n  - attempt 0 failed"
+        );
+
+        let events = attempt_events(&events);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    EngineEvent::TaskInitializing { attempt: 0, .. },
+                    EngineEvent::TaskExecuting { .. },
+                ]
+            ),
+            "unexpected events: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn exit_code_failure_is_retried_when_validation_retry_disabled() {
+        // The command fails on the first attempt only because
+        // `task.previous.retry_on_validation_failure` is `None` there
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    command <<<
+        exit ~{if defined(task.previous.retry_on_validation_failure) then 0 else 1}
+    >>>
+
+    requirements {
+        max_retries: 1
+        retry_on_validation_failure: false
+    }
+
+    output {
+        Int attempt = task.attempt
+        Boolean retry = task.retry_on_validation_failure
+        Boolean? previous_retry = task.previous.retry_on_validation_failure
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (evaluated, events) = evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
+        assert!(!evaluated.failed());
+        assert_eq!(
+            evaluated.outputs.get("attempt").unwrap().as_integer(),
+            Some(1)
+        );
+        assert_eq!(
+            evaluated.outputs.get("retry").unwrap().as_boolean(),
+            Some(false)
+        );
+        assert_eq!(
+            evaluated
+                .outputs
+                .get("previous_retry")
+                .unwrap()
+                .as_boolean(),
+            Some(false)
+        );
+
+        let events = attempt_events(&events);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    EngineEvent::TaskInitializing { attempt: 0, .. },
+                    EngineEvent::TaskExecuting { .. },
+                    EngineEvent::TaskRetrying {
+                        cause: RetryCause::UnacceptableExitCode { code: 1 },
+                        ..
+                    },
+                    EngineEvent::TaskInitializing { attempt: 1, .. },
+                    EngineEvent::TaskExecuting { .. },
+                ]
+            ),
+            "unexpected events: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_on_validation_failure_is_evaluated_per_attempt() {
+        // Retrying on validation failure is only enabled for the first attempt
+        const SUCCEEDS: &str = r#"
+version 1.4
+
+task test {
+    command <<<>>>
+
+    requirements {
+        max_retries: 2
+        retry_on_validation_failure: !defined(task.previous.retry_on_validation_failure)
+    }
+
+    output {
+        Int attempt = task.attempt
+        Boolean retry = task.retry_on_validation_failure
+        Boolean? previous_retry = task.previous.retry_on_validation_failure
+
+        validation {
+            attempt > 0: "the first attempt always fails validation",
+        }
+    }
+}
+"#;
+
+        const FAILS: &str = r#"
+version 1.4
+
+task test {
+    command <<<>>>
+
+    requirements {
+        max_retries: 2
+        retry_on_validation_failure: !defined(task.previous.retry_on_validation_failure)
+    }
+
+    output {
+        Int attempt = task.attempt
+
+        validation {
+            false: "attempt ~{attempt} failed",
+        }
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (evaluated, events) =
+            evaluate_task_with_events(config, root_dir.path(), SUCCEEDS).await;
+        assert!(!evaluated.failed());
+        assert_eq!(
+            evaluated.outputs.get("attempt").unwrap().as_integer(),
+            Some(1)
+        );
+        assert_eq!(
+            evaluated.outputs.get("retry").unwrap().as_boolean(),
+            Some(false)
+        );
+        assert_eq!(
+            evaluated
+                .outputs
+                .get("previous_retry")
+                .unwrap()
+                .as_boolean(),
+            Some(true)
+        );
+        let events = attempt_events(&events);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    EngineEvent::TaskInitializing { attempt: 0, .. },
+                    EngineEvent::TaskExecuting { .. },
+                    EngineEvent::TaskRetrying {
+                        cause: RetryCause::OutputValidationFailed,
+                        ..
+                    },
+                    EngineEvent::TaskInitializing { attempt: 1, .. },
+                    EngineEvent::TaskExecuting { .. },
+                ]
+            ),
+            "unexpected events: {events:?}"
+        );
+
+        // The second attempt disables retrying on validation failure, so the
+        // third attempt allowed by `max_retries` is never made
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = local_config(root_dir.path(), CallCachingMode::Off);
+        let (result, events) = try_evaluate_task_with_events(config, root_dir.path(), FAILS).await;
+        assert_eq!(
+            error_message(result),
+            "output validation failed for task `test`:\n  - attempt 1 failed"
+        );
+        let events = attempt_events(&events);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    EngineEvent::TaskInitializing { attempt: 0, .. },
+                    EngineEvent::TaskExecuting { .. },
+                    EngineEvent::TaskRetrying {
+                        cause: RetryCause::OutputValidationFailed,
+                        ..
+                    },
+                    EngineEvent::TaskInitializing { attempt: 1, .. },
+                    EngineEvent::TaskExecuting { .. },
+                ]
+            ),
+            "unexpected events: {events:?}"
         );
     }
 
@@ -3544,6 +4578,85 @@ task test {
         );
     }
 
+    /// Tests for caching when a task retries.
+    #[tokio::test]
+    #[traced_test]
+    async fn cache_with_retry() {
+        const SOURCE: &str = r#"
+version 1.3
+
+task test {
+    command <<<
+        echo '~{if task.attempt == 0 then "fail" else "ok"}'
+        exit ~{if task.attempt == 0 then 1 else 0}
+    >>>
+
+    requirements {
+        max_retries: 1
+    }
+    
+    output {
+        String message = read_string(stdout())
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = create_config(CallCachingMode::On, root_dir.path());
+
+        // Evaluate the task; it should succeed due to the retry logic
+        let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
+        assert!(!evaluated.cached());
+        assert_eq!(evaluated.exit_code(), 0);
+        assert_eq!(
+            fs::read_to_string(evaluated.stdout().as_file().unwrap().as_str())
+                .unwrap()
+                .trim(),
+            "ok"
+        );
+        assert_eq!(
+            fs::read_to_string(evaluated.stderr().as_file().unwrap().as_str()).unwrap(),
+            ""
+        );
+        assert!(logs_contain("using call cache"), "expected cache to be on");
+        assert!(
+            logs_contain("retrying execution of task `test` (retry 1)"),
+            "expected task to be retried"
+        );
+        assert!(
+            logs_contain("call cache miss"),
+            "expected first run to miss the cache"
+        );
+        assert!(
+            logs_contain("running task"),
+            "expected the task to have executed"
+        );
+
+        // Evaluate the source again; it should be served from the cache despite
+        // the previous retry
+        let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
+        assert!(evaluated.cached());
+        assert!(
+            logs_contain("ignoring call cache entry: the command of the task was modified"),
+            "expected entry to be ignored for first attempt"
+        );
+        assert_eq!(evaluated.exit_code(), 0);
+        assert_eq!(
+            fs::read_to_string(evaluated.stdout().as_file().unwrap().as_str())
+                .unwrap()
+                .trim(),
+            "ok"
+        );
+        assert_eq!(
+            fs::read_to_string(evaluated.stderr().as_file().unwrap().as_str()).unwrap(),
+            ""
+        );
+        assert!(
+            logs_contain("task execution was skipped"),
+            "expected second attempt to skip execution"
+        );
+    }
+
     #[tokio::test]
     async fn first_cancel_completes_task() {
         let root_dir = TempDir::new().expect("failed to create temporary directory");
@@ -3585,7 +4698,11 @@ task t {
         let engine = Engine::new(Config::local()).await.unwrap();
         let cancellation = CancellationContext::new(FailureMode::Slow);
         let events = Events::default().with_crankshaft(10);
-        let evaluator = engine.create_v1_evaluator(events.clone(), cancellation.clone());
+        let evaluator = engine.create_v1_evaluator(
+            events.clone(),
+            cancellation.clone(),
+            ContainerImageOverrides::default(),
+        );
 
         let document = results
             .iter()
@@ -3627,6 +4744,115 @@ task t {
                 }
             }
         }
+    }
+
+    /// A local task runs in its own process group, so a terminal Ctrl+C reaches
+    /// only the server, and a cancel kills the whole group.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_task_has_own_process_group() {
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let root = root_dir.path().canonicalize().unwrap();
+        let source_path = root.join("source.wdl");
+        fs::write(
+            &source_path,
+            format!(
+                r#"
+version 1.1
+
+task t {{
+  command <<<
+    ps -o pgid= -p $$ | tr -d ' ' > '{root}/pgid'
+    echo $$ > '{root}/shell_pid'
+    sleep 120 &
+    echo $! > '{root}/child_pid.tmp'
+    mv '{root}/child_pid.tmp' '{root}/child_pid'
+    wait
+  >>>
+}}
+"#,
+                root = root.display()
+            ),
+        )
+        .expect("failed to write WDL source file");
+
+        let analyzer = Analyzer::new(
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
+            |(), _, _, _| async {},
+        );
+        analyzer
+            .add_directory(&root)
+            .await
+            .expect("failed to add directory");
+        let results = analyzer
+            .analyze(())
+            .await
+            .expect("failed to analyze document");
+        let document = results
+            .iter()
+            .find(|r| r.document().uri().as_str().ends_with("source.wdl"))
+            .expect("should have result")
+            .document();
+
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let cancellation = CancellationContext::new(FailureMode::Fast);
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            cancellation.clone(),
+            ContainerImageOverrides::default(),
+        );
+        let mut evaluation = evaluator
+            .evaluate_task(
+                document,
+                document.local_task_by_name("t").unwrap(),
+                TaskInputs::default(),
+                root.join("run"),
+            )
+            .boxed();
+
+        let child_pid_path = root.join("child_pid");
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    res = &mut evaluation => panic!("task ended early: {:?}", res.err().map(|e| e.to_string())),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
+                        if child_pid_path.exists() {
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("task did not start");
+
+        let read_pid = |name: &str| -> i32 {
+            fs::read_to_string(root.join(name))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(
+            read_pid("pgid"),
+            read_pid("shell_pid"),
+            "task shell should lead its own process group"
+        );
+
+        let _ = cancellation.cancel();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), evaluation)
+            .await
+            .expect("task did not stop");
+
+        let child = read_pid("child_pid");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            // SAFETY: signal 0 only checks that the process exists.
+            while unsafe { libc::kill(child, 0) } == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("task's child process outlived the cancel");
     }
 
     /// Gets the paths of an `Array[File]` output.
@@ -3800,5 +5026,372 @@ task test {
             logs_contain("task cache key is"),
             "expected the cache key to be calculated"
         );
+    }
+
+    #[test]
+    fn directory_sizes_sum_files_and_skip_symlinks() {
+        let dir = tempfile::tempdir().expect("failed to create temporary directory");
+        std::fs::write(dir.path().join("a"), vec![0u8; 100]).expect("failed to write file");
+        std::fs::create_dir(dir.path().join("sub")).expect("failed to create directory");
+        std::fs::write(dir.path().join("sub/b"), vec![0u8; 50]).expect("failed to write file");
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("a"), dir.path().join("link"))
+            .expect("failed to create symlink");
+
+        let size = super::directory_size(dir.path()).expect("failed to measure directory");
+        assert_eq!(size, 150);
+    }
+
+    /// Tests that task `File` outputs that share a parent directory in the
+    /// execution environment remain colocated, including when the outputs are
+    /// retrieved from the call cache (openwdl/wdl#796).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn outputs_sharing_a_parent_remain_colocated() {
+        const SOURCE: &str = r#"
+version 1.2
+
+task test {
+    input {
+        File input_a = "DATA/a.txt"
+        File input_b = "DATA/b.txt"
+    }
+
+    command <<<
+        mkdir out other
+        echo a > out/a.txt
+        echo b > out/b.txt
+        echo c > other/a.txt
+        echo "~{input_a}" > input_a.path
+        echo "~{input_b}" > input_b.path
+    >>>
+
+    output {
+        File out_a = "out/a.txt"
+        File out_b = "out/b.txt"
+        File other_a = "other/a.txt"
+        File input_a_out = read_string("input_a.path")
+        File input_b_out = read_string("input_b.path")
+        File out = stdout()
+        File err = stderr()
+    }
+}
+"#;
+
+        fn file(outputs: &Outputs, name: &str) -> std::path::PathBuf {
+            outputs
+                .get(name)
+                .expect("should have output")
+                .as_file()
+                .expect("should be a file")
+                .as_str()
+                .into()
+        }
+
+        let data_dir = tempdir().expect("failed to create temporary directory");
+        fs::write(data_dir.path().join("a.txt"), "input a").unwrap();
+        fs::write(data_dir.path().join("b.txt"), "input b").unwrap();
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let config = create_config(CallCachingMode::On, root_dir.path());
+        let source = SOURCE.replace("DATA", data_dir.path().to_str().unwrap());
+
+        for cached in [false, true] {
+            let evaluated = evaluate_task(config.clone(), root_dir.path(), &source).await;
+            assert_eq!(evaluated.cached(), cached);
+            assert_eq!(evaluated.exit_code(), 0);
+            let outputs = evaluated.into_outputs().expect("task should succeed");
+
+            // Outputs within the same work directory remain together
+            let out_a = file(&outputs, "out_a");
+            let out_b = file(&outputs, "out_b");
+            let other_a = file(&outputs, "other_a");
+            assert_eq!(out_a.parent(), out_b.parent());
+            assert_ne!(out_a.parent(), other_a.parent());
+            assert_eq!(fs::read_to_string(&out_a).unwrap().trim(), "a");
+            assert_eq!(fs::read_to_string(&out_b).unwrap().trim(), "b");
+            assert_eq!(fs::read_to_string(&other_a).unwrap().trim(), "c");
+
+            // Inputs referenced by their guest paths map back to their
+            // original, colocated host paths
+            let work_dir = out_a.parent().and_then(Path::parent).unwrap();
+            assert!(
+                fs::read_to_string(work_dir.join("input_a.path"))
+                    .unwrap()
+                    .starts_with("/mnt/task/inputs/"),
+                "expected the command to receive a guest path"
+            );
+            let input_a = file(&outputs, "input_a_out");
+            let input_b = file(&outputs, "input_b_out");
+            assert_eq!(input_a, data_dir.path().join("a.txt"));
+            assert_eq!(input_b, data_dir.path().join("b.txt"));
+
+            // The stdout and stderr files remain together
+            assert_eq!(
+                file(&outputs, "out").parent(),
+                file(&outputs, "err").parent()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn task_preemptible_field_in_v1_4() {
+        const SOURCE: &str = r#"
+version 1.4
+
+task defaults {
+    command <<<
+        printf "%s" "~{task.preemptible}"
+    >>>
+
+    output {
+        String cmd = read_string(stdout())
+        Int p = task.preemptible
+    }
+}
+
+task with_hint {
+    command <<<
+        printf "%s" "~{task.preemptible}"
+    >>>
+
+    output {
+        String cmd = read_string(stdout())
+        Int p = task.preemptible
+    }
+
+    hints {
+        preemptible: 3
+    }
+}
+
+task negative_hint_ignored_on_local {
+    command <<<
+        printf "%s" "~{task.preemptible}"
+    >>>
+
+    output {
+        String cmd = read_string(stdout())
+        Int p = task.preemptible
+    }
+
+    hints {
+        preemptible: -2
+    }
+}
+"#;
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        fs::write(root_dir.path().join("source.wdl"), SOURCE).unwrap();
+
+        let analyzer = Analyzer::new(
+            AnalysisConfig::default()
+                .with_diagnostics_config(DiagnosticsConfig::except_all())
+                .with_feature_flags(FeatureFlags::default().with_wdl_1_4()),
+            |(), _, _, _| async {},
+        );
+        analyzer.add_directory(root_dir.path()).await.unwrap();
+        let results = analyzer.analyze(()).await.unwrap();
+        let document = results.first().unwrap().document();
+
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+
+        // Default value: preemptible = 0
+        let evaluated = evaluator
+            .evaluate_task(
+                document,
+                document.local_task_by_name("defaults").unwrap(),
+                TaskInputs::default(),
+                &root_dir.path().join("runs-defaults"),
+            )
+            .await
+            .unwrap();
+        let outputs = evaluated.into_outputs().unwrap();
+        assert_eq!(
+            outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
+            "0"
+        );
+        assert_eq!(outputs.get("p").unwrap().as_integer(), Some(0));
+
+        // Explicit hint value: preemptible = 3
+        let evaluated = evaluator
+            .evaluate_task(
+                document,
+                document.local_task_by_name("with_hint").unwrap(),
+                TaskInputs::default(),
+                &root_dir.path().join("runs-hint"),
+            )
+            .await
+            .unwrap();
+        let outputs = evaluated.into_outputs().unwrap();
+        assert_eq!(
+            outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
+            "3"
+        );
+        assert_eq!(outputs.get("p").unwrap().as_integer(), Some(3));
+
+        // Input override takes precedence over task hint
+        let mut override_inputs = TaskInputs::default();
+        override_inputs.override_hint("preemptible", 5);
+        let evaluated = evaluator
+            .evaluate_task(
+                document,
+                document.local_task_by_name("with_hint").unwrap(),
+                override_inputs,
+                &root_dir.path().join("runs-override"),
+            )
+            .await
+            .unwrap();
+        let outputs = evaluated.into_outputs().unwrap();
+        assert_eq!(
+            outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
+            "5"
+        );
+        assert_eq!(outputs.get("p").unwrap().as_integer(), Some(5));
+
+        // Negative hint value does not fail on local backend (which ignores it)
+        let evaluated = evaluator
+            .evaluate_task(
+                document,
+                document
+                    .local_task_by_name("negative_hint_ignored_on_local")
+                    .unwrap(),
+                TaskInputs::default(),
+                &root_dir.path().join("runs-negative"),
+            )
+            .await
+            .unwrap();
+        let outputs = evaluated.into_outputs().unwrap();
+        assert_eq!(
+            outputs.get("cmd").unwrap().as_string().unwrap().as_str(),
+            "-2"
+        );
+        assert_eq!(outputs.get("p").unwrap().as_integer(), Some(-2));
+    }
+
+    #[tokio::test]
+    async fn preemptions_accumulate_across_max_retries_attempts() {
+        struct PreemptionTrackingBackend {
+            seen_prior_preemptions: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+            scripted: &'static [(u64, i32)],
+        }
+
+        impl TaskExecutionBackend for PreemptionTrackingBackend {
+            fn name(&self) -> &'static str {
+                "scripted-preemption"
+            }
+
+            fn constraints(
+                &self,
+                _inputs: &TaskInputs,
+                _requirements: &Object,
+                _image_overrides: &ContainerImageOverrides,
+                _hints: &Object,
+            ) -> Result<TaskExecutionConstraints> {
+                Ok(TaskExecutionConstraints {
+                    sources: Vec::new(),
+                    cpu: 1.0,
+                    memory: 1024 * 1024,
+                    gpu: Vec::new(),
+                    fpga: Vec::new(),
+                    disks: Default::default(),
+                })
+            }
+
+            fn execute<'a>(
+                &'a self,
+                request: &'a ExecuteTaskRequest<'a>,
+            ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
+                async move {
+                    let index = {
+                        let mut seen = self.seen_prior_preemptions.lock().unwrap();
+                        let index = seen.len();
+                        seen.push(request.preemptions);
+                        index
+                    };
+                    let (preemptions, exit_code) = self.scripted[index];
+
+                    let work_dir = request.work_dir();
+                    let stdout = request.stdout_path();
+                    let stderr = request.stderr_path();
+                    fs::create_dir_all(&work_dir)?;
+                    fs::write(&stdout, "")?;
+                    fs::write(&stderr, "")?;
+
+                    Ok(Some(TaskExecutionResult {
+                        execution_name_override: None,
+                        image: None,
+                        exit_code,
+                        work_dir: EvaluationPath::from_local_path(work_dir),
+                        stdout: PrimitiveValue::new_file(
+                            stdout
+                                .into_os_string()
+                                .into_string()
+                                .expect("path should be UTF-8"),
+                        )
+                        .into(),
+                        stderr: PrimitiveValue::new_file(
+                            stderr
+                                .into_os_string()
+                                .into_string()
+                                .expect("path should be UTF-8"),
+                        )
+                        .into(),
+                        preemptions,
+                    }))
+                }
+                .boxed()
+            }
+        }
+
+        const SOURCE: &str = r#"
+version 1.4
+
+task test {
+    command <<<true>>>
+
+    output {
+        Int attempt = task.attempt
+        Int p = task.preemptible
+    }
+
+    requirements {
+        max_retries: 2
+    }
+
+    hints {
+        preemptible: 3
+    }
+}
+"#;
+
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let backend = Box::new(PreemptionTrackingBackend {
+            seen_prior_preemptions: seen.clone(),
+            // Attempt 0: 1 preemption, then exit 1 (consumes retry 1 of 2)
+            // Attempt 1: 2 preemptions, then exit 1 (consumes retry 2 of 2)
+            // Attempt 2: 0 preemptions, exit 0 (succeeds)
+            scripted: &[(1, 1), (2, 1), (0, 0)],
+        });
+        let engine = Engine::new_with_backend(Config::local(), NotImplementedHttpClient, backend)
+            .await
+            .unwrap();
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let (evaluated, _events) = evaluate_task_with_engine(engine, root_dir.path(), SOURCE).await;
+        assert_eq!(evaluated.exit_code(), 0);
+
+        // Cumulative preemptions observed at the start of each attempt:
+        // attempt 0 -> 0, attempt 1 -> 1, attempt 2 -> 3
+        assert_eq!(*seen.lock().unwrap(), vec![0, 1, 3]);
+
+        let outputs = evaluated.into_outputs().unwrap();
+        assert_eq!(outputs.get("attempt").unwrap().as_integer(), Some(2));
+        assert_eq!(outputs.get("p").unwrap().as_integer(), Some(3));
     }
 }

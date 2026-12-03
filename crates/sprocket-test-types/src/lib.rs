@@ -77,14 +77,13 @@ pub struct DocumentTests {
 
 impl DocumentTests {
     /// Attempt to parse a [`DocumentTests`] from a YAML source string.
-    pub fn parse(source: &str) -> Result<(Self, Diagnostics), Diagnostics> {
+    pub fn parse(source: &str, diagnostics: &mut Diagnostics) -> Option<Self> {
         #[derive(Debug, Deserialize)]
         #[serde(transparent)]
         struct RawDocumentTests {
             pub targets: IndexMap<Spanned<String>, Vec<Spanned<RawTestDefinition>>>,
         }
 
-        let mut diagnostics = Diagnostics::default();
         let raw: RawDocumentTests = match serde_saphyr::from_str(source) {
             Ok(map) => map,
             Err(_e) => {
@@ -94,7 +93,7 @@ impl DocumentTests {
                     "expected test document to be a YAML mapping from target names to test \
                      definitions",
                 ));
-                return Err(diagnostics);
+                return None;
             }
         };
 
@@ -112,33 +111,26 @@ impl DocumentTests {
                     .name
                     .as_ref()
                     .map(|name| name.value.clone());
-                match TestDefinition::parse(definition_val) {
-                    Ok(test_definition) => {
-                        // SAFETY: The parse would fail if no name was provided
-                        let name_span = name_span.unwrap();
-                        if definition_names.insert(name_span.clone()) {
-                            parsed_definitions.push(test_definition);
-                        } else {
-                            diagnostics.add(duplicate_test_definition(
-                                definition_names
-                                    .get(&name_span)
-                                    .expect("just verified it exists"),
-                                &name_span,
-                            ));
-                        }
+                if let Some(test_definition) = TestDefinition::parse(definition_val, diagnostics) {
+                    // SAFETY: The parse would fail if no name was provided
+                    let name_span = name_span.unwrap();
+                    if definition_names.insert(name_span.clone()) {
+                        parsed_definitions.push(test_definition);
+                    } else {
+                        diagnostics.add(duplicate_test_definition(
+                            definition_names
+                                .get(&name_span)
+                                .expect("just verified it exists"),
+                            &name_span,
+                        ));
                     }
-                    Err(e) => diagnostics.extend(e),
                 }
             }
 
             document_tests.targets.insert(target, parsed_definitions);
         }
 
-        if diagnostics.has_errors() {
-            Err(diagnostics)
-        } else {
-            Ok((document_tests, diagnostics))
-        }
+        Some(document_tests)
     }
 
     /// Validate the test definition against the associated WDL document.
@@ -209,9 +201,7 @@ spanned_fields! {
 impl TestDefinition {
     /// Attempt to parse a [`TestDefinition`] within the given callable
     /// `target`.
-    fn parse(raw: Spanned<RawTestDefinition>) -> Result<Self, Diagnostics> {
-        let mut diagnostics = Diagnostics::default();
-
+    fn parse(raw: Spanned<RawTestDefinition>, diagnostics: &mut Diagnostics) -> Option<Self> {
         let parsed_name = match raw.0.value.name {
             Some(raw_name) => {
                 let Value::String(name) = raw_name.value.0.value else {
@@ -219,7 +209,7 @@ impl TestDefinition {
                         Diagnostic::error("`name` must be a string")
                             .with_highlight(convert_yaml_span(raw_name.value.0.defined.span())),
                     );
-                    return Err(diagnostics);
+                    return None;
                 };
                 Some(Spanned(serde_saphyr::Spanned {
                     value: name,
@@ -250,18 +240,12 @@ impl TestDefinition {
             },
             None => InputMatrix::default(),
         };
-        let parsed_assertions = {
-            match raw.0.value.assertions {
-                Some(assertions) => match Assertions::parse(assertions.value) {
-                    Ok(assertions) => assertions,
-                    Err(d) => {
-                        diagnostics.extend(d);
-                        Assertions::default()
-                    }
-                },
-                _ => Assertions::default(),
-            }
-        };
+        let parsed_assertions = raw
+            .0
+            .value
+            .assertions
+            .map(|assertions| Assertions::parse(assertions.value, diagnostics))
+            .unwrap_or_default();
 
         for (unknown, _) in raw.0.value.unknown_fields {
             diagnostics.add(unknown_field(unknown.0.defined.span(), &unknown.0.value));
@@ -272,19 +256,15 @@ impl TestDefinition {
                 Diagnostic::error("missing required field `name`")
                     .with_highlight(convert_yaml_span(raw.0.defined.span())),
             );
-            return Err(diagnostics);
+            return None;
         };
 
-        if diagnostics.is_empty() {
-            Ok(Self {
-                name,
-                tags: parsed_tags,
-                inputs: parsed_inputs,
-                assertions: parsed_assertions,
-            })
-        } else {
-            Err(diagnostics)
-        }
+        Some(Self {
+            name,
+            tags: parsed_tags,
+            inputs: parsed_inputs,
+            assertions: parsed_assertions,
+        })
     }
 }
 
@@ -324,7 +304,7 @@ mod tests {
             current_schema_pretty,
             json_schema().trim(),
             "The `sprocket test` schema at `{}` is out of date! Update it with the output of \
-             `sprocket dev test schema`.",
+             `sprocket test schema`.",
             json_schema_path().display()
         );
     }

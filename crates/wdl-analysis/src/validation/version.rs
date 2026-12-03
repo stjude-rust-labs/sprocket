@@ -6,6 +6,7 @@ use wdl_ast::Diagnostic;
 use wdl_ast::Span;
 use wdl_ast::SupportedVersion;
 use wdl_ast::v1;
+use wdl_ast::v1::Exclamation;
 use wdl_ast::v1::Exponentiation;
 use wdl_ast::v1::Expr;
 use wdl_ast::v1::HintsKeyword;
@@ -81,6 +82,14 @@ fn env_var_requirement(span: Span) -> Diagnostic {
         .with_highlight(span)
 }
 
+/// Creates a "prefixed integer literal requirement" diagnostic.
+fn prefixed_integer_requirement(kind: &str, prefix: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "use of {kind} (`{prefix}`) integer literal requires WDL version 1.1 or later"
+    ))
+    .with_highlight(span)
+}
+
 /// Creates a deprecation warning for a deprecated version feature flag.
 fn deprecated_version_feature_flag(flag_name: &str, span: Span) -> Diagnostic {
     Diagnostic::warning(format!(
@@ -113,6 +122,16 @@ fn symbolic_path_requires_wdl_1_4(span: Span) -> Diagnostic {
 fn from_selection_requires_wdl_1_4(span: Span) -> Diagnostic {
     Diagnostic::error("use of a `from` selection clause requires WDL version 1.4")
         .with_highlight(span)
+}
+
+/// Creates an "unwrap operator requirement" diagnostic.
+fn unwrap_requirement(span: Span) -> Diagnostic {
+    Diagnostic::error("use of the unwrap operator requires WDL version 1.4").with_highlight(span)
+}
+
+/// Creates a "validation block requires WDL 1.4" diagnostic.
+fn validation_block_requires_wdl_1_4(span: Span) -> Diagnostic {
+    Diagnostic::error("use of a `validation` block requires WDL version 1.4").with_highlight(span)
 }
 
 /// Tracks the state of a deprecated version feature flag.
@@ -227,6 +246,23 @@ impl Visitor for VersionVisitor {
         }
     }
 
+    fn validation_block(
+        &mut self,
+        diagnostics: &mut Diagnostics,
+        reason: VisitReason,
+        block: &v1::ValidationBlock,
+    ) {
+        if reason == VisitReason::Exit {
+            return;
+        }
+
+        if let Some(version) = self.version
+            && version < SupportedVersion::V1(V1::Four)
+        {
+            diagnostics.add(validation_block_requires_wdl_1_4(block.keyword().span()));
+        }
+    }
+
     fn requirements_section(
         &mut self,
         diagnostics: &mut Diagnostics,
@@ -307,11 +343,37 @@ impl Visitor for VersionVisitor {
                             .span(),
                     ));
                 }
+                Expr::Unwrap(e) if version < SupportedVersion::V1(V1::Four) => {
+                    diagnostics.add(unwrap_requirement(
+                        e.token::<Exclamation<_>>()
+                            .expect("should have operator")
+                            .span(),
+                    ));
+                }
                 v1::Expr::Literal(v1::LiteralExpr::String(s))
                     if version < SupportedVersion::V1(V1::Two)
                         && s.kind() == v1::LiteralStringKind::Multiline =>
                 {
                     diagnostics.add(multiline_string_requirement(s.span()));
+                }
+                v1::Expr::Literal(v1::LiteralExpr::Integer(i))
+                    if version < SupportedVersion::V1(V1::One) =>
+                {
+                    let token = i.integer();
+                    let text = token.text();
+                    if text.starts_with("0o") || text.starts_with("0O") {
+                        diagnostics.add(prefixed_integer_requirement(
+                            "an octal",
+                            "0o",
+                            token.span(),
+                        ));
+                    } else if text.starts_with("0b") || text.starts_with("0B") {
+                        diagnostics.add(prefixed_integer_requirement(
+                            "a binary",
+                            "0b",
+                            token.span(),
+                        ));
+                    }
                 }
                 _ => {}
             }

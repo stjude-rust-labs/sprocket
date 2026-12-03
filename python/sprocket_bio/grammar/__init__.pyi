@@ -118,6 +118,7 @@ class SyntaxKind:
     TASK_KEYWORD: SyntaxKind
     THEN_KEYWORD: SyntaxKind
     TRUE_KEYWORD: SyntaxKind
+    VALIDATION_KEYWORD: SyntaxKind
     VERSION_KEYWORD: SyntaxKind
     WORKFLOW_KEYWORD: SyntaxKind
     DIRECTORY_TYPE_KEYWORD: SyntaxKind
@@ -170,6 +171,8 @@ class SyntaxKind:
     BOUND_DECL_NODE: SyntaxKind
     INPUT_SECTION_NODE: SyntaxKind
     OUTPUT_SECTION_NODE: SyntaxKind
+    VALIDATION_BLOCK_NODE: SyntaxKind
+    VALIDATION_CLAUSE_NODE: SyntaxKind
     COMMAND_SECTION_NODE: SyntaxKind
     REQUIREMENTS_SECTION_NODE: SyntaxKind
     REQUIREMENTS_ITEM_NODE: SyntaxKind
@@ -235,6 +238,7 @@ class SyntaxKind:
     CALL_EXPR_NODE: SyntaxKind
     INDEX_EXPR_NODE: SyntaxKind
     ACCESS_EXPR_NODE: SyntaxKind
+    UNWRAP_EXPR_NODE: SyntaxKind
     PLACEHOLDER_NODE: SyntaxKind
     PLACEHOLDER_SEP_OPTION_NODE: SyntaxKind
     PLACEHOLDER_DEFAULT_OPTION_NODE: SyntaxKind

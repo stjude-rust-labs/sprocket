@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+* The literal code for enums and structs now renders beneath their documentation content
+  ([#1465](https://github.com/stjude-rust-labs/sprocket/pull/1465)).
+
+## 0.18.1 - 2026-11-18
+
+## 0.18.0 - 2026-10-29
+
 ### Removed
 
 * Experimental `enable_doc_comments` field of `Config` now that doc comments are stable

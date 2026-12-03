@@ -84,8 +84,46 @@ pub struct Task {
     pub exit_status: Option<i32>,
     /// Error message if task failed.
     pub error: Option<String>,
+    /// The stable WDL call path shared by every attempt of the same call.
+    ///
+    /// `null` for tasks recorded before attempt attribution or observed only
+    /// through backend events.
+    pub call_id: Option<String>,
+    /// The 0-based execution attempt number within the call.
+    pub attempt: i64,
+    /// The resolved execution constraints for this attempt (container, cpu,
+    /// memory, gpu, fpga, disks).
+    ///
+    /// `null` when the attempt never reached a backend (e.g. served from the
+    /// call cache).
+    #[schema(value_type = Option<Object>)]
+    pub constraints: Option<serde_json::Value>,
+    /// Why this attempt was retried.
+    ///
+    /// Set on the attempt that failed; `null` when the attempt was not
+    /// retried.
+    #[schema(value_type = Option<Object>)]
+    pub retry_cause: Option<serde_json::Value>,
+    /// Resource utilization as a JSON object: memory and disk usage in bytes
+    /// and CPU time in milliseconds.
+    ///
+    /// CPU and memory come from native scheduler accounting, Docker sampling,
+    /// or a cgroup-v2 fallback for Swarm/TES without native usage. Cgroup
+    /// memory includes page cache; Docker samples exclude inactive file cache.
+    /// Local work-directory size is measured separately by the engine, not as a
+    /// disk high-water mark.
+    /// `null` when no source reports usage.
+    #[schema(value_type = Option<Object>)]
+    pub utilization: Option<serde_json::Value>,
     /// Timestamp when task was created.
     pub created_at: DateTime<Utc>,
+    /// Timestamp when the task was submitted to an execution backend.
+    pub submitted_at: Option<DateTime<Utc>>,
+    /// The ID the execution backend assigned to this attempt.
+    ///
+    /// The job ID for LSF and Slurm, or the task ID for TES. `null` for other
+    /// backends and for attempts that were never submitted.
+    pub external_id: Option<String>,
     /// Timestamp when task started executing.
     pub started_at: Option<DateTime<Utc>>,
     /// Timestamp when task reached terminal state.
@@ -100,11 +138,26 @@ impl From<crate::system::v1::db::Task> for Task {
             status: task.status,
             exit_status: task.exit_status,
             error: task.error,
+            call_id: task.call_id,
+            attempt: task.attempt,
+            constraints: parse_json_column(task.constraints),
+            retry_cause: parse_json_column(task.retry_cause),
+            utilization: parse_json_column(task.utilization),
             created_at: task.created_at,
+            submitted_at: task.submitted_at,
+            external_id: task.external_id,
             started_at: task.started_at,
             completed_at: task.completed_at,
         }
     }
+}
+
+/// Parses a JSON-encoded database column for an API response.
+///
+/// A value that fails to parse is surfaced as a JSON string rather than being
+/// silently dropped, so malformed rows remain visible to clients.
+fn parse_json_column(value: Option<String>) -> Option<serde_json::Value> {
+    value.map(|v| serde_json::from_str(&v).unwrap_or(serde_json::Value::String(v)))
 }
 
 /// The response for a "list tasks" query.
@@ -460,7 +513,10 @@ mod tests {
             attempt: 0,
             constraints: None,
             retry_cause: None,
+            utilization: None,
             created_at: now,
+            submitted_at: Some(now),
+            external_id: None,
             started_at: Some(now),
             completed_at: Some(now),
         }

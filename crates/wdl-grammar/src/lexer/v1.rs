@@ -303,6 +303,8 @@ pub enum Token {
     #[regex(r"[1-9][0-9]*")]
     #[regex(r"0[0-7]+")]
     #[regex(r"0[xX][0-9a-fA-F]+")]
+    #[regex(r"0[oO][0-7]+")]
+    #[regex(r"0[bB][01]+")]
     Integer,
 
     /// An identifier.
@@ -447,6 +449,9 @@ pub enum Token {
     /// The `true` keyword.
     #[token("true")]
     TrueKeyword,
+    /// The 1.4 `validation` keyword.
+    #[token("validation")]
+    ValidationKeyword,
     /// The `version` keyword.
     #[token("version")]
     VersionKeyword,
@@ -572,6 +577,7 @@ impl<'a> ParserToken<'a> for Token {
             Self::EnvKeyword => SyntaxKind::EnvKeyword,
             Self::FalseKeyword => SyntaxKind::FalseKeyword,
             Self::FromKeyword => SyntaxKind::FromKeyword,
+            Self::ValidationKeyword => SyntaxKind::ValidationKeyword,
             Self::HintsKeyword => SyntaxKind::HintsKeyword,
             Self::IfKeyword => SyntaxKind::IfKeyword,
             Self::InKeyword => SyntaxKind::InKeyword,
@@ -661,6 +667,7 @@ impl<'a> ParserToken<'a> for Token {
             Self::EnvKeyword => "`env` keyword",
             Self::FalseKeyword => "`false` keyword",
             Self::FromKeyword => "`from` keyword",
+            Self::ValidationKeyword => "`validation` keyword",
             Self::HintsKeyword => "`hints` keyword",
             Self::IfKeyword => "`if` keyword",
             Self::InKeyword => "`in` keyword",
@@ -916,7 +923,11 @@ mod tests {
 0777
 0x0
 0X0
-0x123456789ABCDEF"#,
+0x123456789ABCDEF
+0o755
+0O17
+0b1010
+0B1"#,
         );
         let tokens: Vec<_> = lexer.map(map).collect();
         assert_eq!(
@@ -940,6 +951,14 @@ mod tests {
                 (Ok(Integer), 38..41),
                 (Ok(Whitespace), 41..42),
                 (Ok(Integer), 42..59),
+                (Ok(Whitespace), 59..60),
+                (Ok(Integer), 60..65),
+                (Ok(Whitespace), 65..66),
+                (Ok(Integer), 66..70),
+                (Ok(Whitespace), 70..71),
+                (Ok(Integer), 71..77),
+                (Ok(Whitespace), 77..78),
+                (Ok(Integer), 78..81),
             ],
         );
     }
@@ -1434,7 +1453,8 @@ then
 true
 version
 workflow
-env"#,
+env
+validation"#,
         );
         let tokens: Vec<_> = lexer.map(map).collect();
         assert_eq!(
@@ -1518,6 +1538,8 @@ env"#,
                 (Ok(WorkflowKeyword), 235..243),
                 (Ok(Whitespace), 243..244),
                 (Ok(EnvKeyword), 244..247),
+                (Ok(Whitespace), 247..248),
+                (Ok(ValidationKeyword), 248..258),
             ],
         );
     }

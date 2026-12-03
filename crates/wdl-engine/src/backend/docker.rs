@@ -38,8 +38,10 @@ use super::TaskExecutionConstraints;
 use super::TaskExecutionResult;
 #[cfg(unix)]
 use crate::CLEANUP_TASK_NAME_PREFIX;
+use crate::ContainerImageOverrides;
 use crate::EvaluationPath;
 use crate::INITIAL_EXPECTED_NAMES;
+use crate::ImageSource;
 use crate::ONE_GIBIBYTE;
 use crate::Object;
 use crate::PrimitiveValue;
@@ -48,12 +50,13 @@ use crate::backend::ExecuteTaskRequest;
 use crate::backend::PullResults;
 use crate::backend::manager::ManagedTask;
 use crate::backend::manager::TaskManager;
+use crate::backend::usage;
+use crate::backend::usage::UsageEvents;
 use crate::config::Config;
 use crate::config::TaskResourceLimitBehavior;
 use crate::v1::DEFAULT_DISK_MOUNT_POINT;
 use crate::v1::hints;
 use crate::v1::requirements;
-use crate::v1::requirements::ImageSource;
 
 /// The guest working directory.
 const GUEST_WORK_DIR: &str = "/mnt/task/work";
@@ -152,6 +155,16 @@ impl ManagedTask for DockerTask<'_> {
     }
 
     async fn run(self) -> Result<Option<TaskExecutionResult>> {
+        let container_usage = self.backend.resources().use_service()
+            && self
+                .config
+                .backend()?
+                .as_docker()
+                .expect("backend should be Docker")
+                .cgroup_usage
+            && self.request.context.events().crankshaft().is_some();
+        let usage_dir = self.request.attempt_dir.join("usage");
+        let usage_path = usage_dir.join("recording");
         // Create the working directory
         let work_dir = self.request.work_dir();
         fs::create_dir_all(&work_dir).with_context(|| {
@@ -223,6 +236,24 @@ impl ManagedTask for DockerTask<'_> {
                 .build(),
         );
 
+        if container_usage {
+            fs::create_dir_all(&usage_dir).context("failed to create container usage directory")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&usage_dir, fs::Permissions::from_mode(0o770))
+                    .context("failed to set container usage directory permissions")?;
+            }
+            inputs.push(
+                Input::builder()
+                    .path("/mnt/task/usage")
+                    .contents(Contents::Path(usage_dir))
+                    .ty(InputType::Directory)
+                    .read_only(false)
+                    .build(),
+            );
+        }
+
         // Add an input for the command
         inputs.push(
             Input::builder()
@@ -280,8 +311,20 @@ impl ManagedTask for DockerTask<'_> {
                     .images(collect_applicable_sources(
                         &self.request.constraints.sources,
                     )?)?
-                    .program(&self.config.task.shell)
-                    .args([GUEST_COMMAND_PATH.to_string()])
+                    .program(if container_usage {
+                        usage::WRAPPER_SHELL
+                    } else {
+                        &self.config.task.shell
+                    })
+                    .args(if container_usage {
+                        usage::command_args(
+                            &self.config.task.shell,
+                            GUEST_COMMAND_PATH,
+                            "/mnt/task/usage/recording",
+                        )
+                    } else {
+                        vec![GUEST_COMMAND_PATH.to_string()]
+                    })
                     .work_dir(GUEST_WORK_DIR)
                     .env(self.request.env.clone())
                     .stdout(GUEST_STDOUT_PATH)
@@ -302,15 +345,22 @@ impl ManagedTask for DockerTask<'_> {
             .volumes(volumes)
             .build();
 
-        let results = match self
-            .backend
-            .run(
-                task,
-                self.request.context.events().crankshaft().cloned(),
-                self.request.context.cancellation().second().clone(),
-            )?
-            .await
-        {
+        let mut observed = container_usage.then(|| {
+            UsageEvents::new(
+                self.request.context.events().crankshaft(),
+                self.request.name,
+            )
+        });
+        let execution = self.backend.run(
+            task,
+            self.request.context.events().crankshaft().cloned(),
+            self.request.context.cancellation().second().clone(),
+        )?;
+        let results = match if let Some(observed) = &mut observed {
+            observed.run(execution).await
+        } else {
+            execution.await
+        } {
             Ok(results) => results,
             Err(TaskRunError::Canceled) => return Ok(None),
             Err(e) => return Err(explain_missing_bind_source(e.into())),
@@ -318,6 +368,15 @@ impl ManagedTask for DockerTask<'_> {
 
         assert_eq!(results.len(), 1, "there should only be one exit status");
         let result = results.into_iter().next().unwrap();
+
+        if let Some(observed) = &observed
+            && observed.needs_fallback()
+        {
+            match fs::read_to_string(&usage_path) {
+                Ok(contents) => observed.publish(&contents),
+                Err(error) => warn!("failed to read container usage recording: {error:#}"),
+            }
+        }
 
         Ok(Some(TaskExecutionResult {
             execution_name_override: None,
@@ -338,6 +397,7 @@ impl ManagedTask for DockerTask<'_> {
                     .expect("path should be UTF-8"),
             )
             .into(),
+            preemptions: 0,
         }))
     }
 }
@@ -440,7 +500,10 @@ fn collect_applicable_sources(sources: &[ImageSource]) -> anyhow::Result<Vec<Str
     let mut results = PullResults::default();
     for source in sources {
         match source {
-            ImageSource::Docker(s) => results.push(source.clone(), Ok(s.clone())),
+            ImageSource::Docker(s) => {
+                let s = s.strip_prefix(crate::DOCKER_PROTOCOL).unwrap_or(s);
+                results.push(source.clone(), Ok(s.to_string()));
+            }
             ImageSource::Library(_) | ImageSource::Oras(_) => {
                 let err = anyhow!(
                     "Docker backend does not support `{source:#}`; use a Docker registry image \
@@ -515,6 +578,7 @@ impl DockerBackend {
         let backend = docker::Backend::initialize_default_with(
             backend::docker::Config::builder()
                 .cleanup(backend_config.cleanup)
+                .maybe_resource_usage_interval(backend_config.resource_usage_interval)
                 .build(),
             names.clone(),
         )
@@ -565,9 +629,15 @@ impl TaskExecutionBackend for DockerBackend {
         &self,
         inputs: &TaskInputs,
         requirements: &Object,
+        image_overrides: &ContainerImageOverrides,
         hints: &Object,
     ) -> Result<TaskExecutionConstraints> {
-        let sources = requirements::container(inputs, requirements, &self.config.task.container);
+        let sources = requirements::container(
+            inputs,
+            requirements,
+            image_overrides,
+            &self.config.task.container,
+        )?;
 
         let mut cpu = requirements::cpu(inputs, requirements);
         if self.max_cpu < cpu {
@@ -851,6 +921,7 @@ mod tests {
             base_dir: &base_dir,
             attempt_dir: &attempt_dir,
             temp_dir: &temp_dir,
+            preemptions: 0,
         };
 
         let work_dir = request.work_dir();

@@ -9,6 +9,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Completion and definition requests support WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Fixed
+
+* `textDocument/definition` now resolves struct members and enum choices for structs and enums
+  brought into scope under an alias by a wildcard import, including when a local struct or enum
+  shadows the original name ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+
+## 0.25.2 - 2026-11-18
+
+## 0.25.1 - 2026-11-18
+
+### Added
+
+* Added support for the `textDocument/documentLink` request
+  ([#1381](https://github.com/stjude-rust-labs/sprocket/pull/1381)).
+* Added support for the `textDocument/prepareRename` request
+  ([#1388](https://github.com/stjude-rust-labs/sprocket/pull/1388)).
+
+### Fixed
+
+* `textDocument/documentSymbol` requests will now respect the configured fallback version
+  ([#1381](https://github.com/stjude-rust-labs/sprocket/pull/1381)).
+* `textDocument/definition` requests on re-exported structs/enums will now resolve the defining
+  document, rather than the exporting document
+  ([#1410](https://github.com/stjude-rust-labs/sprocket/pull/1410)).
+* `textDocument/definition` requests on imported task/workflow inputs and outputs will now resolve
+  the defining document ([#1414](https://github.com/stjude-rust-labs/sprocket/pull/1414)).
+
+## 0.25.0 - 2026-10-29
+
+### Added
+
 * Extended `textDocument/hover` to render preamble comments of import documents
   ([#1288](https://github.com/stjude-rust-labs/sprocket/pull/1288)).
 * Completion, hover, definition, reference, and call hierarchy requests support WDL 1.4

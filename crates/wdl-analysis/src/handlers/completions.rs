@@ -53,6 +53,8 @@ use wdl_ast::v1::TASK_FIELD_META;
 use wdl_ast::v1::TASK_FIELD_PARAMETER_META;
 use wdl_ast::v1::TASK_FIELDS;
 use wdl_ast::v1::TASK_HINT_KEYS;
+use wdl_ast::v1::TASK_HINT_PREEMPTIBLE;
+use wdl_ast::v1::TASK_REQUIREMENT_RETRY_ON_VALIDATION_FAILURE;
 use wdl_ast::v1::TaskDefinition;
 use wdl_ast::v1::WORKFLOW_HINT_KEYS;
 use wdl_ast::version::V1;
@@ -70,8 +72,8 @@ use crate::document::Callable;
 use crate::document::ScopeRef;
 use crate::document::TASK_VAR_NAME;
 use crate::graph::DocumentGraph;
-use crate::graph::ParseState;
 use crate::handlers::TypeEvalContext;
+use crate::handlers::common::ensure_analyzed;
 use crate::handlers::common::make_md_docs;
 use crate::handlers::common::position;
 use crate::handlers::common::position_to_offset;
@@ -111,20 +113,7 @@ pub fn completion(
     position: SourcePosition,
     encoding: SourcePositionEncoding,
 ) -> Result<Vec<CompletionItem>> {
-    let Some(index) = graph.get_index(document_uri) else {
-        bail!("document `{document_uri}` not found in graph")
-    };
-    let node = graph.get(index);
-    let (root, lines) = match node.parse_state() {
-        ParseState::Parsed { lines, root, .. } => {
-            (SyntaxNode::new_root(root.clone()), lines.clone())
-        }
-        _ => bail!("document `{uri}` has not been parsed", uri = document_uri),
-    };
-
-    let Some(document) = node.document() else {
-        bail!("document analysis data not available for {}", document_uri);
-    };
+    let (_, root, lines, document) = ensure_analyzed(graph, document_uri)?;
 
     let offset = position_to_offset(&lines, position, encoding)?;
     let token = root.token_at_offset(offset).left_biased();
@@ -186,7 +175,7 @@ pub fn completion(
         add_member_access_completions(document, &parent, &mut items)?;
     } else {
         let mut visited_kinds = IndexSet::new();
-        let mut current = Some(parent);
+        let mut current = Some(parent.clone());
         while let Some(node) = current {
             if visited_kinds.insert(node.kind()) {
                 add_snippet_completions(document, &node, &mut items);
@@ -256,6 +245,20 @@ pub fn completion(
                 SyntaxKind::WorkflowHintsSectionNode => {
                     add_workflow_hints_key_completions(&mut items);
                     break;
+                }
+
+                SyntaxKind::InputSectionNode | SyntaxKind::OutputSectionNode => {
+                    // Only suggest a `validation` block when directly within
+                    // the section (e.g. not within a declaration)
+                    if node == parent && document.version() >= Some(SupportedVersion::V1(V1::Four))
+                    {
+                        add_keyword_completions(
+                            &TokenSet::new(&[Token::ValidationKeyword as u8]),
+                            &mut items,
+                        );
+                    }
+
+                    current = node.parent();
                 }
 
                 SyntaxKind::RootNode => {
@@ -877,6 +880,12 @@ fn add_requirements_key_completions(
     items: &mut Vec<CompletionItem>,
 ) {
     for (key, desc) in REQUIREMENTS_KEY {
+        if *key == TASK_REQUIREMENT_RETRY_ON_VALIDATION_FAILURE
+            && !version.is_some_and(|v| v >= SupportedVersion::V1(V1::Four))
+        {
+            continue;
+        }
+
         let ty = version
             .and_then(|v| task_requirement_types(v, key))
             .map(|types| {
@@ -903,6 +912,12 @@ fn add_task_hints_key_completions(
     items: &mut Vec<CompletionItem>,
 ) {
     for (key, desc) in TASK_HINT_KEYS {
+        if *key == TASK_HINT_PREEMPTIBLE
+            && !version.is_some_and(|v| v >= SupportedVersion::V1(V1::Four))
+        {
+            continue;
+        }
+
         let ty = version
             .and_then(|v| task_hint_types(v, key, false))
             .map(|types| {

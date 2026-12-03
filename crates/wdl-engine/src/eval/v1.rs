@@ -2,6 +2,7 @@
 
 mod expr;
 mod task;
+mod validation;
 mod validators;
 mod workflow;
 
@@ -30,6 +31,8 @@ use wdl_ast::version::V1;
 
 use super::CancellationContext;
 use super::Events;
+use crate::Coercible;
+use crate::ContainerImageOverrides;
 use crate::Engine;
 use crate::EngineEvent;
 use crate::EvaluationHttpClient;
@@ -90,6 +93,10 @@ struct EvaluatorInner {
     regex_cache: Mutex<LruCache<String, Result<Regex, regex::Error>>>,
     /// The digest calculator to use for files and directories.
     digests: DigestCalculator,
+    /// Container image overrides.
+    ///
+    /// See [`ContainerImageOverrides`].
+    image_overrides: Arc<ContainerImageOverrides>,
 }
 
 /// Represents a WDL 1.x evaluator.
@@ -110,7 +117,12 @@ pub struct Evaluator(Arc<EvaluatorInner>);
 impl Evaluator {
     /// Constructs a new evaluator with the given engine, events, and
     /// cancellation context.
-    pub(crate) fn new(engine: &Engine, events: Events, cancellation: CancellationContext) -> Self {
+    pub(crate) fn new(
+        engine: &Engine,
+        events: Events,
+        cancellation: CancellationContext,
+        image_overrides: ContainerImageOverrides,
+    ) -> Self {
         let http_client = EvaluationHttpClient::new(engine, &events);
 
         let digests = DigestCalculator::new(
@@ -137,9 +149,15 @@ impl Evaluator {
                         .expect("expected a non-zero regex cache capacity"),
                 )),
                 digests,
+                image_overrides: Arc::new(image_overrides),
             }
             .into(),
         )
+    }
+
+    /// Gets the [`ContainerImageOverrides`] associated with the evaluator.
+    fn image_overrides(&self) -> &ContainerImageOverrides {
+        &self.0.image_overrides
     }
 
     /// Gets the [`Engine`] associated with the evaluator.
@@ -215,6 +233,17 @@ impl Evaluator {
         }
     }
 
+    /// Notifies of the disk space used by a task execution attempt's work
+    /// directory.
+    fn notify_task_disk_usage(&self, name: &str, disk_used: u64) {
+        if let Some(sender) = &self.0.events.engine {
+            let _ = sender.send(EngineEvent::TaskDiskUsage {
+                name: name.to_string(),
+                disk_used,
+            });
+        }
+    }
+
     /// Notifies that a task execution attempt failed and is being retried.
     fn notify_task_retrying(&self, prior_name: &str, next_name: &str, cause: RetryCause) {
         if let Some(sender) = &self.0.events.engine {
@@ -244,29 +273,7 @@ impl Evaluator {
             .expect("failed to lock choice cache");
         cache
             .get_or_insert_ref(&cache_key, || {
-                let e = document
-                    .enum_by_name(enum_name)
-                    .ok_or(unknown_enum(enum_name))?;
-
-                // SAFETY: we can assume that any type associated with an
-                // [`Enum`] entry is an [`EnumType`] at this
-                // point in analysis.
-                let ty = e.ty().unwrap().as_enum().unwrap();
-
-                let choice = e
-                    .definition()
-                    .choices()
-                    .find(|choice| choice.name().text() == choice_name)
-                    .ok_or(unknown_enum_choice(ty.name(), choice_name))?;
-
-                if let Some(value_expr) = choice.value() {
-                    // SAFETY: see the panic notice for this function.
-                    Ok(expr::parse_constant_value(ty.inner_value_type(), &value_expr).unwrap())
-                } else {
-                    // NOTE: when no expression is provided, the default is the
-                    // choice name as a string.
-                    Ok(Value::Primitive(PrimitiveValue::new_string(choice_name)))
-                }
+                resolve_enum_choice_value(document, enum_name, choice_name)
             })
             .clone()
     }
@@ -285,4 +292,44 @@ impl Evaluator {
             .get_or_insert_ref(pattern, || Regex::new(pattern))
             .clone()
     }
+}
+
+/// Resolves the constant value for the given choice name of an enum in
+/// `document`.
+pub(crate) fn resolve_enum_choice_value(
+    document: &Document,
+    enum_name: &str,
+    choice_name: &str,
+) -> Result<Value, Diagnostic> {
+    let e = document
+        .enum_by_name(enum_name)
+        .ok_or(unknown_enum(enum_name))?;
+
+    // SAFETY: we can assume that any type associated with an
+    // [`Enum`] entry is an [`EnumType`] at this
+    // point in analysis.
+    let ty = e.ty().unwrap().as_enum().unwrap();
+
+    let choice = e
+        .definition()
+        .choices()
+        .find(|choice| choice.name().text() == choice_name)
+        .ok_or(unknown_enum_choice(ty.name(), choice_name))?;
+
+    let value = match choice.value() {
+        Some(value_expr) => expr::parse_constant_value(ty.inner_value_type(), &value_expr),
+        // NOTE: when no expression is provided, the default is the
+        // choice name as a string.
+        None => Value::Primitive(PrimitiveValue::new_string(choice_name))
+            .coerce(None, ty.inner_value_type())
+            .ok(),
+    };
+
+    value.ok_or_else(|| {
+        Diagnostic::error(format!(
+            "the value of choice `{choice_name}` in enum `{name}` cannot be coerced to {inner:#}",
+            name = ty.name(),
+            inner = ty.inner_value_type()
+        ))
+    })
 }
