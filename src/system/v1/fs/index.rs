@@ -35,7 +35,7 @@ const TEMP_LINK_SUFFIX: &str = ".tmp";
 
 /// The name of the lock file, in the root of an output directory, that
 /// serializes changes to the index.
-const INDEX_LOCK_FILE_NAME: &str = ".index.lock";
+pub const INDEX_LOCK_FILE_NAME: &str = ".index.lock";
 
 /// An error encountered while validating a user-supplied index path.
 #[derive(Debug, Error)]

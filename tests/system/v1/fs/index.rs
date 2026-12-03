@@ -12,6 +12,7 @@ use sprocket::system::v1::fs::FileSystemLock;
 use sprocket::system::v1::fs::IndexPath;
 use sprocket::system::v1::fs::OutputDirectory;
 use sprocket::system::v1::fs::create_index_entries;
+use sprocket::system::v1::fs::index::INDEX_LOCK_FILE_NAME;
 use sqlx::SqlitePool;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -843,8 +844,9 @@ async fn create_index_waits_for_index_lock_only(pool: SqlitePool) -> Result<()> 
     let outputs = Outputs::default();
 
     // Index creation does not wait for the lock that run setup holds
-    let _setup_lock = FileSystemLock::acquire(output_dir.root())?;
-    let index_lock = FileSystemLock::acquire_file(output_dir.root().join(".index.lock")).await?;
+    let _setup_lock = FileSystemLock::acquire(output_dir.root()).await?;
+    let index_lock =
+        FileSystemLock::acquire_file(output_dir.root().join(INDEX_LOCK_FILE_NAME)).await?;
 
     let yak = index_path("yak");
     let indexing = create_index_entries(&db, run_id, &run_dir, &yak, &outputs);
