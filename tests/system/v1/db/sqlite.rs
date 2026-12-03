@@ -840,6 +840,39 @@ async fn list_latest_index_entries(pool: SqlitePool) {
 }
 
 #[sqlx::test]
+async fn list_latest_index_entries_breaks_timestamp_ties(pool: SqlitePool) {
+    let db = SqliteDatabase::from_pool(pool.clone()).await.unwrap();
+
+    let session_id = Uuid::new_v4();
+    db.create_session(session_id, SprocketCommand::Run, "test_user")
+        .await
+        .unwrap();
+
+    let run_id = Uuid::new_v4();
+    db.create_run(run_id, session_id, "test", "/test.wdl", Some("task"), "{}")
+        .await
+        .unwrap();
+
+    // `created_at` has a resolution of one second, so entries created within
+    // the same second share a timestamp
+    for target in ["./runs/first/output.txt", "./runs/second/output.txt"] {
+        sqlx::query(
+            "insert into index_log (run_id, link_path, target_path, created_at) select r.id, \
+             './index/yak/output.txt', ?, '2026-01-01 00:00:00' from runs r where r.uuid = ?",
+        )
+        .bind(target)
+        .bind(run_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let latest_entries = db.list_latest_index_entries().await.unwrap();
+    assert_eq!(latest_entries.len(), 1);
+    assert_eq!(latest_entries[0].target_path, "./runs/second/output.txt");
+}
+
+#[sqlx::test]
 async fn duplicate_session_id(pool: SqlitePool) {
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
 
