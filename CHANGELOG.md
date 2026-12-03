@@ -57,6 +57,9 @@ Rust library do not; executable compatibility is defined by the
   [`openwdl/wdl#788`](https://github.com/openwdl/wdl/pull/788). Paths passed to an imported task or
   workflow are no longer resolved against the imported document
   ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
+* The module cache directory will now default to `<CACHE DIR>/sprocket/modules` or
+  `./.sprocket/cache/modules`, rather than `<CONFIG DIR>/sprocket/cache/modules`
+  ([#1464](https://github.com/stjude-rust-labs/sprocket/pull/1464)).
 
 ### Fixed
 
