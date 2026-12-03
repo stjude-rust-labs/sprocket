@@ -84,9 +84,9 @@ Rust library do not; executable compatibility is defined by the
 * Concurrent runs that share an output directory no longer fail with `database is locked` while
   creating session, run, and index records; these writes now retry
   ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
-* Concurrent runs that index to the same name no longer fail while replacing index symlinks or
-  leave a symlink that disagrees with the database; runs now take turns updating the index, and
-  each symlink is created under a temporary name and renamed into place
+* Concurrent runs that index to the same name no longer fail while replacing index symlinks or leave
+  a symlink that disagrees with the database; runs now take turns updating the index, and each
+  symlink is created under a temporary name and renamed into place
   ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
 
 ## 0.34.1 - 2026-11-18
