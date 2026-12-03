@@ -9,7 +9,6 @@ use std::str::FromStr;
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::anyhow;
-use anyhow::bail;
 use thiserror::Error;
 use uuid::Uuid;
 use wdl::engine::Outputs;
@@ -23,6 +22,14 @@ use crate::system::v1::fs::RunDirectory;
 
 /// Files to always symlink from execution directory to index directory.
 const DEFAULT_SYMLINK_FILES: &[&str] = &["outputs.json"];
+
+/// The prefix of the temporary name that a symlink is created under before it
+/// is renamed into place.
+const TEMP_LINK_PREFIX: &str = ".sprocket-";
+
+/// The suffix of the temporary name that a symlink is created under before it
+/// is renamed into place.
+const TEMP_LINK_SUFFIX: &str = ".tmp";
 
 /// An error encountered while validating a user-supplied index path.
 #[derive(Debug, Error)]
@@ -92,27 +99,14 @@ impl fmt::Display for IndexPath {
 /// Create or replace a symlink using relative paths for portability.
 ///
 /// The symlink is created under a temporary name in the same directory and
-/// then renamed over `link`. Concurrent runs that index to the same name
-/// therefore replace each other's symlinks instead of failing because the link
-/// was created or removed between checking for it and replacing it.
+/// then renamed over `link`, so `link` always refers to either the old target
+/// or the new one.
 ///
 /// Fails if `link` exists and is not a symlink.
 pub fn create_or_resymlink(link: &Path, target: &Path) -> Result<()> {
-    if let Ok(metadata) = std::fs::symlink_metadata(link)
-        && !metadata.file_type().is_symlink()
-    {
-        bail!(
-            "cannot create symlink `{link}`: the path exists and is not a symlink",
-            link = link.display()
-        );
-    }
-
     let link_parent = link
         .parent()
         .ok_or_else(|| anyhow!("link path `{}` has no parent directory", link.display()))?;
-    let link_name = link
-        .file_name()
-        .ok_or_else(|| anyhow!("link path `{}` has no file name", link.display()))?;
 
     let relative_target = pathdiff::diff_paths(target, link_parent).ok_or_else(|| {
         anyhow!(
@@ -122,10 +116,12 @@ pub fn create_or_resymlink(link: &Path, target: &Path) -> Result<()> {
         )
     })?;
 
-    let mut temp_name = std::ffi::OsString::from(".");
-    temp_name.push(link_name);
-    temp_name.push(format!(".{}.tmp", Uuid::new_v4().simple()));
-    let temp = link_parent.join(temp_name);
+    // The temporary name does not include the link's name so that it stays
+    // within file name length limits
+    let temp = link_parent.join(format!(
+        "{TEMP_LINK_PREFIX}{uuid}{TEMP_LINK_SUFFIX}",
+        uuid = Uuid::new_v4().simple()
+    ));
 
     create_symlink(&relative_target, target, &temp).map_err(|e| {
         anyhow!(
@@ -136,17 +132,28 @@ pub fn create_or_resymlink(link: &Path, target: &Path) -> Result<()> {
         )
     })?;
 
-    if let Err(e) = replace_symlink(&temp, link) {
+    // Check right before the rename to leave as little time as possible for a
+    // regular file to replace the link
+    let result = match std::fs::symlink_metadata(link) {
+        Ok(metadata) if !metadata.file_type().is_symlink() => Err(anyhow!(
+            "cannot create symlink `{link}`: the path exists and is not a symlink",
+            link = link.display()
+        )),
+        _ => replace_symlink(&temp, link).map_err(|e| {
+            anyhow!(
+                "failed to replace symlink `{}` -> `{}` ({})",
+                link.display(),
+                relative_target.display(),
+                e
+            )
+        }),
+    };
+
+    if result.is_err() {
         let _ = remove_symlink(&temp);
-        bail!(
-            "failed to replace symlink `{}` -> `{}` ({})",
-            link.display(),
-            relative_target.display(),
-            e
-        );
     }
 
-    Ok(())
+    result
 }
 
 /// Creates a symlink at `link` that points to `relative_target`.
@@ -180,7 +187,13 @@ fn replace_symlink(from: &Path, to: &Path) -> std::io::Result<()> {
         Ok(()) => Ok(()),
         Err(e) => match std::fs::symlink_metadata(to) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                remove_symlink(to)?;
+                match remove_symlink(to) {
+                    Ok(()) => {}
+                    // Another process removed the symlink first
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+
                 std::fs::rename(from, to)
             }
             _ => Err(e),
@@ -574,6 +587,19 @@ mod tests {
         assert!(error.to_string().contains("is not a symlink"), "{error}");
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "existing");
         assert_eq!(entry_names(dir.path()), ["link.txt", "target.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_supports_long_link_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "target").unwrap();
+
+        // Most file systems limit file names to 255 bytes
+        let link = dir.path().join("a".repeat(250));
+        create_or_resymlink(&link, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "target");
     }
 
     #[cfg(unix)]
