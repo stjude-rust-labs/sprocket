@@ -1114,6 +1114,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
                             .expect("path should be UTF-8"),
                     )
                         .into(),
+                    preemptions: 0,
                 }))
             };
 
