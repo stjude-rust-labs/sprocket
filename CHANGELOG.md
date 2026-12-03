@@ -38,6 +38,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* Bumped the default severity of `StructOverMap` from `off` to `note`
+  ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
 * The TES backend now tracks preemptions cumulatively across all attempts of a task (including
   `max_retries` retries) when applying the `preemptible` hint across all WDL versions, including
   pre-1.4 documents ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
