@@ -82,9 +82,9 @@ pub(crate) fn isolated_home(base: &Path, name: &str) -> PathBuf {
 pub(crate) fn use_home(command: &mut Command, home: &Path) {
     // Also override the config root so home-isolated tests keep their own trust
     // store under `$HOME/.config/sprocket` and cache under
-    // `$HOME/.cache/sprocket`. This re-sets the `SPROCKET_CONFIG_ROOT` set in
-    // `sprocket_with_global_args`; a later `.env` for the same key overrides
-    // the earlier one for `std::process::Command`.
+    // `$HOME/.cache/sprocket`. This re-sets the `SPROCKET_CONFIG_ROOT` and
+    // `SPROCKET_CACHE_ROOT` set in `sprocket_with_global_args`; a later `.env`
+    // for the same key overrides the earlier one for `std::process::Command`.
     command
         .env("HOME", home)
         .env("USERPROFILE", home)
