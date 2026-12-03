@@ -153,6 +153,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hexadecimal, octal, and binary forms, and reject legacy octal forms (e.g. `0755`) and non-finite
   values, per [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791). WDL 1.0 behavior is
   unchanged ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
+* The local backend runs each task in its own process group, so a terminal Ctrl+C reaches only
+  Sprocket. On Unix, canceling a task kills its whole process group, including child processes
+  ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Fixed
 

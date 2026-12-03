@@ -111,6 +111,10 @@ Rust library do not; executable compatibility is defined by the
   `backends.<name>.resource_usage_metadata = true`. It reads supported `TaskLog.metadata` keys,
   including Planetary's sampled Kubernetes working-set memory and cumulative CPU time
   ([#1263](https://github.com/stjude-rust-labs/sprocket/pull/1263)).
+* `sprocket server` shuts down gracefully on SIGINT or SIGTERM. It stops taking runs and cancels the
+  ones in progress in two stages, following `failure_mode`, so they end `canceled`. Set
+  `server.shutdown_timeout_minutes` to cancel running tasks after a deadline. `GET /api/v1/info`
+  reports the shutdown `state` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Changed
 
@@ -137,6 +141,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* The server opens its database at paths that contain `?` or `#`, such as canonical Windows paths
+  that start with `\\?\` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 * `test.enable_custom_assertions` is assigned a proper `false` default instead of being a required
   config entry ([#1343](https://github.com/stjude-rust-labs/sprocket/pull/1343)).
 * `read_json` now rejects files with trailing content after the JSON value
