@@ -5,7 +5,6 @@ import {
     cut,
     grep,  # explanation for grep
 } from openwdl/csvkit
-
 import {
     Foo,
     # explanation for Bar

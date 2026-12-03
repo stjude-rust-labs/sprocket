@@ -362,6 +362,9 @@ pub struct Postprocessor {
 
     /// The delimiter to use when "fitting" a potential split.
     fit_delimiter: Option<Rc<String>>,
+
+    /// The depth level of nested fit or split blocks being processed.
+    fit_or_split_depth: usize,
 }
 
 impl Postprocessor {
@@ -443,6 +446,7 @@ impl Postprocessor {
                 self.position = LinePosition::MiddleOfLine;
             }
             PreToken::Trivia(trivia) => match trivia {
+                Trivia::BlankLine if self.fit_or_split_depth > 0 => {}
                 Trivia::BlankLine => match self.line_spacing_policy {
                     TriviaBlankLineSpacingPolicy::Always => {
                         self.blank_line(stream);
@@ -516,6 +520,7 @@ impl Postprocessor {
                 fit_delimiter,
                 split_end_line,
             } => {
+                self.fit_or_split_depth += 1;
                 if self.fit_potential_splits {
                     stream.push(PostToken::Literal(fit_start));
                     self.fit_delimiter = Some(fit_delimiter);
@@ -553,6 +558,7 @@ impl Postprocessor {
                     }
                 }
                 self.fit_delimiter = None;
+                self.fit_or_split_depth = self.fit_or_split_depth.saturating_sub(1);
             }
         }
     }

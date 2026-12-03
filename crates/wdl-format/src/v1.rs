@@ -154,6 +154,10 @@ pub fn format_ast(element: &FormatElement, stream: &mut TokenStream<PreToken>, c
                 .expect("import statement");
             import_sort_key(stmt)
         });
+        // Only remove separating blanks when imports are being sorted.
+        // Otherwise, allow users to delimit groups of imports with trivial
+        // blanklines if they wish.
+        stream.ignore_separating_blanks();
     }
 
     let mut trailing_comments = None;

@@ -349,6 +349,7 @@ pub fn format_requirements_section(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
+    stream.allow_blank_lines();
     let mut children = element.children().expect("requirements section children");
 
     let requirements_keyword = children.next().expect("requirements keyword");
@@ -394,6 +395,7 @@ pub fn format_requirements_section(
     stream.end_line();
     (&close_brace.expect("requirements close brace")).write(stream, config);
     stream.end_line();
+    stream.ignore_separating_blanks();
 }
 
 /// Formats a [`TaskHintsItem`](wdl_ast::v1::TaskHintsItem).
@@ -458,6 +460,7 @@ pub fn format_runtime_section(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
+    stream.allow_blank_lines();
     let mut children = element.children().expect("runtime section children");
 
     let runtime_keyword = children.next().expect("runtime keyword");
@@ -500,6 +503,7 @@ pub fn format_runtime_section(
     stream.end_line();
     (&close_brace.expect("runtime close brace")).write(stream, config);
     stream.end_line();
+    stream.ignore_separating_blanks();
 }
 
 /// Formats a [`TaskHintsSection`](wdl_ast::v1::TaskHintsSection).
@@ -512,6 +516,7 @@ pub fn format_task_hints_section(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
+    stream.allow_blank_lines();
     let mut children = element.children().expect("task hints section children");
 
     let hints_keyword = children.next().expect("hints keyword");
@@ -554,4 +559,5 @@ pub fn format_task_hints_section(
     stream.end_line();
     (&close_brace.expect("task hints close brace")).write(stream, config);
     stream.end_line();
+    stream.ignore_separating_blanks();
 }

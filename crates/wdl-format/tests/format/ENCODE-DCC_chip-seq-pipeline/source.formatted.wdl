@@ -2757,6 +2757,7 @@ task pool_ta {
         memory: '8 GB'
         time: 4
         disks: 'local-disk 100 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -2938,6 +2939,7 @@ task count_signal_track {
         memory: '${mem_gb} GB'
         time: 4
         disks: 'local-disk 50 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3106,6 +3108,7 @@ task macs2_signal_track {
         time: time_hr
         disks: 'local-disk ${disk_gb} SSD'
         preemptible: 0
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3275,6 +3278,7 @@ task reproducibility {
         memory: '4 GB'
         time: 4
         disks: 'local-disk 50 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3560,6 +3564,7 @@ task rounded_mean {
         memory: '2 GB'
         time: 4
         disks: 'local-disk 10 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
@@ -3587,6 +3592,7 @@ task raise_exception {
         memory: '2 GB'
         time: 4
         disks: 'local-disk 10 SSD'
+
         docker: runtime_environment.docker
         singularity: runtime_environment.singularity
         conda: runtime_environment.conda
