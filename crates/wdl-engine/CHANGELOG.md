@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
+  ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the WDL 1.4 `exists` function from
   [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780), which checks whether a local or
   remote file or directory exists ([#1386](https://github.com/stjude-rust-labs/sprocket/pull/1386)).
@@ -19,9 +23,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797). Leading and trailing whitespace is
   ignored and invalid values produce evaluation errors. Input validation reports invalid values
   eagerly ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added evaluation of WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778). Every clause is evaluated in source
+  order; a clause's message is only evaluated when its condition is `false`, and evaluation errors
+  are recorded as failures for that clause. All failures are reported in a single error. Input
+  validation runs after inputs are evaluated and before any other task or workflow work. A task that
+  fails input validation makes no execution attempt and is not retried. Task output validation runs
+  after each successful execution and is retried, up to `max_retries`, with the new
+  `RetryCause::OutputValidationFailed` cause; a result that fails output validation is never written
+  to the call cache, and a cached result that fails it is re-executed. Setting the new
+  `retry_on_validation_failure` requirement (default `true`) to `false` fails a task on its first
+  output validation failure without affecting retries for unacceptable exit codes; its value is
+  available as `task.retry_on_validation_failure` and `task.previous.retry_on_validation_failure`.
+  Workflow output validation runs before the workflow's outputs are written
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
+* The TES backend now tracks preemptions cumulatively across all attempts of a task (including
+  `max_retries` retries) when applying the `preemptible` hint across all WDL versions, including
+  pre-1.4 documents ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Implemented the workflow `File` evaluation context from
   [`openwdl/wdl#788`](https://github.com/openwdl/wdl/pull/788) for all WDL versions. A relative
   `File` or `Directory` path in a workflow is now resolved, at the point of coercion, against the
@@ -38,6 +59,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `read_int`, `read_float`, and `read_boolean` now read the entire file and coerce its trimmed
   contents, per [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* For tasks with an input `validation` block, `EngineEvent::TaskInitializing` for the first attempt
+  (and any `EngineEvent::TaskLocalizing` event for inputs localized during input evaluation) is now
+  emitted after the task's inputs are evaluated and validated
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Fixed
 
@@ -128,6 +153,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hexadecimal, octal, and binary forms, and reject legacy octal forms (e.g. `0755`) and non-finite
   values, per [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791). WDL 1.0 behavior is
   unchanged ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
+* The local backend runs each task in its own process group, so a terminal Ctrl+C reaches only
+  Sprocket. On Unix, canceling a task kills its whole process group, including child processes
+  ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Fixed
 

@@ -163,7 +163,7 @@ impl Struct {
         let meta_markup = self
             .meta
             .render_remaining(&[DESCRIPTION_KEY])
-            .map_or_else(|| html! {}, |markup| html! { (markup) });
+            .map(|markup| html! { (markup) });
 
         let mut hero = DeclarationHero::new("Struct", name, self.meta.render_description(false))
             .kind_class("text-brand-pink-400")
@@ -178,11 +178,14 @@ impl Struct {
             @if let Some(body) = self.meta.render_authored_body(assets) {
                 (body)
             }
-            div class="main__section" {
-                (meta_markup)
+            @if let Some(meta) = meta_markup {
+                div class="main__section" {
+                    (meta)
+                }
             }
             (members)
             div class="main__section" {
+                h2 id="definition" class="main__section-header py-2" { "Definition" }
                 sprocket-code language="wdl" copyable expandable line-numbers {
                     (self.definition)
                 }
