@@ -395,7 +395,7 @@
               "severity": "note"
             },
             "StructOverMap": {
-              "severity": "off"
+              "severity": "note"
             }
           }
         }
@@ -801,7 +801,7 @@
           "description": "The `StructOverMap` rule.",
           "$ref": "#/$defs/StructOverMapConfig",
           "default": {
-            "severity": "off"
+            "severity": "note"
           }
         }
       },
@@ -1618,7 +1618,7 @@
         "severity": {
           "description": "The severity of the rule's diagnostics: `off`, `note` or `warning`.",
           "$ref": "#/$defs/RuleSeverity",
-          "default": "off"
+          "default": "note"
         }
       },
       "additionalProperties": false

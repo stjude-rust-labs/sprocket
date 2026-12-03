@@ -192,7 +192,7 @@ keywords = ["TODO"]
 severity = "note"
 
 [check.rules.StructOverMap]
-severity = "off"
+severity = "note"
 
 [analyzer]
 lint = false
