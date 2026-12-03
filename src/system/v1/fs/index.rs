@@ -11,7 +11,6 @@ use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::anyhow;
 use thiserror::Error;
-use tokio::task::spawn_blocking;
 use uuid::Uuid;
 use wdl::engine::Outputs;
 use wdl::engine::PrimitiveValue;
@@ -33,6 +32,10 @@ const TEMP_LINK_PREFIX: &str = ".sprocket-";
 /// The suffix of the temporary name that a symlink is created under before it
 /// is renamed into place.
 const TEMP_LINK_SUFFIX: &str = ".tmp";
+
+/// The name of the lock file, in the root of an output directory, that
+/// serializes changes to the index.
+const INDEX_LOCK_FILE_NAME: &str = ".index.lock";
 
 /// An error encountered while validating a user-supplied index path.
 #[derive(Debug, Error)]
@@ -210,26 +213,26 @@ fn remove_symlink(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
 }
 
-/// Acquires the lock on an output directory before changing its index.
+/// Acquires the lock on the index of an output directory before changing it.
 ///
 /// An index symlink and its database entry are written separately, so
 /// concurrent runs that index to the same name must take turns or the latest
 /// database entry may not match the symlink.
 ///
-/// Waiting for the lock blocks, so it happens on a blocking thread.
+/// This lock is separate from the one that run setup holds, so new runs do not
+/// wait for index updates. Waiting does not block the thread, so an interrupt
+/// can stop it.
 async fn lock_index(output_dir: &OutputDirectory) -> Result<FileSystemLock> {
-    let root = output_dir.root().to_path_buf();
-    spawn_blocking(move || FileSystemLock::acquire(root))
+    FileSystemLock::acquire_file(output_dir.root().join(INDEX_LOCK_FILE_NAME))
         .await
-        .context("output directory lock task panicked")?
-        .context("failed to acquire lock on output directory")
+        .context("failed to acquire lock on the index")
 }
 
 /// Removes temporary symlinks that were left in `dir` when a process exited
 /// between creating a temporary symlink and renaming it into place.
 ///
-/// The caller must hold the output directory lock so that no other process is
-/// in the middle of replacing a symlink in `dir`.
+/// The caller must hold the index lock so that no other process is in the
+/// middle of replacing a symlink in `dir`.
 fn remove_abandoned_temp_links(dir: &Path) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,

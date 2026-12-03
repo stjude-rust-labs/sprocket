@@ -1382,8 +1382,8 @@ async fn setup_run_context(
     // operations across concurrent processes (e.g., database creation,
     // directory structure initialization, and symlink management).
     //
-    // NOTE: this lock is released once setup completes. Creating index
-    // entries after a run succeeds acquires it again.
+    // NOTE: this lock covers setup only. Creating index entries after a run
+    // succeeds takes a separate lock so that new runs do not wait for it.
     let _lock = FileSystemLock::acquire(output_dir.root())
         .context("failed to acquire lock on output directory")?;
 

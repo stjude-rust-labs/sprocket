@@ -817,7 +817,7 @@ async fn create_index_skips_outputs_outside_of_output_directory(pool: SqlitePool
 }
 
 #[sqlx::test]
-async fn create_index_waits_for_output_directory_lock(pool: SqlitePool) -> Result<()> {
+async fn create_index_waits_for_index_lock_only(pool: SqlitePool) -> Result<()> {
     let temp = TempDir::new()?;
     let output_dir = OutputDirectory::new(temp.path());
     let db = SqliteDatabase::from_pool(pool).await?;
@@ -841,20 +841,23 @@ async fn create_index_waits_for_output_directory_lock(pool: SqlitePool) -> Resul
     fs::write(run_dir.outputs_file(), "{}")?;
 
     let outputs = Outputs::default();
-    let lock = FileSystemLock::acquire(output_dir.root())?;
+
+    // Index creation does not wait for the lock that run setup holds
+    let _setup_lock = FileSystemLock::acquire(output_dir.root())?;
+    let index_lock = FileSystemLock::acquire_file(output_dir.root().join(".index.lock")).await?;
 
     let yak = index_path("yak");
     let indexing = create_index_entries(&db, run_id, &run_dir, &yak, &outputs);
     tokio::pin!(indexing);
 
-    // Indexing cannot start while another process holds the lock
+    // Indexing cannot start while another process holds the index lock
     let result = tokio::time::timeout(Duration::from_millis(250), &mut indexing).await;
     assert!(result.is_err(), "indexing finished while the lock was held");
     let index_dir = output_dir.index_dir(&yak);
     assert!(!index_dir.exists());
 
-    drop(lock);
-    indexing.await?;
+    drop(index_lock);
+    tokio::time::timeout(Duration::from_secs(10), indexing).await??;
     assert!(index_dir.join("outputs.json").is_symlink());
 
     Ok(())
