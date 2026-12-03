@@ -120,7 +120,7 @@ impl Enum {
         let meta_markup = self
             .meta
             .render_remaining(&[DESCRIPTION_KEY])
-            .map_or_else(|| html! {}, |markup| html! { (markup) });
+            .map(|markup| html! { (markup) });
 
         let definition = self.definition.display(None);
         let mut hero = DeclarationHero::new("Enum", name, self.meta.render_description(false))
@@ -136,11 +136,14 @@ impl Enum {
             @if let Some(body) = self.meta.render_authored_body(assets) {
                 (body)
             }
-            div class="main__section" {
-                (meta_markup)
+            @if let Some(meta) = meta_markup {
+                div class="main__section" {
+                    (meta)
+                }
             }
             (choices)
             div class="main__section" {
+                h2 id="definition" class="main__section-header py-2" { "Definition" }
                 sprocket-code language="wdl" copyable expandable line-numbers {
                     (definition)
                 }
