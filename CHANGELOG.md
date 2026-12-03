@@ -70,6 +70,21 @@ Rust library do not; executable compatibility is defined by the
   or `import { ... } from`, including renamed and re-exported tasks, and lists nested call inputs in
   a stable order ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
 
+### Fixed
+
+* Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is
+  unresponsive (e.g., on CephFS): cached images are used without taking a file lock, images are
+  pulled to a temporary file and atomically moved into the cache, file lock acquisition no longer
+  blocks async runtime threads, `sacct`, `scancel`, `bjobs`, and `bkill` time out after five
+  minutes, and warnings are emitted for slow lock acquisition and job submission
+  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* Fixed call cache lookups and updates stalling on network file systems (e.g., CephFS) when many
+  runs share a call cache: call cache entries are now written to a temporary file and atomically
+  renamed into place, and are read without taking a file lock
+  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
+  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+
 ## 0.34.1 - 2026-11-18
 
 ### Security Fix
