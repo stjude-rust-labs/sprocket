@@ -71,7 +71,7 @@ impl Rule for StructOverMap {
     fn explanation(&self) -> &'static str {
         "In cases where arbitrary key-value storage isn't necessary, `struct`s can be leveraged to \
          provide clearer semantics and better validation.\n\nOf course, there are many valid use \
-         cases for `Map[String, ...]` (e.g. environment variables). Expect many false positives."
+         cases for `Map[String, ...]` (e.g. environment variables or indexing on dynamic values)."
     }
 
     fn examples(&self) -> &'static [Example] {
