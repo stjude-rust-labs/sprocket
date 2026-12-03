@@ -59,8 +59,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
-* `sprocket format` ignores blank lines within "fit or split blocks" (e.g. if-then-else constructs)
-  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
+  member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
   recognized fields instead of silently skipping it and exiting successfully
   ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).

@@ -164,9 +164,8 @@ pub fn format_workflow_definition(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
-    let mut children = element.children().expect("workflow definition children");
-
     stream.ignore_separating_blanks();
+    let mut children = element.children().expect("workflow definition children");
 
     let workflow_keyword = children.next().expect("workflow keyword");
     assert_eq!(
@@ -240,13 +239,15 @@ pub fn format_workflow_definition(
         for child in body {
             child.write(stream, config);
         }
-        stream.ignore_separating_blanks();
         if !body_empty {
             stream.blank_line();
         }
+        // stream.ignore_separating_blanks();
 
+        // stream.allow_blank_lines();
         write_sections(&output_sections, stream, config);
         write_sections(&hints_sections, stream, config);
+        stream.ignore_separating_blanks();
 
         stream
             .trim_while(|t| matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine)));

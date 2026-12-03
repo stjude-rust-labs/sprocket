@@ -24,9 +24,8 @@ pub fn format_task_definition(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
-    let mut children = element.children().expect("task definition children");
-
     stream.ignore_separating_blanks();
+    let mut children = element.children().expect("task definition children");
 
     let task_keyword = children.next().expect("task keyword");
     assert_eq!(task_keyword.element().kind(), SyntaxKind::TaskKeyword);
@@ -99,6 +98,9 @@ pub fn format_task_definition(
 
         write_sections(&meta_sections, stream, config);
         write_sections(&parameter_meta_sections, stream, config);
+        if !config.sort_inputs {
+            stream.allow_blank_lines();
+        }
         write_sections(&input_sections, stream, config);
 
         stream.allow_blank_lines();
@@ -106,15 +108,17 @@ pub fn format_task_definition(
         for child in body {
             child.write(stream, config);
         }
-        stream.ignore_separating_blanks();
         if !body_empty {
             stream.blank_line();
         }
+        stream.ignore_separating_blanks();
 
         write_sections(&command_sections, stream, config);
+        stream.allow_blank_lines();
         write_sections(&output_sections, stream, config);
         write_sections(&requirements_or_runtime_sections, stream, config);
         write_sections(&hints_sections, stream, config);
+        stream.ignore_separating_blanks();
 
         stream
             .trim_while(|t| matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine)));
@@ -127,14 +131,25 @@ pub fn format_task_definition(
         let mut first_written = false;
         for child in children {
             match child.element().kind() {
-                SyntaxKind::InputSectionNode
-                | SyntaxKind::MetadataSectionNode
-                | SyntaxKind::ParameterMetadataSectionNode
-                | SyntaxKind::CommandSectionNode
-                | SyntaxKind::OutputSectionNode
+                SyntaxKind::OutputSectionNode
                 | SyntaxKind::RequirementsSectionNode
                 | SyntaxKind::RuntimeSectionNode
                 | SyntaxKind::TaskHintsSectionNode => {
+                    stream.allow_blank_lines();
+                    if first_written {
+                        stream.trim_while(|t| {
+                            matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine))
+                        });
+                        stream.blank_line();
+                    }
+                    (&child).write(stream, config);
+                    stream.blank_line();
+                    stream.ignore_separating_blanks();
+                }
+                SyntaxKind::InputSectionNode
+                | SyntaxKind::MetadataSectionNode
+                | SyntaxKind::ParameterMetadataSectionNode
+                | SyntaxKind::CommandSectionNode => {
                     if first_written {
                         stream.trim_while(|t| {
                             matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine))
@@ -349,7 +364,6 @@ pub fn format_requirements_section(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
-    stream.allow_blank_lines();
     let mut children = element.children().expect("requirements section children");
 
     let requirements_keyword = children.next().expect("requirements keyword");
@@ -395,7 +409,6 @@ pub fn format_requirements_section(
     stream.end_line();
     (&close_brace.expect("requirements close brace")).write(stream, config);
     stream.end_line();
-    stream.ignore_separating_blanks();
 }
 
 /// Formats a [`TaskHintsItem`](wdl_ast::v1::TaskHintsItem).
@@ -460,7 +473,6 @@ pub fn format_runtime_section(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
-    stream.allow_blank_lines();
     let mut children = element.children().expect("runtime section children");
 
     let runtime_keyword = children.next().expect("runtime keyword");
@@ -503,7 +515,6 @@ pub fn format_runtime_section(
     stream.end_line();
     (&close_brace.expect("runtime close brace")).write(stream, config);
     stream.end_line();
-    stream.ignore_separating_blanks();
 }
 
 /// Formats a [`TaskHintsSection`](wdl_ast::v1::TaskHintsSection).
@@ -516,7 +527,6 @@ pub fn format_task_hints_section(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
-    stream.allow_blank_lines();
     let mut children = element.children().expect("task hints section children");
 
     let hints_keyword = children.next().expect("hints keyword");
@@ -559,5 +569,4 @@ pub fn format_task_hints_section(
     stream.end_line();
     (&close_brace.expect("task hints close brace")).write(stream, config);
     stream.end_line();
-    stream.ignore_separating_blanks();
 }
