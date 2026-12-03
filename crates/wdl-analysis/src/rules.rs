@@ -11,8 +11,8 @@ use wdl_grammar::SyntaxKind;
 use crate::RuleMap;
 
 /// All rule IDs sorted alphabetically.
-pub static ALL_RULE_IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let mut ids: Vec<String> = rules().iter().map(|r| r.id().to_string()).collect();
+pub static ALL_RULE_IDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut ids: Vec<&'static str> = rules().iter().map(|r| r.id()).collect();
     ids.sort();
     ids
 });
