@@ -2,11 +2,13 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Result;
 use sprocket::system::v1::db::Database;
 use sprocket::system::v1::db::SprocketCommand;
 use sprocket::system::v1::db::SqliteDatabase;
+use sprocket::system::v1::fs::FileSystemLock;
 use sprocket::system::v1::fs::IndexPath;
 use sprocket::system::v1::fs::OutputDirectory;
 use sprocket::system::v1::fs::create_index_entries;
@@ -818,6 +820,50 @@ async fn create_index_skips_outputs_outside_of_output_directory(pool: SqlitePool
         normalize_path(&entries[0].link_path),
         "./index/yak/outputs.json"
     );
+
+    Ok(())
+}
+
+#[sqlx::test]
+async fn create_index_waits_for_output_directory_lock(pool: SqlitePool) -> Result<()> {
+    let temp = TempDir::new()?;
+    let output_dir = OutputDirectory::new(temp.path());
+    let db = SqliteDatabase::from_pool(pool).await?;
+
+    let session_id = Uuid::new_v4();
+    db.create_session(session_id, SprocketCommand::Run, "test_user")
+        .await?;
+
+    let run_id = Uuid::new_v4();
+    db.create_run(
+        run_id,
+        session_id,
+        "test",
+        "file://test.wdl",
+        Some("test_task"),
+        "{}",
+    )
+    .await?;
+
+    let run_dir = output_dir.ensure_workflow_run("test-workflow")?;
+    fs::write(run_dir.outputs_file(), "{}")?;
+
+    let outputs = Outputs::default();
+    let lock = FileSystemLock::acquire(output_dir.root())?;
+
+    let yak = index_path("yak");
+    let indexing = create_index_entries(&db, run_id, &run_dir, &yak, &outputs);
+    tokio::pin!(indexing);
+
+    // Indexing cannot start while another process holds the lock
+    let result = tokio::time::timeout(Duration::from_millis(250), &mut indexing).await;
+    assert!(result.is_err(), "indexing finished while the lock was held");
+    let index_dir = output_dir.index_dir(&yak);
+    assert!(!index_dir.exists());
+
+    drop(lock);
+    indexing.await?;
+    assert!(index_dir.join("outputs.json").is_symlink());
 
     Ok(())
 }

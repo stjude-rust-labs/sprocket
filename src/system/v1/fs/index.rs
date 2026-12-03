@@ -1,5 +1,6 @@
 //! Index creation and management for run outputs.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::Component;
 use std::path::Path;
@@ -10,6 +11,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::anyhow;
 use thiserror::Error;
+use tokio::task::spawn_blocking;
 use uuid::Uuid;
 use wdl::engine::Outputs;
 use wdl::engine::PrimitiveValue;
@@ -17,6 +19,7 @@ use wdl::engine::Value;
 
 use crate::system::v1::db::Database;
 use crate::system::v1::db::retry_on_lock;
+use crate::system::v1::fs::FileSystemLock;
 use crate::system::v1::fs::OutputDirectory;
 use crate::system::v1::fs::RunDirectory;
 
@@ -207,6 +210,59 @@ fn remove_symlink(path: &Path) -> std::io::Result<()> {
     std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
 }
 
+/// Acquires the lock on an output directory before changing its index.
+///
+/// An index symlink and its database entry are written separately, so
+/// concurrent runs that index to the same name must take turns or the latest
+/// database entry may not match the symlink.
+///
+/// Waiting for the lock blocks, so it happens on a blocking thread.
+async fn lock_index(output_dir: &OutputDirectory) -> Result<FileSystemLock> {
+    let root = output_dir.root().to_path_buf();
+    spawn_blocking(move || FileSystemLock::acquire(root))
+        .await
+        .context("output directory lock task panicked")?
+        .context("failed to acquire lock on output directory")
+}
+
+/// Removes temporary symlinks that were left in `dir` when a process exited
+/// between creating a temporary symlink and renaming it into place.
+///
+/// The caller must hold the output directory lock so that no other process is
+/// in the middle of replacing a symlink in `dir`.
+fn remove_abandoned_temp_links(dir: &Path) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(
+                "failed to read directory `{dir}` to remove temporary symlinks: {e}",
+                dir = dir.display()
+            );
+            return;
+        }
+    };
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_temp_name = name.to_str().is_some_and(|name| {
+            name.starts_with(TEMP_LINK_PREFIX) && name.ends_with(TEMP_LINK_SUFFIX)
+        });
+
+        // `DirEntry::file_type` does not follow symlinks
+        if !is_temp_name || !entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            continue;
+        }
+
+        let path = entry.path();
+        if let Err(e) = remove_symlink(&path) {
+            tracing::warn!(
+                "failed to remove temporary symlink `{path}`: {e}",
+                path = path.display()
+            );
+        }
+    }
+}
+
 /// Resolves a run output path to an absolute path.
 ///
 /// Relative paths are joined onto the run directory and symlinks within the
@@ -296,9 +352,13 @@ pub async fn create_index_entries(
         )
     })?;
 
+    let _lock = lock_index(&output_dir).await?;
+
     let index_dir = output_dir
         .ensure_index_dir(index_path)
         .map_err(|e| anyhow!("failed to create index directory for `{index_path}` ({e})"))?;
+
+    remove_abandoned_temp_links(&index_dir);
 
     let relative_index_dir = output_dir.make_relative_to(&index_dir).ok_or_else(|| {
         anyhow!(
@@ -419,9 +479,12 @@ fn resolve_recorded_path(root: &Path, recorded: &str) -> Option<PathBuf> {
 /// Entries that do not resolve within the output directory are reported and
 /// skipped.
 pub async fn rebuild_index(db: &dyn Database, output_directory: &OutputDirectory) -> Result<()> {
+    let _lock = lock_index(output_directory).await?;
+
     let entries = db.list_latest_index_entries().await?;
 
     let mut had_errors = false;
+    let mut cleaned_dirs = HashSet::new();
 
     for entry in entries {
         let index_path = PathBuf::from(&entry.link_path);
@@ -456,6 +519,12 @@ pub async fn rebuild_index(db: &dyn Database, output_directory: &OutputDirectory
             );
             had_errors = true;
             continue;
+        }
+
+        if let Some(parent) = link.parent()
+            && cleaned_dirs.insert(parent.to_path_buf())
+        {
+            remove_abandoned_temp_links(parent);
         }
 
         // Check if target exists
@@ -600,6 +669,29 @@ mod tests {
         let link = dir.path().join("a".repeat(250));
         create_or_resymlink(&link, &target).unwrap();
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "target");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removes_abandoned_temp_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "target").unwrap();
+
+        let index = dir.path().join("index");
+        std::fs::create_dir(&index).unwrap();
+        for name in [".sprocket-abandoned.tmp", ".sprocket-kept.txt", "out.txt"] {
+            std::os::unix::fs::symlink(&target, index.join(name)).unwrap();
+        }
+        std::fs::write(index.join(".sprocket-file.tmp"), "file").unwrap();
+
+        remove_abandoned_temp_links(&index);
+
+        // Only symlinks with a temporary name are removed
+        assert_eq!(
+            entry_names(&index),
+            [".sprocket-file.tmp", ".sprocket-kept.txt", "out.txt"]
+        );
     }
 
     #[cfg(unix)]

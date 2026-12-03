@@ -1382,11 +1382,8 @@ async fn setup_run_context(
     // operations across concurrent processes (e.g., database creation,
     // directory structure initialization, and symlink management).
     //
-    // NOTE: this lock covers setup only. Post-setup operations on shared
-    // state (e.g., index symlink creation in `set_run_success`) are not
-    // covered—concurrent processes indexing on the same name can still
-    // race on symlinks. This is acceptable because each parallel test
-    // uses a unique target name.
+    // NOTE: this lock is released once setup completes. Creating index
+    // entries after a run succeeds acquires it again.
     let _lock = FileSystemLock::acquire(output_dir.root())
         .context("failed to acquire lock on output directory")?;
 
