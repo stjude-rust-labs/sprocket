@@ -520,10 +520,6 @@ async fn create_index_replaces_older_index(pool: SqlitePool) -> Result<()> {
     let content = fs::read_to_string(index_dir.join("result.txt"))?;
     assert_eq!(content, "old result");
 
-    // Sleep to ensure different timestamp.
-    // SQLite `current_timestamp` has second precision.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-
     // Second workflow - should replace the index
     let run_id_2 = Uuid::new_v4();
     db.create_run(
@@ -714,10 +710,6 @@ async fn create_index_with_symlink_collision(pool: SqlitePool) -> Result<()> {
     let index_dir = output_dir.index_dir(&index_path("experiment"));
     let content = fs::read_to_string(index_dir.join("result.txt"))?;
     assert_eq!(content, "first workflow result");
-
-    // Sleep to ensure different timestamp.
-    // SQLite `current_timestamp` has second precision.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
 
     // Second workflow also with result.txt - should replace the symlink
     let run_id_2 = Uuid::new_v4();
