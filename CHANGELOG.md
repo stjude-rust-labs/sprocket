@@ -12,6 +12,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
+  only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
   [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
   [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811), gated by `feature_flags.wdl_1_4`
