@@ -433,7 +433,7 @@ impl RunnableExecutor {
             );
         }
 
-        let result = match analyze_wdl_document(
+        let analysis = analyze_wdl_document(
             &self.source,
             self.fallback_version,
             self.modules_config.clone(),
@@ -441,9 +441,21 @@ impl RunnableExecutor {
             self.no_ignore,
             self.report_mode,
             self.colorize,
-        )
-        .await
-        {
+        );
+        // Analysis runs no tasks, so the first cancel stops the run.
+        let canceled = self.cancellation.first().clone();
+        let result = tokio::select! {
+            biased;
+            _ = canceled.cancelled() => {
+                if let Err(e) = self.db.cancel_run(self.run_id, Utc::now()).await {
+                    tracing::error!("failed to record run cancellation: {e:#}");
+                }
+                self.runs.lock().await.remove(&self.run_id);
+                return;
+            }
+            result = analysis => result,
+        };
+        let result = match result {
             Ok(result) => result,
             Err(e) => {
                 tracing::error!(

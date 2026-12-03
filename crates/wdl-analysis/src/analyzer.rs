@@ -5,13 +5,11 @@ use std::fmt;
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::future::Future;
-use std::mem::ManuallyDrop;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::path::absolute;
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use anyhow::Context;
 use anyhow::Error;
@@ -417,15 +415,16 @@ impl IncrementalChange {
 /// individual parsing, resolution, and analysis of documents is performed
 /// across a thread pool.
 ///
-/// Note that dropping the analyzer is a blocking operation as it will wait for
-/// the queue thread to join.
+/// The analyzer downloads documents and materializes module imports on its own
+/// runtime, with one worker thread.
+///
+/// Dropping the analyzer doesn't wait for the queue thread. The thread exits
+/// once it finishes its current request.
 ///
 /// The type parameter is the context type passed to the progress callback.
 pub struct Analyzer<Context> {
     /// The sender for sending analysis requests to the queue.
-    sender: ManuallyDrop<mpsc::UnboundedSender<Request<Context>>>,
-    /// The join handle for the queue task.
-    handle: Option<JoinHandle<()>>,
+    sender: mpsc::UnboundedSender<Request<Context>>,
     /// The config to use during analysis.
     config: Config,
     /// The context used to resolve symbolic module imports.
@@ -606,12 +605,21 @@ where
     {
         let (tx, rx) = mpsc::unbounded_channel();
         let tokio = Handle::current();
+        let io = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("wdl-analysis-io")
+                .enable_all()
+                .build()
+                .expect("failed to create the analysis I/O runtime"),
+        );
         let inner_config = config.clone();
         let inner_resolution = resolution.clone();
-        let handle = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let queue = AnalysisQueue::new(
                 inner_config,
                 tokio,
+                io,
                 inner_resolution,
                 progress,
                 Arc::new(validator),
@@ -620,8 +628,7 @@ where
         });
 
         Self {
-            sender: ManuallyDrop::new(tx),
-            handle: Some(handle),
+            sender: tx,
             config,
             resolution,
         }
@@ -1455,15 +1462,6 @@ where
 impl Default for Analyzer<()> {
     fn default() -> Self {
         Self::new(Default::default(), |_, _, _, _| async {})
-    }
-}
-
-impl<C> Drop for Analyzer<C> {
-    fn drop(&mut self) {
-        unsafe { ManuallyDrop::drop(&mut self.sender) };
-        if let Some(handle) = self.handle.take() {
-            handle.join().unwrap();
-        }
     }
 }
 
@@ -2525,5 +2523,109 @@ workflow test {}
                 .map(|d| d.message())
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// Dropping an analyzer must not wait for an import download, which needs
+    /// the runtime that is running the drop.
+    #[tokio::test(flavor = "current_thread")]
+    async fn drop_during_download_does_not_block() {
+        use std::time::Duration;
+        use std::time::Instant;
+
+        // A server that accepts connections but never replies.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("should bind");
+        let addr = listener.local_addr().expect("should have an address");
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+
+        let dir = TempDir::new().expect("failed to create temporary directory");
+        let path = dir.path().join("main.wdl");
+        fs::write(
+            &path,
+            format!("version 1.1\n\nimport \"http://{addr}/x.wdl\"\n"),
+        )
+        .expect("failed to create test file");
+
+        let analyzer = Analyzer::default();
+        let analysis = async {
+            analyzer
+                .add_document(path_to_uri(&path).expect("should convert to URI"))
+                .await
+                .expect("should add document");
+            analyzer.analyze(()).await
+        };
+
+        // Give up once the download is in progress.
+        tokio::select! {
+            _ = analysis => panic!("analysis should still be downloading"),
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+
+        let start = Instant::now();
+        drop(analyzer);
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "drop took {:?}",
+            start.elapsed()
+        );
+    }
+
+    /// A download that outlives its analyzer must not need the caller's
+    /// runtime. If it did, it would panic once that runtime shut down, and a
+    /// panic on a Rayon thread aborts the process.
+    #[test]
+    fn download_survives_caller_runtime_shutdown() {
+        use std::time::Duration;
+
+        // A server that accepts connections but never replies. It runs on its
+        // own thread, so it outlives the runtime below.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("should bind");
+        let addr = listener.local_addr().expect("should have an address");
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for socket in listener.incoming() {
+                held.push(socket);
+            }
+        });
+
+        let dir = TempDir::new().expect("failed to create temporary directory");
+        let path = dir.path().join("main.wdl");
+        fs::write(
+            &path,
+            format!("version 1.1\n\nimport \"http://{addr}/x.wdl\"\n"),
+        )
+        .expect("failed to create test file");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("should build runtime");
+        runtime.block_on(async {
+            let analyzer = Analyzer::default();
+            let analysis = async {
+                analyzer
+                    .add_document(path_to_uri(&path).expect("should convert to URI"))
+                    .await
+                    .expect("should add document");
+                analyzer.analyze(()).await
+            };
+
+            // Give up once the download is in progress.
+            tokio::select! {
+                _ = analysis => panic!("analysis should still be downloading"),
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
+        });
+        drop(runtime);
+
+        // Without its own runtime, the download panics within a few seconds
+        // and the process aborts.
+        std::thread::sleep(Duration::from_secs(5));
     }
 }

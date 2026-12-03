@@ -41,6 +41,7 @@ use petgraph::Direction;
 use petgraph::graph::NodeIndex;
 use reqwest::Client;
 use tokio::runtime::Handle;
+use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tracing::debug;
@@ -545,8 +546,16 @@ pub struct AnalysisQueue<Progress, Context, Return> {
     graph: Arc<RwLock<DocumentGraph>>,
     /// The configuration to use.
     config: Config,
-    /// The handle to the tokio runtime for blocking on async tasks.
+    /// The handle to the caller's tokio runtime, used to wait for requests and
+    /// run progress callbacks.
     tokio: Handle,
+    /// The runtime used to download documents and materialize imports.
+    ///
+    /// The queue owns this runtime instead of using the caller's, so downloads
+    /// don't depend on the caller's threads. They keep working while the
+    /// caller's runtime is busy, and after it shuts down. Parse tasks hold a
+    /// reference, so the runtime lives until the last one finishes.
+    io: Arc<Runtime>,
     /// The HTTP client to use for fetching documents.
     client: Client,
     /// The module resolver used for resolving WDL module imports.
@@ -580,6 +589,7 @@ where
     pub fn new(
         config: Config,
         tokio: Handle,
+        io: Arc<Runtime>,
         resolution: crate::ResolutionContext,
         progress: Progress,
         validator: ValidatorFn,
@@ -594,6 +604,7 @@ where
             graph: Arc::new(RwLock::new(DocumentGraph::new(config.clone()))),
             config,
             tokio,
+            io,
             resolver,
             consumer_module,
             document_modules: ModuleRegistry::default(),
@@ -1396,7 +1407,7 @@ where
             let node = graph.get(index);
 
             if node.needs_parse() {
-                parse_result = node.parse(&self.tokio, &self.client);
+                parse_result = node.parse(self.io.handle(), &self.client);
             } else {
                 // Already parsed
                 return true;
@@ -1763,12 +1774,12 @@ where
     /// Spawns a parse task on a rayon thread.
     fn spawn_parse_task(&self, index: NodeIndex) -> RayonHandle<(NodeIndex, Result<ParseState>)> {
         let graph = self.graph.clone();
-        let tokio = self.tokio.clone();
+        let io = self.io.clone();
         let client = self.client.clone();
         RayonHandle::spawn(move || {
             let graph = graph.read();
             let node = graph.get(index);
-            let state = node.parse(&tokio, &client);
+            let state = node.parse(io.handle(), &client);
             (index, state)
         })
     }
@@ -1990,7 +2001,7 @@ where
         }))
         .buffer_unordered(MAX_CONCURRENT_MATERIALIZATIONS);
 
-        self.tokio
+        self.io
             .block_on(stream.collect::<Vec<MaterializeOutcome>>())
     }
 
