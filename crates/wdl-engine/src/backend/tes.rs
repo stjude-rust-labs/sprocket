@@ -887,20 +887,6 @@ mod tests {
                     .await;
             }
 
-            server
-                .mock("PUT", Matcher::Regex(r"^/outputs/.*$".to_string()))
-                .with_status(200)
-                .expect(0)
-                .create_async()
-                .await;
-
-            server
-                .mock("POST", Matcher::Regex(r"^/outputs/.*$".to_string()))
-                .with_status(200)
-                .expect(0)
-                .create_async()
-                .await;
-
             let config = toml_spanner::from_str::<Config>(&format!(
                 r#"
 backend = "tes"
@@ -1453,9 +1439,6 @@ cgroup_usage = false
             let outcome = tokio::time::timeout(Duration::from_secs(15), backend.execute(&request))
                 .await
                 .unwrap();
-            post.assert_async().await;
-            list.assert_async().await;
-            detail.assert_async().await;
 
             assert_eq!(
                 *observed_flags.lock().unwrap(),
@@ -1472,6 +1455,9 @@ cgroup_usage = false
                 "{}",
                 case.label
             );
+            post.assert_async().await;
+            list.assert_async().await;
+            detail.assert_async().await;
         }))
         .await;
     }
