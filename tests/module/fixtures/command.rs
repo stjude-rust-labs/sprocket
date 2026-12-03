@@ -26,9 +26,14 @@ pub(crate) fn sprocket(args: &[&str]) -> Command {
 /// out from under running commands.
 pub(crate) static SHARED_CONFIG_ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
 
+/// Same as [`SHARED_CONFIG_ROOT`], but for the cache directory.
+pub(crate) static SHARED_CACHE_ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
+
 pub(crate) fn sprocket_with_global_args(global_args: &[&str], args: &[&str]) -> Command {
     let config_root = SHARED_CONFIG_ROOT
         .get_or_init(|| tempfile::tempdir().expect("failed to create shared config root"));
+    let cache_root = SHARED_CACHE_ROOT
+        .get_or_init(|| tempfile::tempdir().expect("failed to create shared cache root"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_sprocket"));
     crate::common::configure_child_llvm_profile(&mut command);
     command
@@ -36,6 +41,7 @@ pub(crate) fn sprocket_with_global_args(global_args: &[&str], args: &[&str]) -> 
         .args(global_args)
         .args(args)
         .env("SPROCKET_CONFIG_ROOT", config_root.path())
+        .env("SPROCKET_CACHE_ROOT", cache_root.path())
         .env("RUST_LOG", "none")
         .env_remove("RUST_BACKTRACE");
     command
@@ -75,10 +81,14 @@ pub(crate) fn use_home(command: &mut Command, home: &Path) {
     // store and cache under `$HOME/.config/sprocket`. This re-sets the
     // `SPROCKET_CONFIG_ROOT` set in `sprocket_with_global_args`; a later `.env`
     // for the same key overrides the earlier one for `std::process::Command`.
-    command.env("HOME", home).env("USERPROFILE", home).env(
-        "SPROCKET_CONFIG_ROOT",
-        home.join(".config").join("sprocket"),
-    );
+    command
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env(
+            "SPROCKET_CONFIG_ROOT",
+            home.join(".config").join("sprocket"),
+        )
+        .env("SPROCKET_CACHE_ROOT", home.join(".cache").join("sprocket"));
 }
 
 #[cfg(test)]
