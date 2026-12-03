@@ -1530,7 +1530,6 @@ mod tests {
         use tempfile::TempDir;
         use wdl_analysis::Analyzer;
         use wdl_analysis::Config;
-        use wdl_analysis::FeatureFlags;
         use wdl_analysis::path_to_uri;
         use wdl_ast::Severity;
 
@@ -1584,8 +1583,7 @@ workflow disallowed {
         .expect("should write WDL source");
 
         let uri = path_to_uri(&wdl_path).expect("should convert path to URI");
-        let config = Config::default().with_feature_flags(FeatureFlags::default().with_wdl_1_4());
-        let analyzer = Analyzer::new(config, |(), _, _, _| async {});
+        let analyzer = Analyzer::new(Config::default(), |(), _, _, _| async {});
         analyzer
             .add_document(uri.clone())
             .await

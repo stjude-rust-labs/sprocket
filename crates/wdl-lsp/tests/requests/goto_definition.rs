@@ -118,11 +118,7 @@ async fn should_goto_imported_workflow_definition() {
 
 #[tokio::test]
 async fn should_goto_selected_imported_task_definition() {
-    let mut options = wdl_lsp::ServerOptions::default();
-    options.feature_flags = options.feature_flags.with_wdl_1_4();
-    let mut ctx = TestContextBuilder::new("goto_definition_selected")
-        .server_options(options)
-        .build();
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
     ctx.initialize().await;
 
     // Position of `add` in `call add`
@@ -142,11 +138,7 @@ async fn should_goto_selected_imported_task_definition() {
 
 #[tokio::test]
 async fn should_goto_selected_imported_workflow_definition() {
-    let mut options = wdl_lsp::ServerOptions::default();
-    options.feature_flags = options.feature_flags.with_wdl_1_4();
-    let mut ctx = TestContextBuilder::new("goto_definition_selected")
-        .server_options(options)
-        .build();
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
     ctx.initialize().await;
 
     // Position of `run` in `call run`
@@ -166,11 +158,7 @@ async fn should_goto_selected_imported_workflow_definition() {
 
 #[tokio::test]
 async fn should_goto_members_of_wildcard_reexported_aliases() {
-    let mut options = wdl_lsp::ServerOptions::default();
-    options.feature_flags = options.feature_flags.with_wdl_1_4();
-    let mut ctx = TestContextBuilder::new("goto_definition_selected")
-        .server_options(options)
-        .build();
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
     ctx.initialize().await;
 
     // Position of `identifier` in `rec.identifier`, where `rec` is an `Item`
@@ -205,11 +193,7 @@ async fn should_goto_members_of_wildcard_reexported_aliases() {
 
 #[tokio::test]
 async fn should_goto_aliased_imports_shadowed_by_local_definitions() {
-    let mut options = wdl_lsp::ServerOptions::default();
-    options.feature_flags = options.feature_flags.with_wdl_1_4();
-    let mut ctx = TestContextBuilder::new("goto_definition_selected")
-        .server_options(options)
-        .build();
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
     ctx.initialize().await;
 
     // (position in `shadow_source.wdl`, expected document, expected range)
@@ -681,11 +665,7 @@ async fn should_goto_transitive_structs_and_enums() {
 
 #[tokio::test]
 async fn should_goto_imported_runnable_parameters() {
-    let mut options = wdl_lsp::ServerOptions::default();
-    options.feature_flags = options.feature_flags.with_wdl_1_4();
-    let mut ctx = TestContextBuilder::new("goto_definition_selected")
-        .server_options(options)
-        .build();
+    let mut ctx = TestContextBuilder::new("goto_definition_selected").build();
     ctx.initialize().await;
 
     // Inputs
@@ -751,11 +731,7 @@ async fn should_goto_imported_runnable_parameters() {
 
 #[tokio::test]
 async fn should_goto_definition_from_validation_blocks() {
-    let mut options = wdl_lsp::ServerOptions::default();
-    options.feature_flags = options.feature_flags.with_wdl_1_4();
-    let mut ctx = TestContextBuilder::new("goto_definition_validation")
-        .server_options(options)
-        .build();
+    let mut ctx = TestContextBuilder::new("goto_definition_validation").build();
     ctx.initialize().await;
 
     for (position, expected) in [

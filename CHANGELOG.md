@@ -16,7 +16,7 @@ Rust library do not; executable compatibility is defined by the
   only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
   [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
-  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811), gated by `feature_flags.wdl_1_4`
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
   ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the Sprocket 1.x compatibility and deprecation policy
   ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
@@ -24,22 +24,25 @@ Rust library do not; executable compatibility is defined by the
   appends the selected task's or workflow's required inputs and their types to the help output
   ([#1086](https://github.com/stjude-rust-labs/sprocket/issues/1086)).
 * Added the WDL 1.4 `exists` function from
-  [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780), gated by `feature_flags.wdl_1_4`
+  [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780)
   ([#1386](https://github.com/stjude-rust-labs/sprocket/pull/1386)).
-* Added the experimental WDL 1.4 postfix unwrap operator (`x!`), which converts an optional value to
-  its non-optional type and fails if the value is `None`. This implements
-  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777) and requires
-  `feature_flags.wdl_1_4 = true` ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Added the WDL 1.4 postfix unwrap operator (`x!`), which converts an optional value to its
+  non-optional type and fails if the value is `None`. This implements
+  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777)
+  ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
 * WDL `String` values now coerce to `Int`, `Float`, and `Boolean`, per
   [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
 * Added support for WDL 1.4 input and output `validation` blocks from
-  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778), gated by `feature_flags.wdl_1_4`.
-  `sprocket dev server` metrics report the new `output_validation_failed` retry cause as "retried:
-  output validation failed" ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778). `sprocket dev server` metrics report
+  the new `output_validation_failed` retry cause as "retried: output validation failed"
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
+* WDL v1.4 is now enabled by default; the `wdl_1_4` feature flag is deprecated and will emit a
+  warning if explicitly set to `false`
+  ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
 * The TES backend now tracks preemptions cumulatively across all attempts of a task (including
   `max_retries` retries) when applying the `preemptible` hint across all WDL versions, including
   pre-1.4 documents ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
