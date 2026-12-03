@@ -15,10 +15,10 @@ pub(crate) fn sprocket(args: &[&str]) -> Command {
 /// A per-process temporary configuration root shared by every spawned
 /// `sprocket` command.
 ///
-/// The `sprocket` binary resolves its trust store and module cache under
-/// `SPROCKET_CONFIG_ROOT` (see `sprocket::config::config_root`). Pointing that
-/// at a fresh temporary directory keeps tests from touching (or racing on) the
-/// developer's or CI runner's real Sprocket config directory. Under nextest
+/// The `sprocket` binary resolves its trust store under
+/// `SPROCKET_CONFIG_ROOT` (see [`sprocket::config::config_root()`]). Pointing
+/// that at a fresh temporary directory keeps tests from touching (or racing on)
+/// the developer's or CI runner's real Sprocket config directory. Under nextest
 /// each test runs in its own process, so this yields full per-test isolation;
 /// under plain `cargo test` it is a single fresh directory per run, which is
 /// still strictly better than the real config directory. The `TempDir` is kept
@@ -27,6 +27,9 @@ pub(crate) fn sprocket(args: &[&str]) -> Command {
 pub(crate) static SHARED_CONFIG_ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
 
 /// Same as [`SHARED_CONFIG_ROOT`], but for the cache directory.
+///
+/// The `sprocket` binary resolves its cache under `SPROCKET_CACHE_ROOT` (see
+/// [`sprocket::config::cache_root()`]).
 pub(crate) static SHARED_CACHE_ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
 
 pub(crate) fn sprocket_with_global_args(global_args: &[&str], args: &[&str]) -> Command {
@@ -78,9 +81,10 @@ pub(crate) fn isolated_home(base: &Path, name: &str) -> PathBuf {
 
 pub(crate) fn use_home(command: &mut Command, home: &Path) {
     // Also override the config root so home-isolated tests keep their own trust
-    // store and cache under `$HOME/.config/sprocket`. This re-sets the
-    // `SPROCKET_CONFIG_ROOT` set in `sprocket_with_global_args`; a later `.env`
-    // for the same key overrides the earlier one for `std::process::Command`.
+    // store under `$HOME/.config/sprocket` and cache under
+    // `$HOME/.cache/sprocket`. This re-sets the `SPROCKET_CONFIG_ROOT` set in
+    // `sprocket_with_global_args`; a later `.env` for the same key overrides
+    // the earlier one for `std::process::Command`.
     command
         .env("HOME", home)
         .env("USERPROFILE", home)

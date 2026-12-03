@@ -301,7 +301,8 @@ pub fn ensure_no_analysis_errors(
 
 /// Returns the default global module cache root.
 ///
-/// Precedence is `$SPROCKET_CACHE_ROOT`, `<cache dir>/sprocket/modules`, then a CWD-relative fallback.
+/// Precedence is `$SPROCKET_CACHE_ROOT`, `<cache dir>/sprocket/modules`, then a
+/// CWD-relative fallback.
 pub(crate) fn default_cache_root() -> PathBuf {
     if let Some(cache) = crate::config::cache_root() {
         return cache.join("modules");
@@ -547,6 +548,7 @@ fn get_lint_visitor(rules_config: &wdl::lint::Config) -> Linter {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::path::PathBuf;
 
     use super::Analysis;
@@ -568,12 +570,15 @@ mod tests {
     #[test]
     fn cache_root_uses_global_location() {
         let result = default_cache_root();
-        match dirs::cache_dir() {
-            Some(cache) => assert_eq!(result, cache.join("sprocket").join("modules")),
-            None => assert_eq!(result, PathBuf::from(".sprocket/cache/modules")),
+        match std::env::var("SPROCKET_CACHE_ROOT") {
+            Ok(cache) => assert_eq!(result, Path::new(&cache).join("modules")),
+            Err(_) => match dirs::cache_dir() {
+                Some(cache) => assert_eq!(result, cache.join("sprocket").join("modules")),
+                None => assert_eq!(result, PathBuf::from(".sprocket/cache/modules")),
+            },
         }
         // When any OS cache dir is available the path must be absolute.
-        if dirs::cache_dir().is_some() {
+        if std::env::var("SPROCKET_CACHE_ROOT").is_ok() || dirs::cache_dir().is_some() {
             assert!(
                 result.is_absolute(),
                 "`default_cache_root()` should be absolute, got `{}`",
