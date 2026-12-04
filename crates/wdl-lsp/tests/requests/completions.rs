@@ -7,6 +7,7 @@ use async_lsp::lsp_types::CompletionParams;
 use async_lsp::lsp_types::CompletionResponse;
 use async_lsp::lsp_types::CompletionTriggerKind;
 use async_lsp::lsp_types::Documentation;
+use async_lsp::lsp_types::InsertTextFormat;
 use async_lsp::lsp_types::Position;
 use async_lsp::lsp_types::TextDocumentIdentifier;
 use async_lsp::lsp_types::TextDocumentPositionParams;
@@ -866,4 +867,29 @@ async fn should_complete_validation_keyword() {
     };
 
     assert_not_contains(&items, "validation");
+}
+
+#[tokio::test]
+async fn should_complete_validation_block_as_snippet() {
+    let mut ctx = setup().await;
+
+    // Directly within the input section
+    let response = completion_request(&mut ctx, "validation.wdl", Position::new(5, 8))
+        .await
+        .expect("request should succeed");
+    let Some(CompletionResponse::Array(items)) = response else {
+        panic!("expected a response, got none");
+    };
+
+    let item = items
+        .iter()
+        .find(|item| item.label == "validation")
+        .expect("completion items should have contained 'validation'");
+
+    assert_eq!(item.kind, Some(CompletionItemKind::SNIPPET));
+    assert_eq!(item.insert_text_format, Some(InsertTextFormat::SNIPPET));
+    assert_eq!(
+        item.insert_text.as_deref(),
+        Some("validation {\n\t${1:condition}: \"${2:message}\"\n\n}")
+    );
 }
