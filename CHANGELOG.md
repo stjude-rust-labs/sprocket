@@ -40,6 +40,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* Bumped the default severity of `StructOverMap` from `off` to `note`
+  ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
 * `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
   `import`s, `output` sections, `hints` sections, and `requirement`/`runtime` sections)
   ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
