@@ -42,7 +42,7 @@ impl TestContext {
             &source,
             None,
             Default::default(),
-            FeatureFlags::default().with_wdl_1_4(),
+            FeatureFlags::default(),
             None,
             Default::default(),
             false,
