@@ -40,6 +40,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
+  `import`s, `output` sections, `hints` sections, and `requirement`/`runtime` sections)
+  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * WDL v1.4 is now enabled by default; the `wdl_1_4` feature flag is deprecated and will emit a
   warning if explicitly set to `false`
   ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
@@ -63,6 +66,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
+  member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
   recognized fields instead of silently skipping it and exiting successfully
   ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).

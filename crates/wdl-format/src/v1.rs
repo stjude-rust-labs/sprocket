@@ -131,6 +131,7 @@ pub fn format_ast(element: &FormatElement, stream: &mut TokenStream<PreToken>, c
         SyntaxKind::VersionStatementNode
     );
     (&version_statement).write(stream, config);
+    stream.ignore_separating_blanks();
 
     stream.blank_line();
 
@@ -154,9 +155,12 @@ pub fn format_ast(element: &FormatElement, stream: &mut TokenStream<PreToken>, c
                 .expect("import statement");
             import_sort_key(stmt)
         });
+    } else {
+        // Only remove separating blanks when imports are being sorted.
+        // Otherwise, allow users to delimit groups of imports with trivial
+        // blanklines if they wish.
+        stream.allow_blank_lines();
     }
-
-    stream.ignore_trailing_blank_lines();
 
     let mut trailing_comments = None;
 
@@ -172,6 +176,7 @@ pub fn format_ast(element: &FormatElement, stream: &mut TokenStream<PreToken>, c
 
     stream.blank_line();
 
+    stream.ignore_separating_blanks();
     for child in &remainder {
         (child).write(stream, config);
 
