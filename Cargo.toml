@@ -80,6 +80,7 @@ lsp-types = "=0.95.1"
 macropol = "0.1.4"
 maud = "0.27.0"
 mimalloc = "0.1.52"
+mockito = "1.7.2"
 nonempty = "0.12.0"
 num_enum = "0.7.5"
 oci-client = "0.18.0"
@@ -224,6 +225,7 @@ oci-client.workspace = true
 opener.workspace = true
 path-clean.workspace = true
 pathdiff.workspace = true
+petgraph.workspace = true
 petname.workspace = true
 pretty_assertions.workspace = true
 rand.workspace = true
@@ -241,7 +243,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-retry2.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 toml-spanner.workspace = true
 tower.workspace = true
 tower-http.workspace = true

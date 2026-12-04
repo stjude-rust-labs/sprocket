@@ -49,9 +49,8 @@ fn run_ignores_excluded_dependency_harness_with_escaping_import() {
     fs::write(
         fixture.config_path(),
         format!(
-            "[common.wdl.feature_flags]\nwdl_1_4 = true\n\n[modules]\ncache_path = \
-             {cache_path}\nallowed_schemes = [\"file\", \"https\", \"ssh\"]\ndenied_hosts = \
-             []\n\n[run.backends.default]\ntype = \"local\"\n"
+            "[modules]\ncache_path = {cache_path}\nallowed_schemes = [\"file\", \"https\", \
+             \"ssh\"]\ndenied_hosts = []\n\n[run.backends.default]\ntype = \"local\"\n"
         ),
     )
     .unwrap();
@@ -199,9 +198,8 @@ fn run_fails_when_required_signature_dependency_is_unsigned() {
     fs::write(
         fixture.config_path(),
         format!(
-            "[common.wdl.feature_flags]\nwdl_1_4 = true\n\n[modules]\ncache_path = \
-             {cache_path}\nallowed_schemes = [\"file\", \"https\", \"ssh\"]\ndenied_hosts = \
-             []\nrequire_signed = true\n"
+            "[modules]\ncache_path = {cache_path}\nallowed_schemes = [\"file\", \"https\", \
+             \"ssh\"]\ndenied_hosts = []\nrequire_signed = true\n"
         ),
     )
     .unwrap();
