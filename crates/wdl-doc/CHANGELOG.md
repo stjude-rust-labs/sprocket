@@ -11,6 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * The literal code for enums and structs now renders beneath their documentation content
   ([#1465](https://github.com/stjude-rust-labs/sprocket/pull/1465)).
+* `pagefind` was updated to `1.6.0`
+  ([#1479](https://github.com/stjude-rust-labs/sprocket/pull/1479)).
 
 ## 0.18.1 - 2026-11-18
 
