@@ -6,7 +6,6 @@ use tempfile::TempDir;
 use wdl_analysis::Analyzer;
 use wdl_analysis::Config;
 use wdl_analysis::Document;
-use wdl_analysis::FeatureFlags;
 use wdl_analysis::path_to_uri;
 use wdl_ast::Severity;
 
@@ -22,7 +21,7 @@ async fn analyze_all(files: &[(&str, &str)], names: &[&str]) -> Vec<Document> {
     }
 
     let source = path_to_uri(dir.path().join("source.wdl")).expect("source URI should be valid");
-    let config = Config::default().with_feature_flags(FeatureFlags::default().with_wdl_1_4());
+    let config = Config::default();
     let analyzer = Analyzer::new(config, |(), _, _, _| async {});
     analyzer
         .add_document(source)
@@ -885,7 +884,7 @@ workflow main {
 
     let lib_uri = path_to_uri(&lib).expect("library URI should be valid");
     let source = path_to_uri(dir.path().join("source.wdl")).expect("source URI should be valid");
-    let config = Config::default().with_feature_flags(FeatureFlags::default().with_wdl_1_4());
+    let config = Config::default();
     let analyzer = Analyzer::new(config, |(), _, _, _| async {});
     analyzer
         .add_document(source.clone())
@@ -991,7 +990,7 @@ struct SourceAnchor { Int value }
 
     let uri = |name: &str| path_to_uri(dir.path().join(name)).expect("URI should be valid");
     let uris = [uri("base.wdl"), uri("mid.wdl"), uri("source.wdl")];
-    let config = Config::default().with_feature_flags(FeatureFlags::default().with_wdl_1_4());
+    let config = Config::default();
     let analyzer = Analyzer::new(config, |(), _, _, _| async {});
     analyzer
         .add_document(uris[2].clone())
@@ -1119,7 +1118,7 @@ workflow main {
 
     let base_uri = path_to_uri(&base_path).expect("base URI should be valid");
     let source = path_to_uri(dir.path().join("source.wdl")).expect("source URI should be valid");
-    let config = Config::default().with_feature_flags(FeatureFlags::default().with_wdl_1_4());
+    let config = Config::default();
     let analyzer = Analyzer::new(config, |(), _, _, _| async {});
     analyzer
         .add_document(source.clone())

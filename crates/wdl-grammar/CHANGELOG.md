@@ -23,6 +23,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Recovery of struct literal items has been improved
   ([#1425](https://github.com/stjude-rust-labs/sprocket/pull/1425)).
 
+### Changed
+
+* Changed `SupportedVersion::default()` from `1.3` to `1.4`
+  ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
+
 ## 0.27.2 - 2026-11-18
 
 ### Added

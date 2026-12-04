@@ -697,7 +697,6 @@ mod tests {
 
     use crate::Analyzer;
     use crate::Config;
-    use crate::FeatureFlags;
     use crate::path_to_uri;
 
     async fn analyze_errors(source: &str) -> Vec<String> {
@@ -706,8 +705,7 @@ mod tests {
         fs::write(&path, source).expect("test document should be written");
 
         let uri = path_to_uri(path).expect("source URI should be valid");
-        let config = Config::default().with_feature_flags(FeatureFlags::default().with_wdl_1_4());
-        let analyzer = Analyzer::new(config, |(), _, _, _| async {});
+        let analyzer = Analyzer::new(Config::default(), |(), _, _, _| async {});
         analyzer
             .add_document(uri.clone())
             .await

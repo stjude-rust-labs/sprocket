@@ -10,8 +10,6 @@ use async_lsp::lsp_types::Position;
 use async_lsp::lsp_types::TextDocumentIdentifier;
 use async_lsp::lsp_types::TextDocumentPositionParams;
 use async_lsp::lsp_types::request::HoverRequest;
-use wdl_analysis::FeatureFlags;
-use wdl_lsp::ServerOptions;
 
 use crate::common::TestContext;
 use crate::common::TestContextBuilder;
@@ -552,12 +550,7 @@ async fn should_not_render_line_comments_on_hover() {
 
 #[tokio::test]
 async fn should_hover_select_imported_task() {
-    let mut ctx = TestContextBuilder::new("hover_selected")
-        .server_options(ServerOptions {
-            feature_flags: FeatureFlags::default().with_wdl_1_4(),
-            ..ServerOptions::default()
-        })
-        .build();
+    let mut ctx = TestContextBuilder::new("hover_selected").build();
     ctx.initialize().await;
 
     // Position of `add` in `call add` in source.wdl
@@ -566,4 +559,68 @@ async fn should_hover_select_imported_task() {
         .expect("request should succeed");
 
     assert_hover_content(&response, "task add");
+}
+
+#[tokio::test]
+async fn should_render_string_param_meta_as_prose_on_runnable() {
+    let mut ctx = setup().await;
+
+    // Position of `example` in `task example`
+    let response = hover_request(&mut ctx, "meta.wdl", Position::new(10, 5))
+        .await
+        .expect("request should succeed");
+
+    assert_hover_content(&response, "- **message**: `String`\nText to be printed");
+    assert_hover_not_content(&response, "- `Text to be printed`");
+}
+
+#[tokio::test]
+async fn should_render_object_param_meta_as_prose_on_runnable() {
+    let mut ctx = setup().await;
+
+    // Position of `object_meta` in `task object_meta`
+    let response = hover_request(&mut ctx, "meta.wdl", Position::new(33, 5))
+        .await
+        .expect("request should succeed");
+
+    assert_hover_content(
+        &response,
+        "- **name**: `String`\nThe name of the person to greet",
+    );
+    assert_hover_content(&response, "- **message**: `String`\nText to be printed");
+
+    // `help` is the longer text, shown only when its target is hovered
+    // directly, so it is left out of the input list.
+    assert_hover_not_content(&response, "Use double quotes for multi-word values.");
+    assert_hover_not_content(&response, "- **description**");
+
+    // Without a `description`, the object keeps its nested list form.
+    assert_hover_content(&response, "- **help**");
+}
+
+#[tokio::test]
+async fn should_keep_structured_param_meta_as_list_on_runnable() {
+    let mut ctx = setup().await;
+
+    // Position of `structured_meta` in `task structured_meta`
+    let response = hover_request(&mut ctx, "meta.wdl", Position::new(59, 5))
+        .await
+        .expect("request should succeed");
+
+    // Neither `description` nor `help` is present, so the object keeps its
+    // nested list form.
+    assert_hover_content(&response, "- **x**");
+}
+
+#[tokio::test]
+async fn should_render_string_param_meta_as_prose_on_struct_member() {
+    let mut ctx = setup().await;
+
+    // Position of `Person` in `struct Person`
+    let response = hover_request(&mut ctx, "meta.wdl", Position::new(2, 7))
+        .await
+        .expect("request should succeed");
+
+    assert_hover_content(&response, "- **name**: `String`\nName of the person");
+    assert_hover_not_content(&response, "- `Name of the person`");
 }

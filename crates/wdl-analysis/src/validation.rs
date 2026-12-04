@@ -292,7 +292,7 @@ impl Validator {
                     // Try not to clash with `ExceptDirectiveValid`
                     || invalid_directives.contains(&exception.span)
                     // If none of the visitors know the rule, it can't ever fire
-                    || (!ALL_RULE_IDS.iter().any(|r| r == &*exception.name) && !visitor_known_rules.contains_key(&*exception.name))
+                    || (!ALL_RULE_IDS.contains(&&*exception.name) && !visitor_known_rules.contains_key(&*exception.name))
             {
                 continue;
             }
