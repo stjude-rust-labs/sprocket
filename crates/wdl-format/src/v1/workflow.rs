@@ -232,6 +232,10 @@ pub fn format_workflow_definition(
 
         write_sections(&meta_sections, stream, config);
         write_sections(&parameter_meta_sections, stream, config);
+
+        if !config.sort_inputs {
+            stream.allow_blank_lines();
+        }
         write_sections(&input_sections, stream, config);
 
         stream.allow_blank_lines();
@@ -242,18 +246,16 @@ pub fn format_workflow_definition(
         if !body_empty {
             stream.blank_line();
         }
-        // stream.ignore_separating_blanks();
 
-        // stream.allow_blank_lines();
         write_sections(&output_sections, stream, config);
         write_sections(&hints_sections, stream, config);
-        stream.ignore_separating_blanks();
 
         stream
             .trim_while(|t| matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine)));
 
         stream.decrement_indent();
         stream.end_line();
+        stream.ignore_separating_blanks();
         close_brace
             .expect("workflow close brace")
             .write(stream, config);
@@ -261,6 +263,12 @@ pub fn format_workflow_definition(
     } else {
         let mut first_written = false;
         for child in children {
+            let allow_blanks = (!config.sort_inputs
+                && matches!(child.element().kind(), SyntaxKind::InputSectionNode))
+                || matches!(
+                    child.element().kind(),
+                    SyntaxKind::OutputSectionNode | SyntaxKind::WorkflowHintsSectionNode
+                );
             match child.element().kind() {
                 SyntaxKind::InputSectionNode
                 | SyntaxKind::MetadataSectionNode
@@ -273,7 +281,11 @@ pub fn format_workflow_definition(
                         });
                         stream.blank_line();
                     }
+                    if allow_blanks {
+                        stream.allow_blank_lines();
+                    }
                     (&child).write(stream, config);
+                    stream.ignore_separating_blanks();
                     stream.blank_line();
                 }
                 SyntaxKind::BoundDeclNode

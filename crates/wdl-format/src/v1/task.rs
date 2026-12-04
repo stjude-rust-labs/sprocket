@@ -118,35 +118,33 @@ pub fn format_task_definition(
         write_sections(&output_sections, stream, config);
         write_sections(&requirements_or_runtime_sections, stream, config);
         write_sections(&hints_sections, stream, config);
-        stream.ignore_separating_blanks();
 
         stream
             .trim_while(|t| matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine)));
 
         stream.decrement_indent();
         stream.end_line();
+        stream.ignore_separating_blanks();
         close_brace.expect("task close brace").write(stream, config);
         stream.end_line();
     } else {
         let mut first_written = false;
         for child in children {
+            let allow_blanks = !config.sort_inputs
+                && matches!(child.element().kind(), SyntaxKind::InputSectionNode)
+                || matches!(
+                    child.element().kind(),
+                    SyntaxKind::OutputSectionNode
+                        | SyntaxKind::RequirementsSectionNode
+                        | SyntaxKind::RuntimeSectionNode
+                        | SyntaxKind::TaskHintsSectionNode
+                );
             match child.element().kind() {
                 SyntaxKind::OutputSectionNode
                 | SyntaxKind::RequirementsSectionNode
                 | SyntaxKind::RuntimeSectionNode
-                | SyntaxKind::TaskHintsSectionNode => {
-                    stream.allow_blank_lines();
-                    if first_written {
-                        stream.trim_while(|t| {
-                            matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine))
-                        });
-                        stream.blank_line();
-                    }
-                    (&child).write(stream, config);
-                    stream.blank_line();
-                    stream.ignore_separating_blanks();
-                }
-                SyntaxKind::InputSectionNode
+                | SyntaxKind::TaskHintsSectionNode
+                | SyntaxKind::InputSectionNode
                 | SyntaxKind::MetadataSectionNode
                 | SyntaxKind::ParameterMetadataSectionNode
                 | SyntaxKind::CommandSectionNode => {
@@ -156,7 +154,11 @@ pub fn format_task_definition(
                         });
                         stream.blank_line();
                     }
+                    if allow_blanks {
+                        stream.allow_blank_lines();
+                    }
                     (&child).write(stream, config);
+                    stream.ignore_separating_blanks();
                     stream.blank_line();
                 }
                 SyntaxKind::BoundDeclNode => {
