@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.18.2 - 2026-12-04
+
 ### Changed
 
 * The literal code for enums and structs now renders beneath their documentation content

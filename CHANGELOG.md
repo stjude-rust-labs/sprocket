@@ -10,6 +10,8 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+## 0.35.0 - 2026-12-04
+
 ### Added
 
 * Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
