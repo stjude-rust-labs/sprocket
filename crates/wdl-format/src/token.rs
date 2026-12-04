@@ -107,7 +107,8 @@ pub enum Trivia {
 
 /// The policy for [`Trivia::BlankLine`] line spacing.
 ///
-/// Blank lines before comments and between comments are always permitted.
+/// Blank lines before comments and between comments are always permitted,
+/// except inside a fit or split block, where every blank line is removed.
 #[derive(Eq, PartialEq, Default, Debug, Clone, Copy)]
 pub enum TriviaBlankLineSpacingPolicy {
     /// Blank lines between code are ignored; however blank lines are still
