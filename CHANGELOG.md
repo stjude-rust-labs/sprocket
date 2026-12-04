@@ -40,7 +40,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
-* `sprocket format` allows blank lines in more contexts
+* `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
+  `import`s, `output` sections, `hints` sections, and `requirement`/`runtime` sections)
   ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * The TES backend now tracks preemptions cumulatively across all attempts of a task (including
   `max_retries` retries) when applying the `preemptible` hint across all WDL versions, including

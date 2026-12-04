@@ -20,11 +20,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-* Allow trivial blank lines in more places
+* `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
+  `import`s, `output` sections, `hints` sections, and `requirement`/`runtime` sections)
   ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * `TriviaBlankLineSpacingPolicy::RemoveTrailingBlanks` has been renamed to `IgnoreSeparatingBlanks`
   (functionality unchanged). `TokenStream::ignore_trailing_blank_lines()` also renamed to
   `ignore_separating_blanks()` ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+
+### Fixed
+
+* `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
+  member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 
 ## 0.22.2 - 2026-11-18
 
