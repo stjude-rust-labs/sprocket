@@ -1,0 +1,78 @@
+RootNode@0..268
+  VersionStatementNode@0..11
+    VersionKeyword@0..7 "version"
+    Whitespace@7..8 " "
+    Version@8..11 "1.4"
+  Whitespace@11..13 "\n\n"
+  ImportStatementNode@13..47
+    ImportKeyword@13..19 "import"
+    Whitespace@19..23 "    "
+    SymbolicModulePathNode@23..37
+      Ident@23..30 "openwdl"
+      Slash@30..31 "/"
+      Ident@31..37 "csvkit"
+    Whitespace@37..41 "    "
+    AsKeyword@41..43 "as"
+    Whitespace@43..44 " "
+    Ident@44..47 "csv"
+  Whitespace@47..48 "\n"
+  ImportStatementNode@48..119
+    ImportKeyword@48..54 "import"
+    Whitespace@54..55 " "
+    Comment@55..72 "# before the path"
+    Whitespace@72..77 "\n    "
+    SymbolicModulePathNode@77..91
+      Ident@77..84 "openwdl"
+      Slash@84..85 "/"
+      Ident@85..91 "csvkit"
+    Whitespace@91..92 " "
+    Comment@92..108 "# after the path"
+    Whitespace@108..113 "\n    "
+    AsKeyword@113..115 "as"
+    Whitespace@115..116 " "
+    Ident@116..119 "csv"
+  Whitespace@119..120 "\n"
+  ImportStatementNode@120..152
+    ImportKeyword@120..126 "import"
+    Whitespace@126..127 " "
+    Asterisk@127..128 "*"
+    Whitespace@128..129 " "
+    FromKeyword@129..133 "from"
+    Whitespace@133..138 "\n    "
+    SymbolicModulePathNode@138..152
+      Ident@138..145 "openwdl"
+      Slash@145..146 "/"
+      Ident@146..152 "csvkit"
+  Whitespace@152..153 " "
+  Comment@153..169 "# after the path"
+  Whitespace@169..170 "\n"
+  ImportStatementNode@170..227
+    ImportKeyword@170..176 "import"
+    Whitespace@176..177 " "
+    ImportMembersNode@177..185
+      OpenBrace@177..178 "{"
+      Whitespace@178..179 " "
+      ImportMemberNode@179..183
+        Ident@179..183 "sort"
+      Whitespace@183..184 " "
+      CloseBrace@184..185 "}"
+    Whitespace@185..186 " "
+    FromKeyword@186..190 "from"
+    Whitespace@190..191 " "
+    Comment@191..208 "# before the path"
+    Whitespace@208..213 "\n    "
+    SymbolicModulePathNode@213..227
+      Ident@213..220 "openwdl"
+      Slash@220..221 "/"
+      Ident@221..227 "csvkit"
+  Whitespace@227..228 "\n"
+  Comment@228..245 "# between imports"
+  Whitespace@245..246 "\n"
+  ImportStatementNode@246..267
+    ImportKeyword@246..252 "import"
+    Whitespace@252..253 " "
+    SymbolicModulePathNode@253..267
+      Ident@253..260 "openwdl"
+      Slash@260..261 "/"
+      Ident@261..267 "csvkit"
+  Whitespace@267..268 "\n"

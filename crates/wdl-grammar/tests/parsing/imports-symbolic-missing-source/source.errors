@@ -1,0 +1,12 @@
+error: expected string, identifier, `*`, or `{`, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-missing-source/source.wdl:4:1
+  │
+4 │ task ok {
+  │ ^^^^ unexpected `task` keyword
+
+error: expected string or identifier, but found `workflow` keyword
+  ┌─ tests/parsing/imports-symbolic-missing-source/source.wdl:9:1
+  │
+9 │ workflow wf {}
+  │ ^^^^^^^^ unexpected `workflow` keyword
+

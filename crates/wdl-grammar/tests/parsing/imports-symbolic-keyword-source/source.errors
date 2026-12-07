@@ -1,0 +1,6 @@
+error: expected symbolic module path, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-keyword-source/source.wdl:2:8
+  │
+2 │ import task
+  │        ^^^^ unexpected `task` keyword
+

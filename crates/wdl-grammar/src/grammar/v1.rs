@@ -2,6 +2,7 @@
 
 use super::macros::expected;
 use super::macros::expected_fn;
+use crate::Diagnostic;
 use crate::Span;
 use crate::SupportedVersion;
 use crate::grammar::macros::expected_in;
@@ -691,7 +692,7 @@ fn import_statement(
     parser: &mut Parser<'_>,
     marker: Marker,
 ) -> Result<(), (Marker, ParseDiagnostic)> {
-    parser.require(Token::ImportKeyword);
+    let keyword = parser.require(Token::ImportKeyword);
 
     let has_selection = match parser.peek() {
         Some((Token::Asterisk, _)) => {
@@ -709,25 +710,44 @@ fn import_statement(
         _ => false,
     };
 
-    if has_selection {
-        expected!(parser, marker, Token::FromKeyword);
-    }
+    // The end of the token that precedes the source.
+    let prev_end = if has_selection {
+        match parser.expect(Token::FromKeyword) {
+            Ok(span) => span.end(),
+            Err(e) => return Err((marker, e)),
+        }
+    } else {
+        keyword.end()
+    };
 
     // Parse the import source, which is either a quoted string or a symbolic
     // module path.
+    let expected = if has_selection {
+        &["string", "identifier"][..]
+    } else {
+        &["string", "identifier", "`*`", "`{`"][..]
+    };
     match parser.peek() {
         Some((Token::SingleQuote | Token::DoubleQuote | Token::OpenHeredoc, _)) => {
             expected_fn!(parser, marker, string);
         }
-        Some((Token::Ident, _)) => {
+        // In WDL 1.4+, `from` directly after `import` means that the `*` or
+        // `{ ... }` selection is missing.
+        found @ Some((Token::FromKeyword, _))
+            if !has_selection && parser.version() >= SupportedVersion::V1(V1::Four) =>
+        {
+            return Err((marker, parser.unexpected_many(expected, found)));
+        }
+        // A keyword is parsed as the first path component (with a diagnostic
+        // if the keyword is reserved in this version) unless it starts an item
+        // on a later line, which means the source is missing.
+        Some((token, span))
+            if ANY_IDENT.contains(token.into_raw())
+                && !starts_item_on_later_line(parser, prev_end, token, span) =>
+        {
             expected_fn!(parser, marker, symbolic_module_path);
         }
         found => {
-            let expected = if has_selection {
-                &["string", "identifier"][..]
-            } else {
-                &["string", "identifier", "`*`", "`{`"][..]
-            };
             return Err((marker, parser.unexpected_many(expected, found)));
         }
     }
@@ -786,21 +806,137 @@ fn import_member(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker,
 /// Parses the module path of a symbolic import.
 ///
 /// The path consists of one or more `Ident` tokens separated by `Slash`
-/// (`/`) tokens.
+/// (`/`) tokens. Like a file path, it is written without whitespace or
+/// comments between its tokens.
+///
+/// Whitespace or comments inside the path produce a diagnostic, but the path
+/// is still parsed so that the rest of the document parses normally. A
+/// keyword used as a component also produces a diagnostic, as each component
+/// must be an identifier.
 fn symbolic_module_path(
     parser: &mut Parser<'_>,
     marker: Marker,
 ) -> Result<(), (Marker, ParseDiagnostic)> {
-    expected_in!(parser, marker, ANY_IDENT, "symbolic module path");
-    parser.update_last_token_kind(SyntaxKind::Ident);
+    let mut prev = match symbolic_module_path_component(parser, "symbolic module path") {
+        Ok(span) => span,
+        Err(e) => return Err((marker, e)),
+    };
+    let mut text = parser.source(prev).to_string();
+    let mut gaps = Vec::new();
 
-    while parser.next_if(Token::Slash).is_some() {
-        expected_in!(parser, marker, ANY_IDENT, "symbolic module path component");
-        parser.update_last_token_kind(SyntaxKind::Ident);
+    while let Some((Token::Slash, slash)) = parser.peek() {
+        parser.next();
+        if slash.start() > prev.end() {
+            gaps.push(Span::new(prev.end(), slash.start() - prev.end()));
+        }
+        text.push('/');
+
+        // A keyword that starts an item on a later line than the `/` is the
+        // start of the next item rather than a component (e.g., `import foo/`
+        // followed by a task). Leave it unconsumed so that the item still
+        // parses.
+        if let Some(found @ (token, span)) = parser.peek()
+            && starts_item_on_later_line(parser, slash.end(), token, span)
+        {
+            return Err((
+                marker,
+                parser.unexpected("symbolic module path component", Some(found)),
+            ));
+        }
+
+        let span = match symbolic_module_path_component(parser, "symbolic module path component") {
+            Ok(span) => span,
+            Err(e) => return Err((marker, e)),
+        };
+        if span.start() > slash.end() {
+            gaps.push(Span::new(slash.end(), span.start() - slash.end()));
+        }
+        text.push_str(parser.source(span));
+        prev = span;
+    }
+
+    if let Some(diagnostic) = symbolic_module_path_trivia(parser, &gaps, &text) {
+        parser.diagnostic(diagnostic);
     }
 
     marker.complete(parser, SyntaxKind::SymbolicModulePathNode);
     Ok(())
+}
+
+/// Determines if a token starts a top-level item on a later line than the
+/// preceding token, which ends at `prev_end`.
+///
+/// This is used for recovery of an incomplete import: such a token starts the
+/// next item rather than continuing the import.
+fn starts_item_on_later_line(
+    parser: &Parser<'_>,
+    prev_end: usize,
+    token: Token,
+    span: Span,
+) -> bool {
+    TOP_RECOVERY_SET.contains(token.into_raw())
+        && parser
+            .source(Span::new(prev_end, span.start() - prev_end))
+            .contains(['\n', '\r'])
+}
+
+/// Parses a single component of a symbolic module path, returning its span.
+///
+/// A keyword is accepted as a component so that parsing can continue, but it
+/// produces a diagnostic.
+fn symbolic_module_path_component(
+    parser: &mut Parser<'_>,
+    name: &str,
+) -> Result<Span, ParseDiagnostic> {
+    let span = parser.peek().map(|(_, span)| span);
+    ident(parser, name)?;
+    Ok(span.expect("`ident` should have consumed a token"))
+}
+
+/// Creates a diagnostic for whitespace or comments inside a symbolic module
+/// path.
+///
+/// `gaps` are the spans between adjacent tokens of the path and `path` is
+/// the path written without them. Returns `None` if no gap contains
+/// whitespace or a comment; any other gap content is an unknown token, which
+/// has already been reported.
+fn symbolic_module_path_trivia(
+    parser: &Parser<'_>,
+    gaps: &[Span],
+    path: &str,
+) -> Option<ParseDiagnostic> {
+    let mut comment = false;
+    let mut spans = Vec::new();
+    for gap in gaps {
+        let source = parser.source(*gap);
+        // A gap holds only whitespace, comments, and unknown tokens, so a `#`
+        // always starts a comment.
+        let has_comment = source.contains('#');
+        if has_comment || source.contains(char::is_whitespace) {
+            comment |= has_comment;
+            spans.push(*gap);
+        }
+    }
+
+    if spans.is_empty() {
+        return None;
+    }
+
+    let (what, fix) = if comment {
+        ("whitespace or comments", "spaces or comments")
+    } else {
+        ("whitespace", "spaces")
+    };
+
+    let mut diagnostic = Diagnostic::error(format!(
+        "a symbolic module path is written like a file path and cannot contain {what}"
+    ))
+    .with_fix(format!("write the path without {fix}: `{path}`"));
+    for span in spans {
+        diagnostic = diagnostic.with_highlight(span);
+    }
+
+    Some(diagnostic.into())
 }
 
 /// Parses an import alias.

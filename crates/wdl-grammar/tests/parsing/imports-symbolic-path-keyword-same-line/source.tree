@@ -1,0 +1,23 @@
+RootNode@0..48
+  VersionStatementNode@0..11
+    VersionKeyword@0..7 "version"
+    Whitespace@7..8 " "
+    Version@8..11 "1.4"
+  Whitespace@11..12 "\n"
+  ImportStatementNode@12..32
+    ImportKeyword@12..18 "import"
+    Whitespace@18..19 " "
+    SymbolicModulePathNode@19..32
+      Ident@19..26 "openwdl"
+      Slash@26..27 "/"
+      Whitespace@27..28 " "
+      Ident@28..32 "task"
+  Whitespace@32..33 "\n"
+  WorkflowDefinitionNode@33..47
+    WorkflowKeyword@33..41 "workflow"
+    Whitespace@41..42 " "
+    Ident@42..44 "wf"
+    Whitespace@44..45 " "
+    OpenBrace@45..46 "{"
+    CloseBrace@46..47 "}"
+  Whitespace@47..48 "\n"

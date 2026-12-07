@@ -1,0 +1,18 @@
+error: expected symbolic module path component, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:4:1
+  │
+4 │ task ok {
+  │ ^^^^ unexpected `task` keyword
+
+error: expected symbolic module path component, but found `workflow` keyword
+  ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:9:1
+  │
+9 │ workflow wf {}
+  │ ^^^^^^^^ unexpected `workflow` keyword
+
+error: expected symbolic module path component, but found `struct` keyword
+   ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:13:1
+   │
+13 │ struct S {}
+   │ ^^^^^^ unexpected `struct` keyword
+

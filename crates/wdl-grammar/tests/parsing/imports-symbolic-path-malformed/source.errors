@@ -1,0 +1,36 @@
+error: expected symbolic module path component, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:3:16
+  │
+3 │ import openwdl//csvkit
+  │                ^ unexpected `/`
+
+error: expected symbolic module path component, but found `.`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:4:16
+  │
+4 │ import openwdl/./csvkit
+  │                ^ unexpected `.`
+
+error: expected symbolic module path component, but found `.`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:5:16
+  │
+5 │ import openwdl/../csvkit
+  │                ^ unexpected `.`
+
+error: expected string, identifier, `*`, or `{`, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:6:8
+  │
+6 │ import /openwdl/csvkit
+  │        ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `-`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:7:19
+  │
+7 │ import openwdl/csv-kit
+  │                   ^ unexpected `-`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `.`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:8:22
+  │
+8 │ import openwdl/csvkit.wdl
+  │                      ^ unexpected `.`
+

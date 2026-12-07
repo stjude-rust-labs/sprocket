@@ -1,0 +1,101 @@
+error: a symbolic module path is written like a file path and cannot contain whitespace
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:3:15
+  │
+3 │ import openwdl   /   csvkit
+  │               ^^^ ---
+  │
+  = fix: write the path without spaces: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:4:16
+  │
+4 │ import openwdl/ csvkit
+  │                ^
+  │
+  = fix: write the path without spaces: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:5:15
+  │
+5 │ import openwdl /csvkit as csv
+  │               ^
+  │
+  = fix: write the path without spaces: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:6:15
+  │
+6 │ import openwdl  /   csvkit
+  │               ^^ ---
+  │
+  = fix: write the path without spaces: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:7:16
+  │  
+7 │   import openwdl/
+  │ ╭───────────────^
+8 │ │ csvkit
+  │ ╰^
+  │  
+  = fix: write the path without spaces: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:9:15
+   │  
+ 9 │   import openwdl
+   │ ╭──────────────^
+10 │ │ /csvkit
+   │ ╰^
+   │  
+   = fix: write the path without spaces: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace or comments
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:11:15
+   │  
+11 │   import openwdl # comment
+   │ ╭───────────────^
+12 │ │ /csvkit
+   │ ╰^
+   │  
+   = fix: write the path without spaces or comments: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace or comments
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:13:16
+   │  
+13 │   import openwdl/ # comment
+   │ ╭────────────────^
+14 │ │ csvkit
+   │ ╰^
+   │  
+   = fix: write the path without spaces or comments: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace or comments
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:15:20
+   │  
+15 │   import openwdl/very # comment
+   │ ╭────────────────────^
+16 │ │   /long/ path
+   │ │         -
+   │ ╰──^
+   │  
+   = fix: write the path without spaces or comments: `openwdl/very/long/path`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:17:22
+   │
+17 │ import * from openwdl / csvkit
+   │                      ^ -
+   │
+   = fix: write the path without spaces: `openwdl/csvkit`
+
+error: a symbolic module path is written like a file path and cannot contain whitespace
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:18:30
+   │  
+18 │   import { sort } from openwdl/
+   │ ╭─────────────────────────────^
+19 │ │   csvkit
+   │ ╰──^
+   │  
+   = fix: write the path without spaces: `openwdl/csvkit`
+

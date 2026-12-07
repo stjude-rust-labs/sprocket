@@ -16,3 +16,9 @@ error: use of a `from` selection clause requires WDL version 1.4
 5 │ import { sort } from openwdl/csvkit
   │                 ^^^^
 
+error: use of a symbolic module path requires WDL version 1.4
+  ┌─ tests/validation/symbolic-import-requires-1-4/source.wdl:6:8
+  │
+6 │ import from/csvkit
+  │        ^^^^^^^^^^^
+

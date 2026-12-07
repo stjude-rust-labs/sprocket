@@ -1,0 +1,12 @@
+error: an unknown token was encountered
+  ┌─ tests/parsing/imports-symbolic-path-keyword-unknown-token/source.wdl:2:16
+  │
+2 │ import openwdl/@task
+  │                ^ this is not a supported WDL token
+
+error: expected symbolic module path component, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-path-keyword-unknown-token/source.wdl:2:17
+  │
+2 │ import openwdl/@task
+  │                 ^^^^ unexpected `task` keyword
+

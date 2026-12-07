@@ -1,0 +1,14 @@
+error: a symbolic module path is written like a file path and cannot contain whitespace
+  ┌─ tests/parsing/imports-symbolic-path-keyword-same-line/source.wdl:2:16
+  │
+2 │ import openwdl/ task
+  │                ^
+  │
+  = fix: write the path without spaces: `openwdl/task`
+
+error: expected symbolic module path component, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-path-keyword-same-line/source.wdl:2:17
+  │
+2 │ import openwdl/ task
+  │                 ^^^^ unexpected `task` keyword
+
