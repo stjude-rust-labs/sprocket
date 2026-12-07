@@ -617,18 +617,10 @@ impl Monitor {
                     };
 
                     // Read the records in chunks using `bjobs` and then update the state
-                    let (chunks, remainder) = jobs.as_chunks::<MAX_JOBS_PER_QUERY>();
-                    for ids in chunks {
+                    for ids in jobs.chunks(MAX_JOBS_PER_QUERY) {
                         Self::handle_query_result(
                             state.as_ref(),
                             Self::read_job_records(ids).await,
-                        );
-                    }
-
-                    if !remainder.is_empty() {
-                        Self::handle_query_result(
-                            state.as_ref(),
-                            Self::read_job_records(remainder).await,
                         );
                     }
                 }
