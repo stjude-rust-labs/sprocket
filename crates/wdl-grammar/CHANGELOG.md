@@ -26,7 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the document's version (e.g., `from` in WDL 1.3) is accepted there. A keyword that starts a
   top-level item on the line after an incomplete import (e.g., `import openwdl/` followed by `task`)
   is no longer consumed by the import, so that item still parses
-  ([#PR](https://github.com/stjude-rust-labs/sprocket/pull/PR)).
+  ([#1490](https://github.com/stjude-rust-labs/sprocket/pull/1490)).
 * Recovery of struct literal items has been improved
   ([#1425](https://github.com/stjude-rust-labs/sprocket/pull/1425)).
 
