@@ -1,6 +1,5 @@
 //! Converts runtime WDL values into type-aware RO-Crate entities.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -13,6 +12,7 @@ use rocraters::ro_crate::constraints::Id;
 use rocraters::ro_crate::contextual_entity::ContextualEntity;
 use rocraters::ro_crate::data_entity::DataEntity;
 use rocraters::ro_crate::graph_vector::GraphVector;
+use rocraters::ro_crate::schema::Map;
 use sha2::Digest;
 use sha2::Sha256;
 use wdl::engine::Value;
@@ -21,7 +21,7 @@ use super::RoCrateOptions;
 use crate::system::v1::rocrate::hash::sha256_hex;
 
 /// Builds the `dynamic_entity` map from `(key, value)` pairs.
-fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<HashMap<String, EntityValue>> {
+fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
     Some(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
@@ -431,7 +431,7 @@ fn value_to_entity_value(
         return Ok(EntityValue::EntityVec(items));
     }
     if let Some(obj) = value.as_object() {
-        let mut map = HashMap::new();
+        let mut map = Map::new();
         for (k, v) in obj.iter() {
             map.insert(
                 k.to_string(),
@@ -441,7 +441,7 @@ fn value_to_entity_value(
         return Ok(EntityValue::EntityObject(map));
     }
     if let Some(st) = value.as_struct() {
-        let mut map = HashMap::new();
+        let mut map = Map::new();
         for (k, v) in st.iter() {
             map.insert(
                 k.to_string(),
@@ -451,7 +451,7 @@ fn value_to_entity_value(
         return Ok(EntityValue::EntityObject(map));
     }
     if let Some(m) = value.as_map() {
-        let mut map = HashMap::new();
+        let mut map = Map::new();
         for (k, v) in m.iter() {
             let key = format!("{k}");
             let entry =

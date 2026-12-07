@@ -1,12 +1,11 @@
 //! Maps WDL interface declarations to RO-Crate `FormalParameter` entities.
 
-use std::collections::HashMap;
-
 use rocraters::ro_crate::constraints::DataType;
 use rocraters::ro_crate::constraints::EntityValue;
 use rocraters::ro_crate::constraints::Id;
 use rocraters::ro_crate::contextual_entity::ContextualEntity;
 use rocraters::ro_crate::graph_vector::GraphVector;
+use rocraters::ro_crate::schema::Map;
 use wdl::analysis::types::PrimitiveType;
 use wdl::analysis::types::Type;
 
@@ -35,7 +34,7 @@ pub fn additional_type(ty: &Type) -> String {
 }
 
 /// Builds the `dynamic_entity` map from `(key, value)` pairs.
-fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<HashMap<String, EntityValue>> {
+fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
     Some(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 

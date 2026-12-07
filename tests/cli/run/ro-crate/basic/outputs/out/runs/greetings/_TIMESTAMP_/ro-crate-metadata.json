@@ -1,0 +1,153 @@
+{
+  "@context": [
+    "https://w3id.org/ro/crate/1.1/context",
+    "https://w3id.org/ro/terms/workflow-run/context"
+  ],
+  "@graph": [
+    {
+      "@id": "ro-crate-metadata.json",
+      "@type": "CreativeWork",
+      "conformsTo": [
+        {
+          "@id": "https://w3id.org/ro/crate/1.1"
+        },
+        {
+          "@id": "https://w3id.org/workflowhub/workflow-ro-crate/1.0"
+        }
+      ],
+      "about": {
+        "@id": "./"
+      }
+    },
+    {
+      "@id": "#engine",
+      "@type": "SoftwareApplication",
+      "name": "sprocket",
+      "version": "_SPROCKET_VERSION_",
+      "url": "https://github.com/stjude-rust-labs/sprocket"
+    },
+    {
+      "@id": "#agent",
+      "@type": "Person",
+      "name": "_WORKFLOW_AGENT_"
+    },
+    {
+      "@id": "workflow/workflow.wdl",
+      "@type": [
+        "File",
+        "SoftwareSourceCode",
+        "ComputationalWorkflow"
+      ],
+      "name": "greetings",
+      "description": "WDL workflow `greetings`",
+      "programmingLanguage": {
+        "@id": "#wdl"
+      },
+      "url": "file://_TEMP_DIR_/source.wdl"
+    },
+    {
+      "@id": "#wdl",
+      "@type": "ComputerLanguage",
+      "name": "WDL",
+      "url": "https://openwdl.org"
+    },
+    {
+      "@id": "#organize",
+      "@type": "OrganizeAction",
+      "name": "Workflow orchestration",
+      "instrument": {
+        "@id": "#engine"
+      },
+      "result": {
+        "@id": "#run"
+      },
+      "agent": {
+        "@id": "#agent"
+      },
+      "startTime": "_TIMESTAMP_",
+      "endTime": "_TIMESTAMP_"
+    },
+    {
+      "@id": "#run",
+      "@type": "CreateAction",
+      "name": "_RUN_ID_",
+      "description": "Execution of WDL workflow `greetings`",
+      "instrument": {
+        "@id": "workflow/workflow.wdl"
+      },
+      "actionStatus": {
+        "@id": "http://schema.org/CompletedActionStatus"
+      },
+      "agent": {
+        "@id": "#agent"
+      },
+      "startTime": "_TIMESTAMP_",
+      "endTime": "_TIMESTAMP_"
+    },
+    {
+      "@id": "https://w3id.org/ro/wfrun/process/0.1",
+      "@type": "CreativeWork",
+      "name": "Process Run Crate",
+      "version": "0.1"
+    },
+    {
+      "@id": "https://w3id.org/ro/wfrun/workflow/0.1",
+      "@type": "CreativeWork",
+      "name": "Workflow Run Crate",
+      "version": "0.1"
+    },
+    {
+      "@id": "https://w3id.org/workflowhub/workflow-ro-crate/1.0",
+      "@type": "CreativeWork",
+      "name": "Workflow RO-Crate",
+      "version": "1.0"
+    },
+    {
+      "@id": "https://w3id.org/ro/wfrun/provenance/0.1",
+      "@type": "CreativeWork",
+      "name": "Provenance Run Crate",
+      "version": "0.1"
+    },
+    {
+      "@id": "./",
+      "@type": "Dataset",
+      "name": "unmerchantable-rosamond-a74ff7",
+      "description": "WDL workflow `greetings`",
+      "datePublished": "_TIMESTAMP_",
+      "license": "license not specified",
+      "conformsTo": [
+        {
+          "@id": "https://w3id.org/ro/wfrun/process/0.1"
+        },
+        {
+          "@id": "https://w3id.org/ro/wfrun/workflow/0.1"
+        },
+        {
+          "@id": "https://w3id.org/workflowhub/workflow-ro-crate/1.0"
+        },
+        {
+          "@id": "https://w3id.org/ro/wfrun/provenance/0.1"
+        }
+      ],
+      "mainEntity": {
+        "@id": "workflow/workflow.wdl"
+      },
+      "mentions": [
+        {
+          "@id": "#run"
+        },
+        {
+          "@id": "#organize"
+        }
+      ],
+      "hasPart": [
+        {
+          "@id": "workflow/workflow.wdl"
+        }
+      ],
+      "author": {
+        "@id": "#agent"
+      }
+    }
+  ]
+}

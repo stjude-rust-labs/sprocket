@@ -7,7 +7,6 @@
 //! (shard/attempt) requires extending the task monitor and schema and is left
 //! to a follow-on.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::Context as _;
@@ -21,6 +20,7 @@ use rocraters::ro_crate::constraints::Id;
 use rocraters::ro_crate::contextual_entity::ContextualEntity;
 use rocraters::ro_crate::data_entity::DataEntity;
 use rocraters::ro_crate::graph_vector::GraphVector;
+use rocraters::ro_crate::schema::Map;
 
 use super::RoCrateOptions;
 use super::context::ScrubbedLog;
@@ -43,7 +43,7 @@ pub struct TaskEntityIds {
 }
 
 /// Builds a `dynamic_entity` map from `(key, value)` pairs.
-fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<HashMap<String, EntityValue>> {
+fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
     Some(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 

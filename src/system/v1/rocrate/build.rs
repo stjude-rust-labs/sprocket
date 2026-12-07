@@ -1,7 +1,5 @@
 //! Assembles the Workflow Run RO-Crate graph from a `RunCrateContext`.
 
-use std::collections::HashMap;
-
 use anyhow::Result;
 use indexmap::IndexMap;
 use rocraters::ro_crate::constraints::DataType;
@@ -16,6 +14,7 @@ use rocraters::ro_crate::metadata_descriptor::MetadataDescriptor;
 use rocraters::ro_crate::rocrate::RoCrate;
 use rocraters::ro_crate::rocrate::RoCrateContext;
 use rocraters::ro_crate::root::RootDataEntity;
+use rocraters::ro_crate::schema::Map;
 use wdl::analysis::types::Optional;
 
 use super::METADATA_FILE;
@@ -59,7 +58,7 @@ fn ev_str(s: &str) -> EntityValue {
 }
 
 /// Builds the `dynamic_entity` map from `(key, value)` pairs.
-fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<HashMap<String, EntityValue>> {
+fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
     Some(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
@@ -303,7 +302,7 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
     for (name, value) in ctx.inputs_iter() {
         let id = value_to_entities("input", name, value, crate_root, opts, &mut crate_.graph)?;
         if let Some(param_id) = input_params.get(name) {
-            let mut property = HashMap::new();
+            let mut property = Map::new();
             property.insert("exampleOfWork".to_string(), ev_id(param_id));
             crate_.add_dynamic_entity_property(&id, property);
         }
@@ -316,7 +315,7 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
     for (name, value) in ctx.outputs.iter() {
         let id = value_to_entities("output", name, value, crate_root, opts, &mut crate_.graph)?;
         if let Some(param_id) = output_params.get(name) {
-            let mut property = HashMap::new();
+            let mut property = Map::new();
             property.insert("exampleOfWork".to_string(), ev_id(param_id));
             crate_.add_dynamic_entity_property(&id, property);
         }
@@ -454,7 +453,7 @@ pub fn add_import_parts(crate_: &mut RoCrate, import_ids: &[String]) {
             continue;
         }
 
-        let dynamic = root.dynamic_entity.get_or_insert_with(HashMap::new);
+        let dynamic = root.dynamic_entity.get_or_insert_with(Map::new);
         let mut ids = dynamic
             .remove("hasPart")
             .map(id_value_ids)
