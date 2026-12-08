@@ -24,6 +24,7 @@ use wdl::engine::CLEANUP_TASK_NAME_PREFIX;
 use wdl::engine::EngineEvent;
 
 use crate::metrics::TransferAccumulator;
+use crate::metrics::exit_code_and_signal;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::LogSource;
 use crate::system::v1::db::TaskStatus;
@@ -493,10 +494,11 @@ impl TaskMonitorSvc {
             }
             CrankshaftEvent::TaskCompleted { id, exit_statuses } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    let exit_status = exit_statuses.last().code();
+                    let (exit_status, exit_signal) = exit_code_and_signal(exit_statuses.last());
                     self.pending.push(TaskWrite::Completed {
                         name: name.clone(),
                         exit_status,
+                        exit_signal,
                         completed_at: Utc::now(),
                     });
                     self.unfinished.remove(&name);
@@ -847,5 +849,68 @@ mod tests {
             let task = db.get_task(name).await.expect("failed to get task");
             assert_eq!(task.external_id.as_deref(), expected, "{name}");
         }
+    }
+
+    #[cfg(unix)]
+    #[sqlx::test]
+    async fn signal_exits_record_exit_code_and_signal(pool: sqlx::SqlitePool) {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::ExitStatus;
+
+        use nonempty::NonEmpty;
+
+        let db = Arc::new(
+            SqliteDatabase::from_pool(pool)
+                .await
+                .expect("failed to create database"),
+        );
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        let (_crankshaft_tx, crankshaft) = broadcast::channel(1);
+        let (_engine_tx, engine) = broadcast::channel(1);
+        let (_transfer_tx, transfer) = broadcast::channel(1);
+        let mut monitor = TaskMonitorSvc::new(
+            run_id,
+            db.clone(),
+            crankshaft,
+            engine,
+            transfer,
+            CancellationToken::new(),
+        );
+
+        // A signal status, as the LSF and Slurm backends report a job killed
+        // by a signal, and a normal exit.
+        for (id, name, status) in [
+            (1, "signaled", ExitStatus::from_raw(2)),
+            (2, "exited", ExitStatus::from_raw(1 << 8)),
+        ] {
+            monitor.handle_crankshaft_event(CrankshaftEvent::TaskCreated {
+                id,
+                name: name.to_string(),
+                tes_id: None,
+                token: CancellationToken::new(),
+            });
+            monitor.handle_crankshaft_event(CrankshaftEvent::TaskCompleted {
+                id,
+                exit_statuses: NonEmpty::new(status),
+            });
+        }
+        monitor.flush_final().await.expect("failed to flush tasks");
+
+        let task = db.get_task("signaled").await.expect("failed to get task");
+        assert_eq!(task.status, TaskStatus::Completed);
+        assert_eq!(task.exit_status, Some(130));
+        assert_eq!(task.exit_signal, Some(2));
+
+        let task = db.get_task("exited").await.expect("failed to get task");
+        assert_eq!(task.exit_status, Some(1));
+        assert_eq!(task.exit_signal, None);
     }
 }

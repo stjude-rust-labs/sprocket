@@ -314,6 +314,8 @@ pub struct Task {
     pub status: TaskStatus,
     /// Exit status from task completion.
     pub exit_status: Option<i32>,
+    /// The signal that terminated the task, if it was terminated by one.
+    pub exit_signal: Option<i32>,
     /// Error message if task failed.
     pub error: Option<String>,
     /// The stable WDL call path shared by every attempt of the same call.

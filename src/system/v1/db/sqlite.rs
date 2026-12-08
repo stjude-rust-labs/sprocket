@@ -640,9 +640,9 @@ impl Database for SqliteDatabase {
              r.id, ?, ?, ?, ? from runs r where r.uuid = ? on conflict(\"name\") do update set \
              call_id = coalesce(tasks.call_id, excluded.call_id), attempt = max(tasks.attempt, \
              excluded.attempt) returning name, (select uuid from runs where id = run_id) as \
-             run_uuid, status, exit_status, error, call_id, attempt, \"constraints\", \
-             retry_cause, utilization, submitted_at, external_id, created_at, started_at, \
-             completed_at",
+             run_uuid, status, exit_status, exit_signal, error, call_id, attempt, \
+             \"constraints\", retry_cause, utilization, submitted_at, external_id, created_at, \
+             started_at, completed_at",
         )
         .bind(task.name)
         .bind(task.status)
@@ -789,16 +789,18 @@ impl Database for SqliteDatabase {
         &self,
         name: &str,
         exit_status: Option<i32>,
+        exit_signal: Option<i32>,
         completed_at: DateTime<Utc>,
     ) -> Result<bool> {
         let result = sqlx::query(
             "update tasks
-             set status = ?, exit_status = ?, completed_at = ?
+             set status = ?, exit_status = ?, exit_signal = ?, completed_at = ?
              where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
              'cached')",
         )
         .bind(TaskStatus::Completed)
         .bind(exit_status)
+        .bind(exit_signal)
         .bind(completed_at)
         .bind(name)
         .execute(&self.pool)
@@ -863,7 +865,7 @@ impl Database for SqliteDatabase {
 
     async fn get_task(&self, name: &str) -> Result<Task> {
         let task: Option<Task> = sqlx::query_as(
-            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
+            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
              t.submitted_at, t.external_id,
                     t.created_at, t.started_at, t.completed_at
@@ -888,7 +890,7 @@ impl Database for SqliteDatabase {
         let offset = offset.unwrap_or(DEFAULT_OFFSET);
 
         let mut query = String::from(
-            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
+            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
              t.submitted_at, t.external_id,
                     t.created_at, t.started_at, t.completed_at
@@ -1180,16 +1182,18 @@ where
         TaskWrite::Completed {
             name,
             exit_status,
+            exit_signal,
             completed_at,
         } => {
             sqlx::query(
                 "update tasks
-                 set status = ?, exit_status = ?, completed_at = ?
+                 set status = ?, exit_status = ?, exit_signal = ?, completed_at = ?
                  where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
                  'cached')",
             )
             .bind(TaskStatus::Completed)
             .bind(exit_status)
+            .bind(exit_signal)
             .bind(completed_at)
             .bind(name)
             .execute(executor)
@@ -1847,7 +1851,7 @@ mod tests {
         .expect("failed to create task");
 
         assert!(
-            db.update_task_completed("t", Some(0), Utc::now())
+            db.update_task_completed("t", Some(0), None, Utc::now())
                 .await
                 .expect("failed to complete task")
         );
@@ -1897,7 +1901,7 @@ mod tests {
         // The failed attempt has typically already reached a terminal status
         // when its retry is announced; the cause must still be recorded.
         assert!(
-            db.update_task_completed("t", Some(137), Utc::now())
+            db.update_task_completed("t", Some(137), None, Utc::now())
                 .await
                 .expect("failed to complete task")
         );
@@ -2057,7 +2061,7 @@ mod tests {
         // Utilization arrives at termination, racing the completion event on
         // the other channel; it must be recordable on a terminal row.
         assert!(
-            db.update_task_completed("t", Some(0), Utc::now())
+            db.update_task_completed("t", Some(0), None, Utc::now())
                 .await
                 .expect("failed to complete task")
         );
@@ -2201,6 +2205,7 @@ mod tests {
             TaskWrite::Completed {
                 name: "t".to_string(),
                 exit_status: Some(0),
+                exit_signal: None,
                 completed_at: Utc::now(),
             },
             TaskWrite::Constraints {
@@ -2351,6 +2356,7 @@ mod tests {
                     TaskWrite::Completed {
                         name: name.clone(),
                         exit_status: Some(0),
+                        exit_signal: None,
                         completed_at: Utc::now(),
                     },
                 ])
@@ -2455,7 +2461,7 @@ mod tests {
         // The first terminal status wins; reconciliation of a finished task is
         // a no-op.
         assert!(
-            db.update_task_completed("t", Some(0), Utc::now())
+            db.update_task_completed("t", Some(0), None, Utc::now())
                 .await
                 .expect("failed to update task")
         );
@@ -2714,7 +2720,7 @@ mod tests {
         db.update_task_started("t3", Utc::now())
             .await
             .expect("failed to update task");
-        db.update_task_completed("t4", Some(0), Utc::now())
+        db.update_task_completed("t4", Some(0), None, Utc::now())
             .await
             .expect("failed to update task");
 

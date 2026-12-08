@@ -62,7 +62,12 @@ pub struct TaskAttemptMetrics {
     /// The status of the attempt.
     pub status: TaskStatus,
     /// The exit status of the attempt, if it completed execution.
+    ///
+    /// For an attempt terminated by a signal, this is 128 plus the signal
+    /// number.
     pub exit_status: Option<i32>,
+    /// The signal that terminated the attempt, if it was terminated by one.
+    pub exit_signal: Option<i32>,
     /// Wall time of the attempt in milliseconds, from execution start to
     /// completion.
     ///
@@ -258,6 +263,7 @@ pub fn build_run_metrics(
             attempt: task.attempt,
             status: task.status,
             exit_status: task.exit_status,
+            exit_signal: task.exit_signal,
             wall_time_ms,
             queued_ms: duration_ms(Some(task.created_at), task.started_at),
             pending_ms: duration_ms(task.submitted_at, task.started_at),

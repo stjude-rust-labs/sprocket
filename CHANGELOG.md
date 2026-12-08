@@ -68,6 +68,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* Fixed `exit_status` being `null` in metrics and the task API when an LSF or Slurm Apptainer job
+  was terminated by a signal; it now holds 128 plus the signal number, and a new `exit_signal` field
+  reports the signal ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
   member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its

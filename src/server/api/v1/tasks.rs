@@ -81,7 +81,11 @@ pub struct Task {
     /// Current task status.
     pub status: TaskStatus,
     /// Exit status from task completion.
+    ///
+    /// For a task terminated by a signal, this is 128 plus the signal number.
     pub exit_status: Option<i32>,
+    /// The signal that terminated the task, if it was terminated by one.
+    pub exit_signal: Option<i32>,
     /// Error message if task failed.
     pub error: Option<String>,
     /// The stable WDL call path shared by every attempt of the same call.
@@ -137,6 +141,7 @@ impl From<crate::system::v1::db::Task> for Task {
             run_uuid: task.run_uuid,
             status: task.status,
             exit_status: task.exit_status,
+            exit_signal: task.exit_signal,
             error: task.error,
             call_id: task.call_id,
             attempt: task.attempt,
@@ -508,6 +513,7 @@ mod tests {
             run_uuid: Uuid::nil(),
             status: TaskStatus::Completed,
             exit_status: Some(0),
+            exit_signal: None,
             error: None,
             call_id: None,
             attempt: 0,

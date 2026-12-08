@@ -268,6 +268,8 @@ pub enum TaskWrite {
         name: String,
         /// The task's exit status, if any.
         exit_status: Option<i32>,
+        /// The signal that terminated the task, if any.
+        exit_signal: Option<i32>,
         /// When the task completed.
         completed_at: DateTime<Utc>,
     },
@@ -577,6 +579,7 @@ pub trait Database: Send + Sync {
         &self,
         name: &str,
         exit_status: Option<i32>,
+        exit_signal: Option<i32>,
         completed_at: DateTime<Utc>,
     ) -> Result<bool>;
 
@@ -738,9 +741,10 @@ pub trait Database: Send + Sync {
                 TaskWrite::Completed {
                     name,
                     exit_status,
+                    exit_signal,
                     completed_at,
                 } => {
-                    self.update_task_completed(&name, exit_status, completed_at)
+                    self.update_task_completed(&name, exit_status, exit_signal, completed_at)
                         .await?;
                 }
                 TaskWrite::Failed {

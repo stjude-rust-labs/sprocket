@@ -9,6 +9,7 @@
 //! that response to a `metrics.json` file in the run directory.
 
 use std::collections::HashMap;
+use std::process::ExitStatus;
 
 use chrono::DateTime;
 use chrono::Utc;
@@ -41,6 +42,9 @@ struct AttemptRecord {
     status: TaskStatus,
     /// The exit status, when the attempt completed execution.
     exit_status: Option<i32>,
+    /// The signal that terminated the attempt, when it was terminated by
+    /// one.
+    exit_signal: Option<i32>,
     /// The resolved execution constraints, when the attempt reached a backend.
     constraints: Option<serde_json::Value>,
     /// Why the attempt was retried, when it was.
@@ -66,6 +70,7 @@ impl AttemptRecord {
             attempt,
             status,
             exit_status: None,
+            exit_signal: None,
             constraints: None,
             retry_cause: None,
             utilization: None,
@@ -75,6 +80,26 @@ impl AttemptRecord {
             completed_at: None,
         }
     }
+}
+
+/// Splits a process exit status into its exit code and terminating signal.
+///
+/// Some backends report a job killed by a signal (for example, an LSF job
+/// killed for exceeding its memory limit) as a signal status, which has no
+/// exit code. Shells report such a process with an exit code of 128 plus the
+/// signal number, so that code is derived here to keep the exit code the
+/// engine saw.
+pub(crate) fn exit_code_and_signal(status: &ExitStatus) -> (Option<i32>, Option<i32>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        if let Some(signal) = status.signal() {
+            return (Some(128 + signal), Some(signal));
+        }
+    }
+
+    (status.code(), None)
 }
 
 /// Returns the rank of a status in the task lifecycle.
@@ -289,23 +314,23 @@ impl MetricsCollector {
             }
             CrankshaftEvent::TaskCompleted { id, exit_statuses } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    let exit_status = exit_statuses.last().code();
-                    self.finish(&name, TaskStatus::Completed, exit_status);
+                    let (exit_status, exit_signal) = exit_code_and_signal(exit_statuses.last());
+                    self.finish(&name, TaskStatus::Completed, exit_status, exit_signal);
                 }
             }
             CrankshaftEvent::TaskFailed { id, .. } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    self.finish(&name, TaskStatus::Failed, None);
+                    self.finish(&name, TaskStatus::Failed, None, None);
                 }
             }
             CrankshaftEvent::TaskCanceled { id } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    self.finish(&name, TaskStatus::Canceled, None);
+                    self.finish(&name, TaskStatus::Canceled, None, None);
                 }
             }
             CrankshaftEvent::TaskPreempted { id } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    self.finish(&name, TaskStatus::Preempted, None);
+                    self.finish(&name, TaskStatus::Preempted, None, None);
                 }
             }
             CrankshaftEvent::TaskResourceUsage { id, usage } => {
@@ -330,11 +355,18 @@ impl MetricsCollector {
     }
 
     /// Records an attempt reaching a terminal status.
-    fn finish(&mut self, name: &str, status: TaskStatus, exit_status: Option<i32>) {
+    fn finish(
+        &mut self,
+        name: &str,
+        status: TaskStatus,
+        exit_status: Option<i32>,
+        exit_signal: Option<i32>,
+    ) {
         let record = self.attempt(name, None, 0, status);
         if status_rank(record.status) < status_rank(status) || record.completed_at.is_none() {
             record.status = status;
             record.exit_status = exit_status;
+            record.exit_signal = exit_signal;
             record.completed_at = Some(Utc::now());
         }
     }
@@ -359,6 +391,7 @@ impl MetricsCollector {
                 run_uuid,
                 status: record.status,
                 exit_status: record.exit_status,
+                exit_signal: record.exit_signal,
                 error: None,
                 call_id: record.call_id,
                 attempt: record.attempt,
@@ -696,5 +729,49 @@ mod tests {
             assert_eq!(utilization["max_memory"], 1024);
             assert_eq!(utilization["cpu_time_ms"], 3000);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_code_and_signal_derives_code_for_signals() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        assert_eq!(
+            exit_code_and_signal(&ExitStatus::from_raw(2)),
+            (Some(130), Some(2))
+        );
+        assert_eq!(
+            exit_code_and_signal(&ExitStatus::from_raw(130 << 8)),
+            (Some(130), None)
+        );
+        assert_eq!(
+            exit_code_and_signal(&ExitStatus::from_raw(0)),
+            (Some(0), None)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_exits_record_exit_code_and_signal() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let mut collector = MetricsCollector::default();
+        collector.handle_crankshaft_event(CrankshaftEvent::TaskCreated {
+            id: 7,
+            name: "wf-t-x1".to_string(),
+            tes_id: None,
+            token: Default::default(),
+        });
+        // The LSF and Slurm backends report a job killed by a signal as a
+        // signal status.
+        collector.handle_crankshaft_event(CrankshaftEvent::TaskCompleted {
+            id: 7,
+            exit_statuses: nonempty::NonEmpty::new(ExitStatus::from_raw(2)),
+        });
+
+        let record = &collector.attempts["wf-t-x1"];
+        assert_eq!(record.status, TaskStatus::Completed);
+        assert_eq!(record.exit_status, Some(130));
+        assert_eq!(record.exit_signal, Some(2));
     }
 }
