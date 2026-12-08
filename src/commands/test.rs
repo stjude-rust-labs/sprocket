@@ -1133,15 +1133,8 @@ async fn summarize_results(
     }
 }
 
-fn create_run_root(path: &Path) -> Result<()> {
-    let parent = path.parent().context("test run directory has no parent")?;
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("creating test run directory `{}`", parent.display()))?;
-    create_run_dir(path)
-}
-
 fn create_run_dir(path: &Path) -> Result<()> {
-    std::fs::create_dir(path)
+    std::fs::create_dir_all(path)
         .with_context(|| format!("creating test run directory `{}`", path.display()))
 }
 
@@ -1499,7 +1492,7 @@ pub async fn test(
     let engine = Engine::new(engine_config)
         .await
         .context("failed to create WDL evaluation engine")?;
-    create_run_root(&run_dir)?;
+    create_run_dir(&run_dir)?;
     let cancellation = CancellationContext::new(FailureMode::Fast);
     let runner = Runner {
         root: run_dir,
@@ -1603,155 +1596,42 @@ pub async fn test(
 mod tests {
     use super::*;
 
-    async fn local_runner(root: PathBuf) -> Result<Runner> {
-        create_run_root(&root)?;
-        let mut config = Config::default().run.engine;
-        config.backends.insert(
-            "default".into(),
-            wdl::engine::config::BackendConfig::Local {
-                config: Default::default(),
-            },
-        );
-        Ok(Runner {
-            fixtures: Arc::new(EvaluationPath::from(root.as_path())),
-            root,
-            executables: None,
-            engine: Engine::new(config).await?,
-            status_bar: StatusBar::disabled(),
-            stdout: Stdout::Stdout,
-            output: CommandOutput::new(false),
-            permits: 2,
-            throttle: 0,
-            cancellation: CancellationContext::new(FailureMode::Fast),
-        })
-    }
-
     #[tokio::test]
-    async fn document_results_and_directories_are_isolated() -> Result<()> {
-        for (filenames, targets) in [
-            (["a/main.wdl", "b/main.wdl"], ["alpha", "beta"]),
-            (["a/main.wdl", "b/main.wdl"], ["same", "same"]),
-            (["alpha.wdl", "beta.wdl"], ["same", "same"]),
+    async fn summary_cleanup_uses_allocated_directories() -> Result<()> {
+        for (clean, iterations, retained, error_count) in [
+            (true, vec![Ok(IterationResult::Success)], false, 0),
+            (false, vec![Ok(IterationResult::Success)], true, 0),
+            (
+                true,
+                vec![Ok(IterationResult::Fail(anyhow!("failed")))],
+                true,
+                1,
+            ),
+            (true, vec![Err(anyhow!("errored"))], true, 1),
+            (
+                true,
+                vec![
+                    Ok(IterationResult::Success),
+                    Ok(IterationResult::Fail(anyhow!("failed"))),
+                ],
+                true,
+                1,
+            ),
+            (
+                true,
+                vec![Ok(IterationResult::Success), Err(anyhow!("errored"))],
+                true,
+                1,
+            ),
+            (true, vec![], true, 0),
         ] {
             let workspace = tempfile::tempdir()?;
-            for (index, (filename, target)) in filenames.iter().zip(targets).enumerate() {
-                let path = workspace.path().join(filename);
-                std::fs::create_dir_all(path.parent().unwrap())?;
-                std::fs::write(
-                    path,
-                    format!(
-                        "version 1.2\nworkflow {target} {{ output {{ Int value = {index} }} }}\n"
-                    ),
-                )?;
-            }
-            let source = Source::Directory(workspace.path().to_path_buf());
-            let analysis = Analysis::default()
-                .add_source(source.clone())
-                .run(wdl::diagnostics::Mode::Full, false)
-                .await
-                .map_err(|e| anyhow!("{e:?}"))?;
-            let documents: Vec<_> = analysis
-                .filter(&[&source])
-                .map(|result| {
-                    let target = result.document().local_workflows().next().unwrap().name();
-                    let yaml = format!(
-                        "{target}:\n  - name: basic\n  - name: BASIC\n  - name: CON\n  - name: \
-                         NUL\n"
-                    );
-                    let mut diagnostics = Diagnostics::default();
-                    let tests = DocumentTests::parse(&yaml, &mut diagnostics).unwrap();
-                    assert!(diagnostics.is_empty());
-                    tests.validate(result.document()).unwrap();
-                    (result, tests)
-                })
-                .collect();
-            let runner = local_runner(workspace.path().join("runs").join("invocation")).await?;
-            let mut errors = Vec::new();
-            let results = runner
-                .run(
-                    documents,
-                    |_, _| false,
-                    false,
-                    true,
-                    &mut errors,
-                    LockFile::default(),
-                )
-                .await?;
-            assert!(errors.is_empty());
-            assert_eq!(results.len(), 2);
-            let outputs: Vec<_> = walkdir::WalkDir::new(&runner.root)
-                .into_iter()
-                .map(|entry| entry.unwrap())
-                .filter(|entry| entry.file_name() == "outputs.json")
-                .map(|entry| {
-                    serde_json::from_str::<JsonValue>(
-                        &std::fs::read_to_string(entry.path()).unwrap(),
-                    )
-                    .unwrap()["value"]
-                        .as_i64()
-                        .unwrap()
-                })
-                .collect();
-            assert_eq!(outputs.len(), 8);
-            assert_eq!(outputs.iter().filter(|value| **value == 0).count(), 4);
-            assert_eq!(outputs.iter().filter(|value| **value == 1).count(), 4);
-        }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn cleanup_uses_allocated_directories_and_preserves_failures() -> Result<()> {
-        for (clean, outcomes, retained) in [
-            (true, vec![Some(true)], false),
-            (false, vec![Some(true)], true),
-            (true, vec![Some(false)], true),
-            (true, vec![Some(true), Some(false)], true),
-            (true, vec![None], true),
-            (true, vec![Some(true), None], true),
-            (true, vec![], true),
-        ] {
-            let workspace = tempfile::tempdir()?;
-            let root = workspace.path().join("invocation");
-            create_run_dir(&root)?;
-            let test_root = root.join(Uuid::new_v4().to_string());
-            create_run_dir(&test_root)?;
-            let other_root = workspace.path().join("other-invocation");
-            create_run_root(&other_root)?;
-            let sentinel = other_root.join("sentinel");
+            let run_root = workspace.path().join("allocated");
+            create_run_dir(&run_root)?;
+            let artifact = run_root.join("artifact");
+            std::fs::write(&artifact, "retained")?;
+            let sentinel = workspace.path().join("sentinel");
             std::fs::write(&sentinel, "unchanged")?;
-            let mut iterations = Vec::new();
-            for (index, success) in outcomes.iter().enumerate() {
-                let run_dir = test_root.join((index + 1).to_string());
-                create_run_dir(&run_dir)?;
-                let Some(success) = success else {
-                    iterations.push(Err(anyhow!("injected assertion error")));
-                    continue;
-                };
-                let outputs = if *success {
-                    Ok(Outputs::default())
-                } else {
-                    Err(anyhow!("injected execution error").into())
-                };
-                let iteration = TestIteration {
-                    id: TestIdentifier {
-                        doc_id: Arc::new("document".into()),
-                        doc_name: "main".into(),
-                        target: "main".into(),
-                        test_name: "basic".into(),
-                        iteration_num: index + 1,
-                    },
-                    result: RunResult::Workflow(outputs),
-                    assertions: Arc::new(Assertions::default()),
-                    run_dir: run_dir.clone(),
-                    cancellation: CancellationContext::new(FailureMode::Fast),
-                };
-                iterations.push(
-                    iteration
-                        .evaluate(None, clean, true, Stdout::Stdout, CommandOutput::new(false))
-                        .await,
-                );
-                assert_eq!(run_dir.exists(), !clean || !success);
-            }
             let results = IndexMap::from([(
                 Arc::new("document".into()),
                 DocumentResults {
@@ -1761,7 +1641,7 @@ mod tests {
                         IndexMap::from([(
                             "basic".into(),
                             TestResults {
-                                run_root: test_root.clone().into(),
+                                run_root: run_root.clone().into(),
                                 iterations,
                             },
                         )]),
@@ -1770,39 +1650,24 @@ mod tests {
             )]);
             let mut errors = Vec::new();
             summarize_results(results, clean, &mut errors, CommandOutput::new(false)).await;
-            assert_eq!(test_root.exists(), retained);
-            assert_eq!(
-                errors.len(),
-                outcomes
-                    .iter()
-                    .filter(|success| **success != Some(true))
-                    .count()
-            );
-            assert_eq!(std::fs::read_to_string(&sentinel)?, "unchanged");
-            clean_all_run_root(&root).await?;
-            assert!(!root.exists());
+            assert_eq!(run_root.exists(), retained);
+            assert_eq!(artifact.exists(), retained);
+            assert_eq!(errors.len(), error_count);
             assert_eq!(std::fs::read_to_string(&sentinel)?, "unchanged");
         }
         Ok(())
     }
 
     #[test]
-    fn run_directory_creation_rejects_existing_entries() -> Result<()> {
+    fn run_directory_creation_preserves_existing_files() -> Result<()> {
         let workspace = tempfile::tempdir()?;
-        let path = workspace.path().join("run");
-        create_run_root(&path)?;
-        std::fs::write(path.join("sentinel"), "unchanged")?;
-        assert!(create_run_root(&path).is_err());
-        assert_eq!(std::fs::read_to_string(path.join("sentinel"))?, "unchanged");
-        let file = workspace.path().join("file");
-        std::fs::write(&file, "unchanged")?;
-        assert!(create_run_root(&file).is_err());
-        #[cfg(unix)]
-        {
-            let link = workspace.path().join("link");
-            std::os::unix::fs::symlink(&path, &link)?;
-            assert!(create_run_root(&link).is_err());
-        }
+        let run_dir = workspace.path().join("parent/run");
+        create_run_dir(&run_dir)?;
+        let sentinel = run_dir.join("sentinel");
+        std::fs::write(&sentinel, "unchanged")?;
+        create_run_dir(&run_dir)?;
+        assert_eq!(std::fs::read_to_string(&sentinel)?, "unchanged");
+        assert!(create_run_dir(&sentinel).is_err());
         Ok(())
     }
 

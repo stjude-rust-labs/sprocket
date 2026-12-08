@@ -69,8 +69,10 @@ pub(crate) const CONFIG_FILENAME: &str = "sprocket.toml";
 ///
 /// Otherwise, on macOS this is `$HOME/.config/sprocket/`, on Linux it follows
 /// `$XDG_CONFIG_HOME` (typically `~/.config/sprocket/`), on Windows it lands
-/// in `%APPDATA%/sprocket/`. Returns `None` when the underlying base
-/// directory cannot be determined (no `$HOME`, etc.).
+/// in `%APPDATA%/sprocket/`.
+///
+/// Returns `None` when the underlying base directory cannot be determined (no
+/// `$HOME`, etc.).
 pub fn config_root() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("SPROCKET_CONFIG_ROOT") {
         return Some(PathBuf::from(root));
@@ -80,6 +82,26 @@ pub fn config_root() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     let base = dirs::config_dir();
     base.map(|d| d.join("sprocket"))
+}
+
+/// Returns the user-level Sprocket cache directory.
+///
+/// The `SPROCKET_CACHE_ROOT` environment variable, when set, overrides the
+/// platform-specific default (this is primarily used to isolate cache
+/// during testing).
+///
+/// Otherwise, on macOS this is `$HOME/Library/Caches/sprocket`, on Linux it
+/// follows `$XDG_CACHE_HOME` (typically `~/.cache/sprocket/`), on Windows it
+/// lands in `%LOCALAPPDATA%/sprocket/`.
+///
+/// Returns `None` when the underlying base directory cannot be determined (no
+/// `$HOME`, etc.).
+pub fn cache_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("SPROCKET_CACHE_ROOT") {
+        return Some(PathBuf::from(root));
+    }
+
+    dirs::cache_dir().map(|p| p.join("sprocket"))
 }
 
 /// The capacity for the events channels.
@@ -683,6 +705,10 @@ pub struct ServerConfig {
     #[toml(default = default_orphan_timeout_minutes())]
     #[schemars(default = "default_orphan_timeout_minutes")]
     pub orphan_timeout_minutes: u64,
+    /// Minutes to wait, after a shutdown signal, for running tasks to finish
+    /// before canceling them. Unset waits until a second signal. Has no effect
+    /// in fast failure mode.
+    pub shutdown_timeout_minutes: Option<u64>,
 }
 
 impl Default for ServerConfig {
@@ -697,6 +723,7 @@ impl Default for ServerConfig {
             max_concurrent_runs: Default::default(),
             engine: EngineConfig::default(),
             orphan_timeout_minutes: default_orphan_timeout_minutes(),
+            shutdown_timeout_minutes: None,
         }
     }
 }
@@ -717,7 +744,7 @@ impl ServerConfig {
     /// The duration a session may go without a heartbeat before the runs it
     /// owns are considered orphaned.
     pub fn orphan_timeout(&self) -> Duration {
-        Duration::from_secs(self.orphan_timeout_minutes * 60)
+        Duration::from_mins(self.orphan_timeout_minutes)
     }
 
     /// Validates and normalizes the server configuration.
@@ -751,6 +778,11 @@ impl ServerConfig {
         // Validate the orphan timeout is at least a minute
         if self.orphan_timeout_minutes == 0 {
             bail!("`orphan_timeout_minutes` must be at least 1");
+        }
+
+        // Validate the shutdown timeout is at least a minute, if set
+        if self.shutdown_timeout_minutes == Some(0) {
+            bail!("`shutdown_timeout_minutes` must be at least 1");
         }
 
         // Canonicalize file paths
@@ -1586,6 +1618,21 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "failed to canonicalize path in `allowed_file_paths`: `does-not-exist`"
+        );
+    }
+
+    #[test]
+    fn zero_shutdown_timeout_is_rejected() {
+        let mut config = ServerConfig {
+            shutdown_timeout_minutes: Some(0),
+            ..Default::default()
+        };
+        let Err(error) = config.validate() else {
+            panic!("a zero shutdown timeout should error");
+        };
+        assert_eq!(
+            error.to_string(),
+            "`shutdown_timeout_minutes` must be at least 1"
         );
     }
 

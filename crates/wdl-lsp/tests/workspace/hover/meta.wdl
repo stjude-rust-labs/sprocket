@@ -1,4 +1,4 @@
-version 1.3
+version 1.4
 
 struct Person {
     parameter_meta {
@@ -54,5 +54,22 @@ task object_meta {
 
     command <<<
         echo "~{name} ~{message} ~{only_help}"
+    >>>
+}
+
+task structured_meta {
+    parameter_meta {
+        coords: {
+            x: 1,
+            y: 2
+        }
+    }
+
+    input {
+        String coords
+    }
+
+    command <<<
+        echo "~{coords}"
     >>>
 }
