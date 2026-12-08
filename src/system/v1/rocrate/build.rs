@@ -267,15 +267,24 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
         type_: DataType::TermArray(wf_types),
         dynamic_entity: bag(workflow_props),
     }));
+    let mut wdl_props = vec![
+        ("name", ev_str("Workflow Description Language")),
+        ("alternateName", ev_str("WDL")),
+        (
+            "identifier",
+            ev_id("https://w3id.org/workflowhub/workflow-ro-crate#wdl"),
+        ),
+        ("url", ev_str("https://openwdl.org")),
+    ];
+    if let Some(version) = ctx.document.version() {
+        wdl_props.push(("version", ev_str(&version.to_string())));
+    }
     crate_
         .graph
         .push(GraphVector::ContextualEntity(ContextualEntity {
             id: "#wdl".to_string(),
             type_: DataType::Term("ComputerLanguage".to_string()),
-            dynamic_entity: bag(vec![
-                ("name", ev_str("WDL")),
-                ("url", ev_str("https://openwdl.org")),
-            ]),
+            dynamic_entity: bag(wdl_props),
         }));
 
     // Formal parameters from the selected callable's interface.

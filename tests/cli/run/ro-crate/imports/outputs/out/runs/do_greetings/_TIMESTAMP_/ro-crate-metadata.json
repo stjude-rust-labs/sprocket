@@ -48,8 +48,13 @@
     {
       "@id": "#wdl",
       "@type": "ComputerLanguage",
-      "name": "WDL",
-      "url": "https://openwdl.org"
+      "name": "Workflow Description Language",
+      "alternateName": "WDL",
+      "identifier": {
+        "@id": "https://w3id.org/workflowhub/workflow-ro-crate#wdl"
+      },
+      "url": "https://openwdl.org",
+      "version": "1.4"
     },
     {
       "@id": "#organize",
