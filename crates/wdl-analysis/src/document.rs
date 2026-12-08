@@ -32,6 +32,7 @@ use crate::config::Config;
 use crate::diagnostics::Context;
 use crate::diagnostics::no_common_type;
 use crate::document::cache::AnalysisCache;
+use crate::document::cache::Import;
 use crate::graph::DocumentGraph;
 use crate::graph::ParseState;
 use crate::types::CallType;
@@ -1686,6 +1687,11 @@ impl Document {
     /// Gets a successfully resolved namespace in the document by name.
     pub fn namespace(&self, name: &str) -> Option<&Namespace> {
         self.data.cache.namespace_by_name(name).map(|(_, ns)| ns)
+    }
+
+    /// Gets the resolved `import` statements in the document.
+    pub fn imports(&self) -> impl Iterator<Item = &Import> {
+        self.data.cache.imports().map(|(_, _, i)| i)
     }
 
     /// Gets the tasks in the document.

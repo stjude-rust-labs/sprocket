@@ -148,9 +148,20 @@
           "@id": "workflow/workflow.wdl"
         },
         {
+          "@id": "workflow/index.wdl"
+        },
+        {
           "@id": "workflow/greetings.wdl"
         }
       ]
+    },
+    {
+      "@id": "workflow/index.wdl",
+      "@type": [
+        "File",
+        "SoftwareSourceCode"
+      ],
+      "name": "workflow/index.wdl"
     },
     {
       "@id": "workflow/greetings.wdl",

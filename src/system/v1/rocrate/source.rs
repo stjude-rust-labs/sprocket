@@ -49,10 +49,7 @@ pub fn collect_sources(document: &Document) -> Vec<(String, String)> {
     let mut seen_urls: HashSet<String> = HashSet::from([document.uri().as_str().to_string()]);
 
     // Iteratively walk the import graph.
-    let mut stack: Vec<Document> = document
-        .namespaces()
-        .map(|ns| ns.document().clone())
-        .collect();
+    let mut stack: Vec<Document> = document.imports().map(|i| i.document().clone()).collect();
     while let Some(doc) = stack.pop() {
         let url = doc.uri().as_str().to_string();
         if !seen_urls.insert(url) {
@@ -60,8 +57,8 @@ pub fn collect_sources(document: &Document) -> Vec<(String, String)> {
         }
         let path = import_path_for(&doc.uri(), &mut used);
         out.push((path, document_text(&doc)));
-        for ns in doc.namespaces() {
-            stack.push(ns.document().clone());
+        for i in doc.imports() {
+            stack.push(i.document().clone());
         }
     }
     out

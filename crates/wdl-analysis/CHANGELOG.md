@@ -40,6 +40,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `retry_on_validation_failure` completions for WDL 1.4 `requirements` sections and `task` members,
   from [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
   ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+* Added `Document::imports()` to get the resolved import statements in the document
+  ([#955](https://github.com/stjude-rust-labs/sprocket/pull/955)).
 
 ### Changed
 
