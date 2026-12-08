@@ -3082,6 +3082,11 @@
           "description": "Prints diagnostics as one line.",
           "type": "string",
           "const": "one-line"
+        },
+        {
+          "description": "JSON.",
+          "type": "string",
+          "const": "json"
         }
       ]
     },

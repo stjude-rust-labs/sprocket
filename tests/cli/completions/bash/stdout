@@ -619,11 +619,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -653,11 +653,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -699,11 +699,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -733,11 +733,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -767,11 +767,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -801,11 +801,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -905,11 +905,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -939,11 +939,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -973,11 +973,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -1039,11 +1039,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -1093,11 +1093,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -1607,11 +1607,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --color)
@@ -1645,11 +1645,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -1715,11 +1715,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -1749,11 +1749,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -1787,11 +1787,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -1867,11 +1867,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2225,11 +2225,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2263,11 +2263,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2305,11 +2305,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2347,11 +2347,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2381,11 +2381,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2427,11 +2427,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2469,11 +2469,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2503,11 +2503,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2545,11 +2545,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2583,11 +2583,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2617,11 +2617,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2749,11 +2749,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2783,11 +2783,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2825,11 +2825,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2867,11 +2867,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2905,11 +2905,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2939,11 +2939,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -2985,11 +2985,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3157,11 +3157,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3207,11 +3207,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3265,11 +3265,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3331,11 +3331,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3385,11 +3385,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3443,11 +3443,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3493,11 +3493,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3527,11 +3527,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3561,11 +3561,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3665,11 +3665,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -3699,11 +3699,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -4497,11 +4497,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -4543,11 +4543,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -4637,11 +4637,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -4731,11 +4731,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -4765,11 +4765,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -4855,11 +4855,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)
@@ -4897,11 +4897,11 @@ _sprocket() {
                     return 0
                     ;;
                 --report-mode)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 -m)
-                    COMPREPLY=($(compgen -W "full one-line" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "full one-line json" -- "${cur}"))
                     return 0
                     ;;
                 --config)

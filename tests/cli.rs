@@ -909,5 +909,356 @@ fn main() {
         test_existence_only_file_normalization().map_err(Into::into)
     }));
 
+    trials.push(Trial::test("check/json-report", || {
+        test_json_report().map_err(Into::into)
+    }));
+
     libtest_mimic::run(&args, trials).exit();
+}
+
+/// Exercises the JSON CLI boundary with portable, locally created sources.
+fn test_json_report() -> Result<()> {
+    use serde_json::Value;
+
+    fn has_rule(report: &Value, rule: &str) -> bool {
+        report["files"][0]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["rule"] == rule)
+    }
+
+    let dir = TempDir::new()?;
+    let clean = dir.path().join("clean.wdl");
+    let lint_source = dir.path().join("lint.wdl");
+    let broken = dir.path().join("broken.wdl");
+    let importing = dir.path().join("importing.wdl");
+    let imported = dir.path().join("imported.wdl");
+    let config = dir.path().join("sprocket.toml");
+    let clean_text = "version 1.1\nworkflow clean {}\n";
+    let lint_text =
+        "version 1.1\nworkflow test {\n    input {\n        Int unused_value\n    }\n}\n";
+    fs::write(&clean, clean_text)?;
+    fs::write(&lint_source, lint_text)?;
+    fs::write(&broken, "version 1.1\nworkflow broken {\n")?;
+    fs::write(
+        &importing,
+        "version 1.1\nimport \"imported.wdl\" as imported\nworkflow main {}\n",
+    )?;
+    fs::write(&imported, lint_text)?;
+    fs::write(
+        &config,
+        "[common]\nreport_mode = \"json\"\n[check]\nunknown_key = true\n",
+    )?;
+
+    let run = |args: &[&str]| -> Result<std::process::Output> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sprocket"));
+        common::configure_child_llvm_profile(&mut command);
+        Ok(command
+            .current_dir(dir.path())
+            .env("SPROCKET_CONFIG_ROOT", dir.path())
+            .env("SPROCKET_CACHE_ROOT", dir.path().join("cache"))
+            .env("RUST_LOG", "sprocket::commands::check=info")
+            .args(args)
+            .output()?)
+    };
+    let parse = |output: &std::process::Output| -> Result<Value> {
+        let stdout = std::str::from_utf8(&output.stdout)?;
+        let mut stream = serde_json::Deserializer::from_str(stdout).into_iter::<Value>();
+        let value = stream
+            .next()
+            .ok_or_else(|| anyhow!("missing JSON report"))??;
+        if stream.next().is_some() {
+            bail!("stdout contains more than one JSON value");
+        }
+        Ok(value)
+    };
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "check",
+        "clean.wdl",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    let report = parse(&output)?;
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    for (index, (file, (path, text))) in files
+        .iter()
+        .zip([(&clean, clean_text), (&lint_source, lint_text)])
+        .enumerate()
+    {
+        assert_eq!(file["source"], path.to_str().unwrap());
+        assert_eq!(file["hash"]["algorithm"], "blake3");
+        assert_eq!(
+            file["hash"]["value"],
+            blake3::hash(text.as_bytes()).to_hex().as_str()
+        );
+        if index == 0 {
+            assert_eq!(file["diagnostics"], serde_json::json!([]));
+        } else {
+            assert_eq!(file["diagnostics"][0]["rule"], "UnusedInput");
+        }
+    }
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    let report = parse(&output)?;
+    let diagnostic = report["files"][0]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["rule"] == "UnusedInput")
+        .unwrap();
+    let start = lint_text.find("unused_value").unwrap();
+    assert_eq!(diagnostic["rule"], "UnusedInput");
+    assert_eq!(diagnostic["severity"], "warning");
+    assert_eq!(diagnostic["labels"][0]["start"], start);
+    assert_eq!(diagnostic["labels"][0]["end"], start + "unused_value".len());
+    assert_eq!(diagnostic["labels"][0]["primary"], true);
+    assert!(!std::str::from_utf8(&output.stderr)?.contains("UnusedInput"));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--config",
+        "sprocket.toml",
+        "lint",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    assert!(has_rule(&parse(&output)?, "UnusedInput"));
+    assert!(std::str::from_utf8(&output.stderr)?.contains("unknown configuration field"));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "check",
+        "--deny-warnings",
+        "lint.wdl",
+    ])?;
+    assert_eq!(output.status.code(), Some(1));
+    let report = parse(&output)?;
+    assert!(has_rule(&report, "UnusedInput"));
+    assert_eq!(
+        report["files"][0]["diagnostics"].as_array().unwrap().len(),
+        1
+    );
+    assert!(std::str::from_utf8(&output.stderr)?.contains("failing due to 1 warning"));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--config",
+        "sprocket.toml",
+        "--report-mode",
+        "one-line",
+        "lint",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(std::str::from_utf8(&output.stderr)?.contains("UnusedInput"));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "--deny-warnings",
+        "lint.wdl",
+    ])?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(has_rule(&parse(&output)?, "UnusedInput"));
+    assert!(std::str::from_utf8(&output.stderr)?.contains("failing due to"));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "--note",
+        "UnusedInput",
+        "--deny-notes",
+        "lint.wdl",
+    ])?;
+    assert_eq!(output.status.code(), Some(1));
+    let report = parse(&output)?;
+    assert!(
+        report["files"][0]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["rule"] == "UnusedInput"
+                && diagnostic["severity"] == "note")
+    );
+
+    let output = run(&[
+        "--skip-config-search",
+        "--color",
+        "always",
+        "--report-mode",
+        "json",
+        "lint",
+        "--hide-warnings",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    assert_eq!(
+        parse(&output)?["files"][0]["diagnostics"],
+        serde_json::json!([])
+    );
+    assert!(!output.stdout.contains(&0x1B));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "--off",
+        "UnusedInput",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    assert!(!has_rule(&parse(&output)?, "UnusedInput"));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "--suppress-imports",
+        "importing.wdl",
+    ])?;
+    assert!(output.status.success());
+    let report = parse(&output)?;
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().any(|file| {
+        file["source"] == imported.to_str().unwrap() && file["diagnostics"] == serde_json::json!([])
+    }));
+
+    let runtime = tokio::runtime::Runtime::new()?;
+    let remote = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let app = axum::Router::new().route(
+            "/remote.wdl",
+            axum::routing::get(move || async move { lint_text }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Ok::<_, std::io::Error>(format!("http://{addr}/remote.wdl"))
+    })?;
+    fs::write(
+        &importing,
+        format!("version 1.1\nimport \"{remote}\" as imported\nworkflow main {{}}\n"),
+    )?;
+    for (args, expect_remote) in [
+        (vec!["importing.wdl"], false),
+        (vec!["--show-remote-diagnostics", "importing.wdl"], true),
+    ] {
+        let mut command = vec!["--skip-config-search", "--report-mode", "json", "check"];
+        command.extend_from_slice(&args);
+        let output = run(&command)?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = parse(&output)?;
+        assert!(!std::str::from_utf8(&output.stderr)?.contains("UnusedInput"));
+        let entry = report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["source"] == remote);
+        assert_eq!(entry.is_some(), expect_remote);
+        if let Some(entry) = entry {
+            assert_eq!(entry["diagnostics"][0]["rule"], "UnusedInput");
+        }
+    }
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "check",
+        "broken.wdl",
+    ])?;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        parse(&output)?["files"][0]["diagnostics"][0]["severity"],
+        "error"
+    );
+    assert!(std::str::from_utf8(&output.stderr)?.contains("failing due to"));
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "check",
+        "missing.wdl",
+    ])?;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+
+    let invalid_config = dir.path().join("invalid.toml");
+    fs::write(&invalid_config, "[common\n")?;
+    let output = run(&[
+        "--skip-config-search",
+        "--config",
+        "invalid.toml",
+        "--report-mode",
+        "json",
+        "check",
+        "clean.wdl",
+    ])?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "--generate-baseline",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(dir.path().join("sprocket-baseline.toml").exists());
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "lint.wdl",
+    ])?;
+    assert!(output.status.success());
+    assert!(!has_rule(&parse(&output)?, "UnusedInput"));
+
+    fs::write(&lint_source, clean_text)?;
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "lint.wdl",
+    ])?;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(parse(&output)?["files"].as_array().unwrap().len(), 1);
+    assert!(std::str::from_utf8(&output.stderr)?.contains("stale"));
+
+    Ok(())
 }
