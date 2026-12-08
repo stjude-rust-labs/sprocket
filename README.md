@@ -50,6 +50,12 @@
 - **`sprocket validate`** validates a set of inputs read from files or on the command line against a
   task or workflow.
 
+`check`, `check --lint`, and `lint` can write JSON diagnostic reports. Select this mode with
+`sprocket --report-mode json check SOURCE` or `sprocket --report-mode json lint SOURCE`, or set
+`report_mode = "json"` under `[common]` in `sprocket.toml`. An explicit `--report-mode` option
+overrides the configuration value. See the [check and lint reference](https://sprocket.bio/reference/cli/check-lint)
+for the report format.
+
 ## Guiding Principles
 
 The following are high-level guiding principles of the Sprocket project.
