@@ -48,6 +48,7 @@ use crate::handlers::TypeEvalContext;
 use crate::handlers::common::comments_to_string;
 use crate::handlers::common::ensure_analyzed;
 use crate::handlers::common::location_from_span;
+use crate::handlers::common::object_string_value;
 use crate::handlers::common::position_to_offset;
 use crate::handlers::common::provide_callable_documentation;
 use crate::handlers::common::provide_enum_documentation;
@@ -663,6 +664,27 @@ fn find_parameter_meta_documentation(token: &SyntaxToken) -> Option<String> {
     None
 }
 
+/// Returns an object's `description` and `help` strings, joined by a blank
+/// line, or `None` if neither key is present.
+///
+/// Unlike the input and member lists, hovering a parameter directly asks about
+/// that one parameter, so the longer `help` text is included.
+fn object_description_and_help(obj: &MetadataObject) -> Option<String> {
+    match (
+        object_string_value(obj, "description"),
+        object_string_value(obj, "help"),
+    ) {
+        (Some(mut d), Some(h)) => {
+            d.push_str("\n\n");
+            d.push_str(&h);
+            Some(d)
+        }
+        (Some(d), None) => Some(d),
+        (None, Some(h)) => Some(h),
+        (None, None) => None,
+    }
+}
+
 /// Renders a `parameter_meta` value as a hover documentation string.
 ///
 /// Strings are returned without surrounding quotes. Objects are flattened
@@ -678,39 +700,5 @@ fn render_parameter_meta_value(value: &MetadataValue) -> String {
             object_description_and_help(obj).unwrap_or_else(|| value.text().to_string())
         }
         _ => value.text().to_string().trim_matches('"').to_string(),
-    }
-}
-
-/// Returns the `description` and `help` strings from a metadata object,
-/// joined by a blank line, or `None` if neither key is present.
-fn object_description_and_help(obj: &MetadataObject) -> Option<String> {
-    let mut description: Option<String> = None;
-    let mut help: Option<String> = None;
-    for item in obj.items() {
-        let key = item.name().text().to_string();
-        if key != "description" && key != "help" {
-            continue;
-        }
-        if let MetadataValue::String(s) = item.value()
-            && let Some(t) = s.text()
-        {
-            let text = t.text().to_string();
-            if key == "description" {
-                description = Some(text);
-            } else {
-                help = Some(text);
-            }
-        }
-    }
-
-    match (description, help) {
-        (Some(mut d), Some(h)) => {
-            d.push_str("\n\n");
-            d.push_str(&h);
-            Some(d)
-        }
-        (Some(d), None) => Some(d),
-        (None, Some(h)) => Some(h),
-        (None, None) => None,
     }
 }

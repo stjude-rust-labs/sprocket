@@ -24,9 +24,8 @@ pub fn format_task_definition(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
+    stream.ignore_separating_blanks();
     let mut children = element.children().expect("task definition children");
-
-    stream.ignore_trailing_blank_lines();
 
     let task_keyword = children.next().expect("task keyword");
     assert_eq!(task_keyword.element().kind(), SyntaxKind::TaskKeyword);
@@ -99,6 +98,9 @@ pub fn format_task_definition(
 
         write_sections(&meta_sections, stream, config);
         write_sections(&parameter_meta_sections, stream, config);
+        if !config.sort_inputs {
+            stream.allow_blank_lines();
+        }
         write_sections(&input_sections, stream, config);
 
         stream.allow_blank_lines();
@@ -106,12 +108,13 @@ pub fn format_task_definition(
         for child in body {
             child.write(stream, config);
         }
-        stream.ignore_trailing_blank_lines();
         if !body_empty {
             stream.blank_line();
         }
+        stream.ignore_separating_blanks();
 
         write_sections(&command_sections, stream, config);
+        stream.allow_blank_lines();
         write_sections(&output_sections, stream, config);
         write_sections(&requirements_or_runtime_sections, stream, config);
         write_sections(&hints_sections, stream, config);
@@ -121,33 +124,47 @@ pub fn format_task_definition(
 
         stream.decrement_indent();
         stream.end_line();
+        stream.ignore_separating_blanks();
         close_brace.expect("task close brace").write(stream, config);
         stream.end_line();
     } else {
         let mut first_written = false;
         for child in children {
+            let allow_blanks = !config.sort_inputs
+                && matches!(child.element().kind(), SyntaxKind::InputSectionNode)
+                || matches!(
+                    child.element().kind(),
+                    SyntaxKind::OutputSectionNode
+                        | SyntaxKind::RequirementsSectionNode
+                        | SyntaxKind::RuntimeSectionNode
+                        | SyntaxKind::TaskHintsSectionNode
+                );
             match child.element().kind() {
-                SyntaxKind::InputSectionNode
-                | SyntaxKind::MetadataSectionNode
-                | SyntaxKind::ParameterMetadataSectionNode
-                | SyntaxKind::CommandSectionNode
-                | SyntaxKind::OutputSectionNode
+                SyntaxKind::OutputSectionNode
                 | SyntaxKind::RequirementsSectionNode
                 | SyntaxKind::RuntimeSectionNode
-                | SyntaxKind::TaskHintsSectionNode => {
+                | SyntaxKind::TaskHintsSectionNode
+                | SyntaxKind::InputSectionNode
+                | SyntaxKind::MetadataSectionNode
+                | SyntaxKind::ParameterMetadataSectionNode
+                | SyntaxKind::CommandSectionNode => {
                     if first_written {
                         stream.trim_while(|t| {
                             matches!(t, PreToken::BlankLine | PreToken::Trivia(Trivia::BlankLine))
                         });
                         stream.blank_line();
                     }
+                    if allow_blanks {
+                        stream.allow_blank_lines();
+                    }
                     (&child).write(stream, config);
+                    stream.ignore_separating_blanks();
                     stream.blank_line();
                 }
                 SyntaxKind::BoundDeclNode => {
                     stream.allow_blank_lines();
                     (&child).write(stream, config);
-                    stream.ignore_trailing_blank_lines();
+                    stream.ignore_separating_blanks();
                 }
                 SyntaxKind::CloseBrace => {
                     stream.trim_while(|t| {

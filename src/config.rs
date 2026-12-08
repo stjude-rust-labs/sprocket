@@ -69,8 +69,10 @@ pub(crate) const CONFIG_FILENAME: &str = "sprocket.toml";
 ///
 /// Otherwise, on macOS this is `$HOME/.config/sprocket/`, on Linux it follows
 /// `$XDG_CONFIG_HOME` (typically `~/.config/sprocket/`), on Windows it lands
-/// in `%APPDATA%/sprocket/`. Returns `None` when the underlying base
-/// directory cannot be determined (no `$HOME`, etc.).
+/// in `%APPDATA%/sprocket/`.
+///
+/// Returns `None` when the underlying base directory cannot be determined (no
+/// `$HOME`, etc.).
 pub fn config_root() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("SPROCKET_CONFIG_ROOT") {
         return Some(PathBuf::from(root));
@@ -80,6 +82,26 @@ pub fn config_root() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     let base = dirs::config_dir();
     base.map(|d| d.join("sprocket"))
+}
+
+/// Returns the user-level Sprocket cache directory.
+///
+/// The `SPROCKET_CACHE_ROOT` environment variable, when set, overrides the
+/// platform-specific default (this is primarily used to isolate cache
+/// during testing).
+///
+/// Otherwise, on macOS this is `$HOME/Library/Caches/sprocket`, on Linux it
+/// follows `$XDG_CACHE_HOME` (typically `~/.cache/sprocket/`), on Windows it
+/// lands in `%LOCALAPPDATA%/sprocket/`.
+///
+/// Returns `None` when the underlying base directory cannot be determined (no
+/// `$HOME`, etc.).
+pub fn cache_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("SPROCKET_CACHE_ROOT") {
+        return Some(PathBuf::from(root));
+    }
+
+    dirs::cache_dir().map(|p| p.join("sprocket"))
 }
 
 /// The capacity for the events channels.

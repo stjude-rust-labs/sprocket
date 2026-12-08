@@ -40,6 +40,11 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* Bumped the default severity of `StructOverMap` from `off` to `note`
+  ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
+* `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
+  `import`s, `output` sections, `hints` sections, and `requirement`/`runtime` sections)
+  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * WDL v1.4 is now enabled by default; the `wdl_1_4` feature flag is deprecated and will emit a
   warning if explicitly set to `false`
   ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
@@ -57,9 +62,18 @@ Rust library do not; executable compatibility is defined by the
   [`openwdl/wdl#788`](https://github.com/openwdl/wdl/pull/788). Paths passed to an imported task or
   workflow are no longer resolved against the imported document
   ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
+* The module cache directory will now default to `<CACHE DIR>/sprocket/modules` or
+  `./.sprocket/cache/modules`, rather than `<CONFIG DIR>/sprocket/cache/modules`
+  ([#1464](https://github.com/stjude-rust-labs/sprocket/pull/1464)).
 
 ### Fixed
 
+* `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
+  member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* Server list endpoints now use cursor-based (keyset) pagination instead of `OFFSET`. Pages stay
+  fast on large databases and no longer skip or repeat rows when new rows arrive between requests.
+  `next_token` is now an opaque string; numeric offset tokens from earlier versions are rejected
+  ([#1486](https://github.com/stjude-rust-labs/sprocket/pull/1486)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
   recognized fields instead of silently skipping it and exiting successfully
   ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).

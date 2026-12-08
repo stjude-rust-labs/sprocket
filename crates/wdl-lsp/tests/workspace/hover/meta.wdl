@@ -56,3 +56,20 @@ task object_meta {
         echo "~{name} ~{message} ~{only_help}"
     >>>
 }
+
+task structured_meta {
+    parameter_meta {
+        coords: {
+            x: 1,
+            y: 2
+        }
+    }
+
+    input {
+        String coords
+    }
+
+    command <<<
+        echo "~{coords}"
+    >>>
+}
