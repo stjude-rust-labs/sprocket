@@ -14,6 +14,10 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added JSON diagnostic reports for `sprocket check` and `sprocket lint`, selected with
+  `--report-mode json` or `[common].report_mode = "json"`. Reports are written to standard output
+  and include source content hashes and diagnostic byte spans
+  ([#1446](https://github.com/stjude-rust-labs/sprocket/issues/1446)).
 * Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
   only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
