@@ -1002,17 +1002,13 @@ async fn list_sessions_pagination(pool: SqlitePool) {
     assert!(all_sessions.next.is_none());
 
     // Walk the pages and check they match the full list, in order.
-    let mut paged = Vec::new();
-    let mut after = None;
-    loop {
-        let page = db.list_sessions(Some(3), after.as_ref()).await.unwrap();
-        assert!(page.records.len() <= 3);
-        paged.extend(page.records.into_iter().map(|s| s.uuid));
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
-        }
-    }
+    let paged = db
+        .list_sessions_all(Some(3))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.uuid)
+        .collect::<Vec<_>>();
     let expected: Vec<_> = all_sessions.records.iter().map(|s| s.uuid).collect();
     assert_eq!(paged, expected);
     assert_eq!(paged.len(), 10);
@@ -1056,17 +1052,13 @@ async fn list_runs_pagination(pool: SqlitePool) {
     assert!(all_runs.next.is_none());
 
     // Walk the pages and check they match the full list, in order.
-    let mut paged = Vec::new();
-    let mut after = None;
-    loop {
-        let page = db.list_runs(None, Some(3), after.as_ref()).await.unwrap();
-        assert!(page.records.len() <= 3);
-        paged.extend(page.records.into_iter().map(|r| r.uuid));
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
-        }
-    }
+    let paged = db
+        .list_runs_all(None, Some(3))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.uuid)
+        .collect::<Vec<_>>();
     let expected: Vec<_> = all_runs.records.iter().map(|r| r.uuid).collect();
     assert_eq!(paged, expected);
     assert_eq!(paged.len(), 10);

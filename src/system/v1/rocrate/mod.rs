@@ -171,7 +171,7 @@ async fn scrub_task_log_stream(
     policy: &RedactionPolicy,
 ) -> anyhow::Result<Option<String>> {
     let logs = db
-        .get_task_logs(task_name, Some(source), Some(i64::MAX), None)
+        .get_task_logs_all(task_name, Some(source), Some(i64::MAX))
         .await?;
     let chunks = logs
         .iter()
@@ -219,7 +219,7 @@ pub async fn emit(
         // Fetch every task for the run; `list_tasks` otherwise returns only the
         // first page.
         let tasks = db
-            .list_tasks(Some(run_id), None, Some(i64::MAX), None)
+            .list_tasks_all(Some(run_id), None, Some(i64::MAX))
             .await?;
         let scrubbed_logs = if opts.include_log_contents {
             let policy = RedactionPolicy;
