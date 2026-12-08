@@ -35,6 +35,8 @@
 
 - **`sprocket analyzer`** runs Sprocket as a LSP server, which is useful for IDE integration.
 - **`sprocket check`** performs static analysis on a document or directory of documents.
+  - Use `--report-mode json` for JSON diagnostic reports from `check` or `lint`.
+    See the [check and lint reference](https://sprocket.bio/reference/cli/check-lint).
 - **`sprocket completions`** generates shell completions for Sprocket.
 - **`sprocket config`** prints configuration values.
 - **`sprocket dev`** subcommand containing developmental and experimental commands:
@@ -49,12 +51,6 @@
 - **`sprocket test`** runs unit tests for a WDL workspace.
 - **`sprocket validate`** validates a set of inputs read from files or on the command line against a
   task or workflow.
-
-`check`, `check --lint`, and `lint` can write JSON diagnostic reports. Select this mode with
-`sprocket --report-mode json check SOURCE` or `sprocket --report-mode json lint SOURCE`, or set
-`report_mode = "json"` under `[common]` in `sprocket.toml`. An explicit `--report-mode` option
-overrides the configuration value. See the [check and lint reference](https://sprocket.bio/reference/cli/check-lint)
-for the report format.
 
 ## Guiding Principles
 
