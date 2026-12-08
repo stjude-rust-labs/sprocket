@@ -1,0 +1,7 @@
+{
+  "name": "greetings_mod",
+  "description": "The `greetings_mod` WDL module.",
+  "authors": ["Jane Doe <jane.doe@example.com>"],
+  "license": "Apache-2.0 OR MIT",
+  "repository": "https://github.com/stjude-rust-labs/sprocket"
+}

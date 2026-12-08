@@ -1,0 +1,15 @@
+{
+  "name": "inputs",
+  "description": "The `inputs` WDL module.",
+  "authors": [
+    "Jane Doe <jane.doe@example.com>"
+  ],
+  "license": "Apache-2.0 OR MIT",
+  "repository": "https://github.com/stjude-rust-labs/sprocket",
+  "entrypoint": "source.wdl",
+  "dependencies": {
+    "greetings_mod": {
+      "path": "greetings_mod"
+    }
+  }
+}

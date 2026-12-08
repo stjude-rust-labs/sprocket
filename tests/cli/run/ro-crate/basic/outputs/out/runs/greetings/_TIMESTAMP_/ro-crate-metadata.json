@@ -111,7 +111,7 @@
     {
       "@id": "./",
       "@type": "Dataset",
-      "name": "unmerchantable-rosamond-a74ff7",
+      "name": "_RUN_ID_",
       "description": "WDL workflow `greetings`",
       "datePublished": "_TIMESTAMP_",
       "license": "license not specified",

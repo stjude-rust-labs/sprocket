@@ -1,0 +1,1 @@
+run -qq --ro-crate -t do_greetings source.wdl

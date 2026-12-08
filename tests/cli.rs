@@ -91,6 +91,15 @@ static RO_CRATE_RUN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Regex pattern for `ro-crate-metadata.json` `Dataset` objects.
+static RO_CRATE_DATASET_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r##" {6}"@type": "Dataset",
+ {6}"name": "(?<id>.*)""##,
+    )
+    .unwrap()
+});
+
 /// Backtick-quoted Windows absolute paths in human-readable diagnostics.
 static WINDOWS_DRIVE_PATH_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"`([A-Za-z]:(?:[\\/]+[^\s\\/`]+)+[\\/]*)`"#).unwrap());
@@ -434,6 +443,11 @@ fn normalize_string(
         }
 
         if let Some(caps) = RO_CRATE_RUN_PATTERN.captures(&s) {
+            let match_ = caps.name("id").unwrap();
+            s.replace_range(match_.range(), "_RUN_ID_");
+        }
+
+        if let Some(caps) = RO_CRATE_DATASET_PATTERN.captures(&s) {
             let match_ = caps.name("id").unwrap();
             s.replace_range(match_.range(), "_RUN_ID_");
         }
