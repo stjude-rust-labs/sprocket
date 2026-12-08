@@ -15,7 +15,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -322,12 +321,6 @@ name = "base16ct"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
-
-[[package]]
-name = "base16ct"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 
 [[package]]
 name = "base64"
@@ -1003,7 +996,7 @@ dependencies = [
  "crankshaft-events",
  "futures",
  "indexmap 2.14.2",
- "nix",
+ "nix 0.31.4",
  "thiserror 2.0.21",
  "tokio",
  "tokio-retry2 0.9.1",
@@ -1029,7 +1022,7 @@ dependencies = [
  "futures",
  "growable-bloom-filter",
  "indexmap 2.14.2",
- "nix",
+ "nix 0.31.4",
  "nonempty",
  "rand 0.10.4",
  "regex",
@@ -1678,7 +1671,7 @@ version = "0.13.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
 dependencies = [
- "base16ct 0.2.0",
+ "base16ct",
  "crypto-bigint",
  "digest 0.10.7",
  "ff",
@@ -3502,6 +3495,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3934,7 +3939,7 @@ version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fc9e2161f1f215afdfce23677034ae137bbd45016a880c2eb3ba8eb95f085b2"
 dependencies = [
- "base16ct 0.2.0",
+ "base16ct",
  "ecdsa",
  "elliptic-curve",
  "primeorder",
@@ -4748,27 +4753,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ro-crate-rs"
-version = "0.7.0"
-source = "git+https://github.com/Serial-ATA/ro-crate-rs.git?branch=preserve-order#66b0dfe8a2020a1bbe813d5d7ef0d5aff2ecf956"
-dependencies = [
- "chrono",
- "dirs 7.0.0",
- "indexmap 2.14.2",
- "log",
- "rand 0.10.4",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "url",
- "uuid",
- "walkdir",
- "zip",
-]
-
-[[package]]
 name = "rowan"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5009,7 +4993,7 @@ version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
 dependencies = [
- "base16ct 0.2.0",
+ "base16ct",
  "der",
  "generic-array",
  "pkcs8",
@@ -5077,7 +5061,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
 dependencies = [
  "annotate-snippets",
- "base64 0.22.1",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -5449,7 +5433,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
- "base16ct 1.0.0",
+ "base64 0.23.1",
  "blake3",
  "bon",
  "bytesize",
@@ -5464,7 +5448,6 @@ dependencies = [
  "crankshaft-events",
  "criterion",
  "dialoguer",
- "digest-io",
  "dirs 7.0.0",
  "docker_credential",
  "futures",
@@ -5488,12 +5471,10 @@ dependencies = [
  "rand 0.10.4",
  "regex",
  "reqwest",
- "ro-crate-rs",
  "schemars 1.2.3",
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "sha2 0.11.3",
  "shellexpand",
  "shlex",
  "similar 3.2.1",
@@ -6021,7 +6002,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -7792,7 +7773,7 @@ dependencies = [
  "indexmap 2.14.2",
  "libc",
  "memchr",
- "nix",
+ "nix 0.32.0",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
