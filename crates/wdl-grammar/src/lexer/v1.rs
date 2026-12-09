@@ -258,24 +258,53 @@ pub enum BraceCommandToken {
     End,
 }
 
+/// Represents a token in a symbolic module path (e.g. `openwdl/csvkit`).
+///
+/// Unlike [`Token`], this sub-lexer emits whitespace and comments explicitly
+/// rather than skipping them as trivia, and groups any contiguous
+/// non-delimiter characters into a single [`Component`][Self::Component] so
+/// that malformed path components can be diagnosed cleanly.
+#[derive(Logos, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum SymbolicModulePathToken {
+    /// Contiguous whitespace.
+    #[regex(r"[ \t\r\n]+")]
+    Whitespace,
+
+    /// A comment.
+    #[regex(r"#[^\r\n]*", allow_greedy = true)]
+    Comment,
+
+    /// A path separator (`/`).
+    #[token("/")]
+    Slash,
+
+    /// A contiguous path component (everything up to whitespace, `#`, or `/`).
+    #[regex(r"[^ \t\r\n#/]+")]
+    Component,
+}
+
 /// Represents a WDL (v1) token.
 ///
-/// As WDL supports string interpolation, sub-lexers are used when certain
-/// tokens are encountered:
+/// As WDL supports string interpolation and context-sensitive constructs,
+/// sub-lexers are used when certain tokens are encountered:
 ///
-/// | Token                                                                    | Sub-lexer token     |
-/// | ------------------------------------------------------------------------ | ------------------- |
-/// | [SingleQuote][Token::SingleQuote]                                        | [SQStringToken]     |
-/// | [DoubleQuote][Token::DoubleQuote]                                        | [DQStringToken]     |
-/// | [OpenHeredoc][Token::OpenHeredoc]                                        | [HeredocToken]      |
-/// | [CommandKeyword][Token::CommandKeyword] ~> [OpenBrace][Token::OpenBrace] | [BraceCommandToken] |
+/// | Token                                                                      | Sub-lexer token           |
+/// | -------------------------------------------------------------------------- | ------------------------- |
+/// | [SingleQuote][Token::SingleQuote]                                          | [SQStringToken]           |
+/// | [DoubleQuote][Token::DoubleQuote]                                          | [DQStringToken]           |
+/// | [OpenHeredoc][Token::OpenHeredoc]                                          | [HeredocToken]            |
+/// | [CommandKeyword][Token::CommandKeyword] ~> [OpenBrace][Token::OpenBrace]   | [BraceCommandToken]       |
+/// | [ImportKeyword][Token::ImportKeyword] / [FromKeyword][Token::FromKeyword]  | [SymbolicModulePathToken] |
 ///
 /// After the start token is encountered, the [morph][super::Lexer::morph]
 /// method is used to morph the current lexer into a sub-lexer.
 ///
-/// When the sub-lexer token's `End` variant is encountered,
-/// [morph][super::Lexer::morph] is called again to morph the sub-lexer back to
-/// the WDL lexer using the [Token] type.
+/// For string and command sub-lexers, when the sub-lexer token's `End` variant
+/// is encountered, [morph][super::Lexer::morph] is called again to morph the
+/// sub-lexer back to the WDL lexer using the [Token] type. For
+/// [SymbolicModulePathToken], the lexer morphs back to [Token] upon
+/// encountering whitespace, a comment, or end of input.
 ///
 /// An unterminated string or heredoc can be determined by the lexer iterator
 /// terminating before the sub-lexer token's `End` variant is encountered.
@@ -1602,5 +1631,90 @@ validation"#,
 
         // Identifiers can't be keywords
         assert!(!is_ident("output"));
+    }
+
+    #[test]
+    fn symbolic_module_path_tokens() {
+        use SymbolicModulePathToken::*;
+
+        let lex = |s: &str| {
+            Lexer::<SymbolicModulePathToken>::new(s)
+                .map(map)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            lex("openwdl/csvkit"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Component), 8..14)
+            ]
+        );
+        assert_eq!(
+            lex("openwdl/csv-kit"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Component), 8..15)
+            ]
+        );
+        assert_eq!(
+            lex("openwdl/csvkit.wdl"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Component), 8..18)
+            ]
+        );
+        assert_eq!(
+            lex("openwdl//csvkit"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Slash), 8..9),
+                (Ok(Component), 9..15),
+            ]
+        );
+        assert_eq!(
+            lex("openwdl/./csvkit"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Component), 8..9),
+                (Ok(Slash), 9..10),
+                (Ok(Component), 10..16),
+            ]
+        );
+        assert_eq!(
+            lex("openwdl/../csvkit"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Component), 8..10),
+                (Ok(Slash), 10..11),
+                (Ok(Component), 11..17),
+            ]
+        );
+        assert_eq!(
+            lex("openwdl/csvkit#comment\n"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Component), 8..14),
+                (Ok(Comment), 14..22),
+                (Ok(Whitespace), 22..23),
+            ]
+        );
+        assert_eq!(lex("_foo"), vec![(Ok(Component), 0..4)]);
+        assert_eq!(lex("@task"), vec![(Ok(Component), 0..5)]);
+        assert_eq!(
+            lex("openwdl/foo\0bar"),
+            vec![
+                (Ok(Component), 0..7),
+                (Ok(Slash), 7..8),
+                (Ok(Component), 8..15)
+            ]
+        );
     }
 }

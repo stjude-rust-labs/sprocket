@@ -226,7 +226,8 @@ pub enum SyntaxKind {
     ImportMembersNode,
     /// Represents a single selected member in a symbolic import.
     ImportMemberNode,
-    /// Represents the unquoted module path `Ident ("/" Ident)*`.
+    /// Represents a contiguous unquoted module path `Ident ("/" Ident)*` with
+    /// no internal whitespace or comments.
     SymbolicModulePathNode,
     /// Represents an import alias node.
     ImportAliasNode,

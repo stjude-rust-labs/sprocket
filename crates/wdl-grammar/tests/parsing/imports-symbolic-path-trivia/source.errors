@@ -1,0 +1,84 @@
+error: whitespace is not allowed inside a symbolic module path
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:3:15
+  │
+3 │ import openwdl / csvkit
+  │               ^ unexpected whitespace in symbolic module path
+
+error: whitespace is not allowed inside a symbolic module path
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:4:16
+  │
+4 │ import openwdl/ csvkit
+  │                ^ unexpected whitespace in symbolic module path
+
+error: whitespace is not allowed inside a symbolic module path
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:5:15
+  │
+5 │ import openwdl /csvkit
+  │               ^ unexpected whitespace in symbolic module path
+
+error: whitespace is not allowed inside a symbolic module path
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:6:15
+  │
+6 │ import openwdl  /   csvkit
+  │               ^^ unexpected whitespace in symbolic module path
+
+error: whitespace is not allowed inside a symbolic module path
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:7:15
+  │  
+7 │   import openwdl
+  │ ╭──────────────^
+8 │ │     /csvkit
+  │ ╰────^ unexpected whitespace in symbolic module path
+
+error: whitespace is not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:9:16
+   │  
+ 9 │   import openwdl/
+   │ ╭───────────────^
+10 │ │     csvkit
+   │ ╰────^ unexpected whitespace in symbolic module path
+
+error: whitespace and comments are not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:11:15
+   │  
+11 │   import openwdl # comment
+   │ ╭───────────────^
+12 │ │     /csvkit
+   │ ╰────^ unexpected whitespace or comment in symbolic module path
+
+error: whitespace and comments are not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:13:16
+   │  
+13 │   import openwdl/ # comment
+   │ ╭────────────────^
+14 │ │     csvkit
+   │ ╰────^ unexpected whitespace or comment in symbolic module path
+
+error: whitespace and comments are not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:15:15
+   │  
+15 │   import openwdl#comment
+   │ ╭───────────────^
+16 │ │     /csvkit
+   │ ╰────^ unexpected whitespace or comment in symbolic module path
+
+error: whitespace and comments are not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:17:16
+   │  
+17 │   import openwdl/#comment
+   │ ╭────────────────^
+18 │ │     csvkit
+   │ ╰────^ unexpected whitespace or comment in symbolic module path
+
+error: whitespace is not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:19:22
+   │
+19 │ import * from openwdl / csvkit
+   │                      ^ unexpected whitespace in symbolic module path
+
+error: whitespace is not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:20:30
+   │
+20 │ import { sort } from openwdl/ csvkit
+   │                              ^ unexpected whitespace in symbolic module path
+

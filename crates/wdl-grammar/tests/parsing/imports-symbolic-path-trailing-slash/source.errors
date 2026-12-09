@@ -1,0 +1,36 @@
+error: expected symbolic module path component, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:4:1
+  │
+4 │ task ok {
+  │ ^^^^ unexpected `task` keyword
+
+error: expected symbolic module path component, but found `workflow` keyword
+  ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:9:1
+  │
+9 │ workflow wf {}
+  │ ^^^^^^^^ unexpected `workflow` keyword
+
+error: whitespace is not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:11:15
+   │
+11 │ import openwdl /
+   │               ^ unexpected whitespace in symbolic module path
+
+error: expected symbolic module path component, but found `as` keyword
+   ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:17:17
+   │
+17 │ import openwdl/ as csv
+   │                 ^^ unexpected `as` keyword
+
+error: whitespace is not allowed inside a symbolic module path
+   ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:22:16
+   │
+22 │ import openwdl/ task
+   │                ^ unexpected whitespace in symbolic module path
+
+error: expected symbolic module path component, but found end of input
+   ┌─ tests/parsing/imports-symbolic-path-trailing-slash/source.wdl:26:1
+   │
+26 │ 
+   │ ^ unexpected end of input
+

@@ -244,7 +244,8 @@ impl<N: TreeNode> AstNode<N> for ImportStatement<N> {
 
 /// Represents the unquoted path of a symbolic import.
 ///
-/// The path consists of one or more identifier components separated by `/`.
+/// The path consists of one or more valid WDL identifier components separated
+/// by `/` with no internal whitespace or comments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "unstable-python", sprocket_py_macros::ast(eq))]
 pub struct SymbolicModulePath<N: TreeNode = SyntaxNode>(N);

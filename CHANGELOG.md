@@ -68,6 +68,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* Fixed symbolic module path parsing in WDL 1.4 imports to reject internal whitespace, comments,
+  empty/trailing slashes, reserved keywords, and invalid identifier characters per the WDL 1.4
+  specification ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
 * `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
   member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * Server list endpoints now use cursor-based (keyset) pagination instead of `OFFSET`. Pages stay

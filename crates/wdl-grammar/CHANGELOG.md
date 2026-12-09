@@ -20,6 +20,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* Fixed symbolic module path parsing to use a dedicated `SymbolicModulePathToken` sub-lexer that
+  rejects internal whitespace, comments, empty/trailing slashes, reserved keywords, and invalid
+  identifier characters per the WDL 1.4 specification
+  ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
+* Fixed `Lexer::morph` and `Lexer::consume_remainder` rewinding peeked lexers across mismatched
+  token types ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
 * Recovery of struct literal items has been improved
   ([#1425](https://github.com/stjude-rust-labs/sprocket/pull/1425)).
 
