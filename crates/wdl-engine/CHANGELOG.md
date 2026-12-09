@@ -66,6 +66,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* Fixed the LSF backend monitor to query by set of job identifiers rather than using a tag prefix
+  ([#1487](https://github.com/stjude-rust-labs/sprocket/pull/1487)).
 * Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is
   unresponsive (e.g., on CephFS): cached images are used without taking a file lock, images are
   pulled to a temporary file and atomically moved into the cache, file lock acquisition no longer

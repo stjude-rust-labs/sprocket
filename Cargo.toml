@@ -200,6 +200,7 @@ windows-sys = { workspace = true, features = [
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 blake3.workspace = true
 bon.workspace = true
 bytesize.workspace = true
