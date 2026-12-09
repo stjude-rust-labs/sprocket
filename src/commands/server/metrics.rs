@@ -165,6 +165,19 @@ fn format_utilization(utilization: Option<&serde_json::Value>) -> Option<String>
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
+/// The most hosts listed for an attempt before the rest are counted.
+const MAX_LISTED_HOSTS: usize = 4;
+
+/// Formats an attempt's hosts as a comma-separated list, naming at most
+/// [`MAX_LISTED_HOSTS`] and counting the rest.
+fn format_hosts(hosts: &[String]) -> String {
+    let listed = hosts[..hosts.len().min(MAX_LISTED_HOSTS)].join(",");
+    match hosts.len().saturating_sub(MAX_LISTED_HOSTS) {
+        0 => listed,
+        more => format!("{listed} (+{more} more)"),
+    }
+}
+
 /// Renders one attempt line.
 fn attempt_line(attempt: &TaskAttemptMetrics, colorize: bool) -> String {
     let status = attempt.status.to_string();
@@ -191,6 +204,10 @@ fn attempt_line(attempt: &TaskAttemptMetrics, colorize: bool) -> String {
     if let Some(utilization) = format_utilization(attempt.utilization.as_ref()) {
         line.push_str("  ");
         line.push_str(&utilization);
+    }
+
+    if let Some(hosts) = attempt.hosts.as_ref().filter(|hosts| !hosts.is_empty()) {
+        line.push_str(&format!("  host {}", format_hosts(hosts)));
     }
 
     if let Some(cause) = &attempt.retry_cause {
@@ -354,6 +371,7 @@ mod tests {
                                 "code": 137,
                             })),
                             utilization: None,
+                            hosts: None,
                             logs: "/api/v1/tasks/wf-align-x1/logs".to_string(),
                         },
                         TaskAttemptMetrics {
@@ -372,6 +390,7 @@ mod tests {
                                 "avg_memory": 8589934592i64,
                                 "cpu_time_ms": 324_000,
                             })),
+                            hosts: Some(vec!["node07".to_string(), "node08".to_string()]),
                             logs: "/api/v1/tasks/wf-align-x2/logs".to_string(),
                         },
                     ],
@@ -393,6 +412,7 @@ mod tests {
                         constraints: None,
                         retry_cause: None,
                         utilization: None,
+                        hosts: None,
                         logs: "/api/v1/tasks/sub--wf-align-x1/logs".to_string(),
                     }],
                 },
@@ -406,6 +426,24 @@ mod tests {
                 preemption_wasted_ms: 0,
             },
         }
+    }
+
+    #[test]
+    fn long_host_lists_are_truncated() {
+        let hosts: Vec<String> = (1..=6).map(|n| format!("node{n:02}")).collect();
+        assert_eq!(
+            format_hosts(&hosts),
+            "node01,node02,node03,node04 (+2 more)"
+        );
+        assert_eq!(format_hosts(&hosts[..4]), "node01,node02,node03,node04");
+    }
+
+    #[test]
+    fn attempt_line_shows_hosts() {
+        let body = body();
+        let attempts = &body.calls[0].attempts;
+        assert!(attempt_line(&attempts[1], false).contains("host node07,node08"));
+        assert!(!attempt_line(&attempts[0], false).contains("host "));
     }
 
     #[test]

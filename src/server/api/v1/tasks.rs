@@ -125,6 +125,11 @@ pub struct Task {
     /// The job ID for LSF and Slurm, or the task ID for TES. `null` for other
     /// backends and for attempts that were never submitted.
     pub external_id: Option<String>,
+    /// The hosts the LSF or Slurm scheduler ran this attempt on.
+    ///
+    /// `null` for other backends, attempts that never started, and attempts
+    /// recorded before hosts were tracked.
+    pub hosts: Option<Vec<String>>,
     /// Timestamp when task started executing.
     pub started_at: Option<DateTime<Utc>>,
     /// Timestamp when task reached terminal state.
@@ -133,6 +138,17 @@ pub struct Task {
 
 impl From<crate::system::v1::db::Task> for Task {
     fn from(task: crate::system::v1::db::Task) -> Self {
+        let hosts = task.hosts.as_deref().and_then(|hosts| {
+            serde_json::from_str(hosts)
+                .inspect_err(|e| {
+                    tracing::warn!(
+                        "ignoring unreadable hosts recorded for task `{name}`: {e}",
+                        name = task.name
+                    )
+                })
+                .ok()
+        });
+
         Self {
             name: task.name,
             run_uuid: task.run_uuid,
@@ -147,6 +163,7 @@ impl From<crate::system::v1::db::Task> for Task {
             created_at: task.created_at,
             submitted_at: task.submitted_at,
             external_id: task.external_id,
+            hosts,
             started_at: task.started_at,
             completed_at: task.completed_at,
         }
@@ -518,9 +535,33 @@ mod tests {
             created_at: now,
             submitted_at: Some(now),
             external_id: None,
+            hosts: None,
             started_at: Some(now),
             completed_at: Some(now),
         }
+    }
+
+    #[test]
+    fn api_task_parses_hosts() {
+        let task = Task::from(crate::system::v1::db::Task {
+            hosts: Some(r#"["node07"]"#.to_string()),
+            ..db_task()
+        });
+        assert_eq!(task.hosts, Some(vec!["node07".to_string()]));
+
+        let task = Task::from(db_task());
+        assert_eq!(task.hosts, None);
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn api_task_warns_about_corrupt_hosts() {
+        let task = Task::from(crate::system::v1::db::Task {
+            hosts: Some("not json".to_string()),
+            ..db_task()
+        });
+        assert_eq!(task.hosts, None);
+        assert!(logs_contain("ignoring unreadable hosts recorded for task"));
     }
 
     #[tokio::test]

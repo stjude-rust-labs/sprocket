@@ -694,7 +694,7 @@ impl Database for SqliteDatabase {
              call_id = coalesce(tasks.call_id, excluded.call_id), attempt = max(tasks.attempt, \
              excluded.attempt) returning name, (select uuid from runs where id = run_id) as \
              run_uuid, status, exit_status, error, call_id, attempt, \"constraints\", \
-             retry_cause, utilization, submitted_at, external_id, created_at, started_at, \
+             retry_cause, utilization, submitted_at, external_id, hosts, created_at, started_at, \
              completed_at",
         )
         .bind(task.name)
@@ -746,6 +746,20 @@ impl Database for SqliteDatabase {
              where name = ?",
         )
         .bind(external_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn update_task_hosts(&self, name: &str, hosts: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "update tasks
+             set hosts = ?
+             where name = ?",
+        )
+        .bind(hosts)
         .bind(name)
         .execute(&self.pool)
         .await?;
@@ -918,7 +932,7 @@ impl Database for SqliteDatabase {
         let task: Option<Task> = sqlx::query_as(
             "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
-             t.submitted_at, t.external_id,
+             t.submitted_at, t.external_id, t.hosts,
                     t.created_at, t.started_at, t.completed_at
              from tasks t join runs r on t.run_id = r.id
              where t.name = ?",
@@ -943,7 +957,7 @@ impl Database for SqliteDatabase {
         let mut query = String::from(
             "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
-             t.submitted_at, t.external_id,
+             t.submitted_at, t.external_id, t.hosts,
                     t.created_at, t.started_at, t.completed_at,
                     cast(t.created_at as text) as cursor_created_at, t.rowid as cursor_id
              from tasks t join runs r on t.run_id = r.id where 1=1",
@@ -1189,6 +1203,17 @@ where
                  where name = ?",
             )
             .bind(external_id)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Hosts { name, hosts } => {
+            sqlx::query(
+                "update tasks
+                 set hosts = ?
+                 where name = ?",
+            )
+            .bind(hosts)
             .bind(name)
             .execute(executor)
             .await?;
@@ -2181,6 +2206,66 @@ mod tests {
             !db.update_task_utilization("missing", utilization)
                 .await
                 .expect("failed to update utilization")
+        );
+    }
+
+    #[sqlx::test]
+    async fn hosts_are_recorded_on_terminal_rows(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        db.create_task(NewTask::from_backend_event(
+            "t",
+            run_id,
+            TaskStatus::Initializing,
+        ))
+        .await
+        .expect("failed to create task");
+
+        // Hosts may arrive after the task has already reached a terminal
+        // status.
+        assert!(
+            db.update_task_completed("t", Some(0), Utc::now())
+                .await
+                .expect("failed to complete task")
+        );
+        assert!(
+            db.update_task_hosts("t", r#"["node03"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+
+        // A later report, such as after a requeue, replaces the earlier one.
+        assert!(
+            db.update_task_hosts("t", r#"["node11","node12"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+        assert_eq!(
+            db.get_task("t")
+                .await
+                .expect("failed to get task")
+                .hosts
+                .as_deref(),
+            Some(r#"["node11","node12"]"#)
+        );
+
+        // An unknown task is reported as not updated.
+        assert!(
+            !db.update_task_hosts("missing", r#"["node03"]"#)
+                .await
+                .expect("failed to update hosts")
         );
     }
 

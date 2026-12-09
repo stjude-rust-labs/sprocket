@@ -64,6 +64,7 @@ use crate::backend::ApptainerRuntime;
 use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
+use crate::backend::apptainer::record_hosts;
 use crate::backend::apptainer::record_job_id;
 use crate::config::Config;
 use crate::config::LsfApptainerBackendConfig;
@@ -203,6 +204,10 @@ struct JobRecord {
     /// CPU system time cost by executing the job.
     #[serde(default, rename = "RU_STIME")]
     system_cpu_time: String,
+    /// The hosts executing the job (e.g. `4*hostA:2*hostB`); empty or `-`
+    /// until the job is dispatched.
+    #[serde(default, rename = "EXEC_HOST")]
+    exec_host: String,
 }
 
 impl JobRecord {
@@ -222,6 +227,30 @@ impl JobRecord {
         usage.system_cpu_time_ms = parse_lsf_seconds(&self.system_cpu_time);
         usage
     }
+}
+
+/// Parses an LSF `exec_host` value (e.g. `4*hostA:2*hostB`) into ordered,
+/// de-duplicated plain hostnames.
+///
+/// Slot-count prefixes are dropped; empty and `-` values yield no hosts.
+/// Entries that still contain `*` once any slot count is dropped are kept
+/// as-is, with a warning.
+fn parse_lsf_exec_host(value: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for token in value.split(|c: char| c == ':' || c.is_whitespace()) {
+        let host = match token.split_once('*') {
+            Some((count, host)) if count.chars().all(|c| c.is_ascii_digit()) => host,
+            _ => token,
+        };
+        if host.is_empty() || host == "-" || hosts.iter().any(|h| h == host) {
+            continue;
+        }
+        if host.contains('*') {
+            warn!("keeping unrecognized LSF execution host `{host}`");
+        }
+        hosts.push(host.to_string());
+    }
+    hosts
 }
 
 /// Parses an LSF memory measurement (e.g. `12.5 Gbytes`) into bytes.
@@ -266,6 +295,16 @@ struct Job {
     state: JobState,
     /// The events associated with the job.
     events: Events,
+    /// The unique name of the task attempt the job executes.
+    name: String,
+    /// The `exec_host` value LSF last reported for the job, so an unchanged
+    /// value is not parsed (or warned about) again.
+    exec_host: String,
+    /// The execution hosts last reported for the job; empty until reported.
+    ///
+    /// A requeued job keeps its job ID, so hosts are reported again whenever
+    /// LSF reports a different set.
+    hosts: Vec<String>,
     /// The channel to notify of the completion of the job; provides the job's
     /// exit code.
     completed: oneshot::Sender<Result<u8>>,
@@ -286,6 +325,7 @@ impl MonitorState {
         &mut self,
         job_id: u64,
         crankshaft_id: u64,
+        name: &str,
         events: &Events,
         completed: oneshot::Sender<Result<u8>>,
     ) {
@@ -295,6 +335,9 @@ impl MonitorState {
                 crankshaft_id,
                 state: JobState::Pending,
                 events: events.clone(),
+                name: name.to_string(),
+                exec_host: String::new(),
+                hosts: Vec::new(),
                 completed,
             },
         );
@@ -332,6 +375,19 @@ impl MonitorState {
                     error = record.error
                 )));
                 continue;
+            }
+
+            // Report the execution hosts when LSF first reports them, and again
+            // if a requeue moves the job; this must precede the removal of a
+            // terminated job below. Only a changed value is parsed, so an
+            // unrecognized entry is warned about once
+            if record.exec_host != job.exec_host {
+                job.exec_host = record.exec_host.clone();
+                let hosts = parse_lsf_exec_host(&record.exec_host);
+                if !hosts.is_empty() && hosts != job.hosts {
+                    job.hosts = hosts.clone();
+                    record_hosts(&job.events, &job.name, hosts);
+                }
             }
 
             match record.state.parse::<JobState>() {
@@ -576,7 +632,13 @@ impl Monitor {
 
         let (tx, rx) = oneshot::channel();
         let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(job_id, crankshaft_id, request.context.events(), tx);
+        state.add_job(
+            job_id,
+            crankshaft_id,
+            &task_name,
+            request.context.events(),
+            tx,
+        );
         drop(state);
 
         Ok(SubmittedJob {
@@ -657,7 +719,7 @@ impl Monitor {
         let mut command = command
             .arg("-json") // JSON output
             .arg("-o") // output specified fields
-            .arg("jobid stat exit_code max_mem avg_mem cpu_used ru_utime ru_stime")
+            .arg("jobid stat exit_code max_mem avg_mem cpu_used ru_utime ru_stime exec_host")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1092,12 +1154,130 @@ mod tests {
 
     use super::*;
 
+    /// Builds a job record with the given state and execution hosts.
+    fn host_record(state: &str, exec_host: &str) -> JobRecord {
+        JobRecord {
+            job_id: "42".to_string(),
+            state: state.to_string(),
+            exit_code: "0".to_string(),
+            exec_host: exec_host.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// Drains the engine events, returning the reported `TaskHosts` events.
+    fn reported_hosts(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::EngineEvent>,
+    ) -> Vec<(String, Vec<String>)> {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter_map(|event| match event {
+                crate::EngineEvent::TaskHosts { name, hosts } => Some((name, hosts)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn exec_hosts_parse_to_plain_hostnames() {
+        assert_eq!(parse_lsf_exec_host("nodeA"), ["nodeA"]);
+        assert_eq!(parse_lsf_exec_host("4*nodeA:2*nodeB"), ["nodeA", "nodeB"]);
+        assert_eq!(parse_lsf_exec_host("nodeA:nodeA:nodeB"), ["nodeA", "nodeB"]);
+        assert!(parse_lsf_exec_host("").is_empty());
+        assert!(parse_lsf_exec_host("-").is_empty());
+    }
+
+    #[test]
+    fn hosts_are_reported_once_when_the_job_starts() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("PEND", "")]);
+        assert!(reported_hosts(&mut receiver).is_empty());
+
+        state.update_jobs(vec![host_record("RUN", "2*node07")]);
+        state.update_jobs(vec![host_record("RUN", "2*node07")]);
+        state.update_jobs(vec![host_record("DONE", "2*node07")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["node07".to_string()])]
+        );
+    }
+
+    #[test]
+    fn hosts_are_reported_for_jobs_first_seen_terminated() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("DONE", "node09")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["node09".to_string()])]
+        );
+    }
+
+    #[test]
+    fn hosts_are_reported_again_when_a_requeued_job_moves() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        // A requeue keeps the job ID; the job is redispatched elsewhere
+        state.update_jobs(vec![host_record("RUN", "node03")]);
+        state.update_jobs(vec![host_record("PEND", "")]);
+        state.update_jobs(vec![host_record("RUN", "node11")]);
+        state.update_jobs(vec![host_record("RUN", "node11")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [
+                ("task-0".to_string(), vec!["node03".to_string()]),
+                ("task-0".to_string(), vec!["node11".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    #[traced_test]
+    fn unrecognized_exec_hosts_are_kept_and_warned_about_once() {
+        assert_eq!(parse_lsf_exec_host("-*nodeA:2*nodeB"), ["-*nodeA", "nodeB"]);
+
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("RUN", "x*nodeC")]);
+        state.update_jobs(vec![host_record("RUN", "x*nodeC")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["x*nodeC".to_string()])]
+        );
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("unrecognized LSF execution host `x*nodeC`"))
+                .count()
+            {
+                1 => Ok(()),
+                n => Err(format!("expected one warning, found {n}")),
+            }
+        });
+    }
+
     #[test]
     #[traced_test]
     fn monitor_continues_after_bjobs_error() {
         let mut state = MonitorState::default();
         let (completed_tx, mut completed_rx) = oneshot::channel();
-        state.add_job(42, 0, &Events::default(), completed_tx);
+        state.add_job(42, 0, "task-0", &Events::default(), completed_tx);
         let state = Mutex::new(state);
 
         Monitor::handle_query_result(
@@ -1211,7 +1391,7 @@ mod tests {
     fn it_handles_a_record_error() {
         let mut state = MonitorState::default();
         let (completed_tx, mut completed_rx) = oneshot::channel();
-        state.add_job(42, 0, &Events::default(), completed_tx);
+        state.add_job(42, 0, "task-0", &Events::default(), completed_tx);
         let state = Mutex::new(state);
 
         assert!(matches!(completed_rx.try_recv(), Err(TryRecvError::Empty)));

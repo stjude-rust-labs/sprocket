@@ -48,6 +48,8 @@ struct AttemptRecord {
     /// The resource utilization observed for the attempt, when the backend
     /// reported it.
     utilization: Option<serde_json::Value>,
+    /// The hosts the scheduler ran the attempt on, when it reported them.
+    hosts: Option<Vec<String>>,
     /// When the attempt was first observed.
     created_at: DateTime<Utc>,
     /// When the attempt was submitted to an execution backend.
@@ -69,6 +71,7 @@ impl AttemptRecord {
             constraints: None,
             retry_cause: None,
             utilization: None,
+            hosts: None,
             created_at: Utc::now(),
             submitted_at: None,
             started_at: None,
@@ -212,6 +215,9 @@ impl MetricsCollector {
                 let constraints = serde_json::to_value(&constraints).ok();
                 self.attempt(&name, None, 0, TaskStatus::Initializing)
                     .constraints = constraints;
+            }
+            EngineEvent::TaskHosts { name, hosts } => {
+                self.attempt(&name, None, 0, TaskStatus::Initializing).hosts = Some(hosts);
             }
             EngineEvent::TaskRetrying {
                 prior_name,
@@ -368,6 +374,7 @@ impl MetricsCollector {
                 created_at: record.created_at,
                 submitted_at: record.submitted_at,
                 external_id: None,
+                hosts: record.hosts,
                 started_at: record.started_at,
                 completed_at: record.completed_at,
             })
@@ -437,6 +444,35 @@ pub fn local_run_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_are_reported_per_attempt() {
+        let mut collector = MetricsCollector::default();
+        collector.handle_engine_event(EngineEvent::TaskInitializing {
+            id: "wf-t".to_string(),
+            name: "wf-t-x1".to_string(),
+            attempt: 0,
+        });
+        collector.handle_engine_event(EngineEvent::TaskHosts {
+            name: "wf-t-x1".to_string(),
+            hosts: vec!["node07".to_string()],
+        });
+
+        let run = RunMetrics {
+            uuid: Uuid::nil(),
+            name: "test".to_string(),
+            status: crate::system::v1::db::RunStatus::Completed,
+            wall_time_ms: None,
+            backend: None,
+            sprocket_version: "0.0.0-test".to_string(),
+            transfer: None,
+        };
+        let response = collector.into_response(run);
+        assert_eq!(
+            response.calls[0].attempts[0].hosts,
+            Some(vec!["node07".to_string()])
+        );
+    }
 
     #[test]
     fn engine_events_accumulate_attempts_constraints_and_retries() {

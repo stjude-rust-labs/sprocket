@@ -49,6 +49,7 @@ use tracing::warn;
 use super::ApptainerRuntime;
 use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
+use super::apptainer::record_hosts;
 use super::apptainer::record_job_id;
 use super::output_with_timeout;
 use crate::ContainerImageOverrides;
@@ -298,6 +299,9 @@ struct JobRecord<'a> {
     max_rss: &'a str,
     /// The average resident set size of the job.
     avg_rss: &'a str,
+    /// The nodes allocated to the job, in Slurm's compressed hostlist form
+    /// (e.g. `node[01-03]`), or `None assigned` while pending.
+    node_list: &'a str,
 }
 
 impl<'a> JobRecord<'a> {
@@ -338,6 +342,8 @@ impl<'a> JobRecord<'a> {
         let avg_rss = fields
             .next()
             .context("`sacct` output missing average resident set size")?;
+        // The node list is advisory: a missing field must not fail the job
+        let node_list = fields.next().unwrap_or_default();
 
         Ok(Self {
             job_id,
@@ -350,6 +356,7 @@ impl<'a> JobRecord<'a> {
             avg_vm_size,
             max_rss,
             avg_rss,
+            node_list,
         })
     }
 
@@ -360,7 +367,7 @@ impl<'a> JobRecord<'a> {
     ///
     /// The first must always be the job ID.
     fn fields() -> &'static str {
-        "JobID,State,ExitCode,TotalCPU,SystemCPU,UserCPU,MaxVMSize,AveVMSize,MaxRSS,AveRSS"
+        "JobID,State,ExitCode,TotalCPU,SystemCPU,UserCPU,MaxVMSize,AveVMSize,MaxRSS,AveRSS,NodeList"
     }
 }
 
@@ -391,6 +398,136 @@ fn merge_slurm_usage(target: &mut TaskResourceUsage, source: TaskResourceUsage) 
     target.cpu_time_ms = target.cpu_time_ms.max(source.cpu_time_ms);
     target.user_cpu_time_ms = target.user_cpu_time_ms.max(source.user_cpu_time_ms);
     target.system_cpu_time_ms = target.system_cpu_time_ms.max(source.system_cpu_time_ms);
+}
+
+/// The maximum number of hosts expanded from a single Slurm node list.
+const MAX_NODE_LIST_HOSTS: usize = 4096;
+
+/// Parses a Slurm node list (e.g. `node[01-03,07],gpu5`) into ordered,
+/// de-duplicated plain hostnames.
+///
+/// Empty, `None assigned`, and `(null)` values yield no hosts, as nodes may
+/// not be allocated yet. Malformed values, and values expanding to more than
+/// [`MAX_NODE_LIST_HOSTS`] hosts, are logged and yield `None`.
+fn parse_slurm_node_list(value: &str) -> Option<Vec<String>> {
+    let value = value.trim();
+    if value.is_empty() || value == "None assigned" || value == "(null)" {
+        return Some(Vec::new());
+    }
+
+    let hosts = expand_slurm_node_list(value);
+    if hosts.is_none() {
+        warn!("ignoring unrecognized Slurm node list `{value}`");
+    }
+    hosts
+}
+
+/// Expands a non-empty Slurm node list, returning `None` if it is malformed
+/// or too large.
+///
+/// A hostname may hold any number of bracket groups (e.g.
+/// `rack[1-2]-n[01-04]`), which expand left to right with the leftmost group
+/// varying slowest, as Slurm orders them.
+fn expand_slurm_node_list(value: &str) -> Option<Vec<String>> {
+    // Split on commas outside of brackets, rejecting nested or unbalanced
+    // brackets
+    let mut tokens = Vec::new();
+    let mut in_brackets = false;
+    let mut start = 0;
+    for (i, c) in value.char_indices() {
+        match c {
+            '[' if !in_brackets => in_brackets = true,
+            ']' if in_brackets => in_brackets = false,
+            '[' | ']' => return None,
+            ',' if !in_brackets => {
+                tokens.push(&value[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_brackets {
+        return None;
+    }
+    tokens.push(&value[start..]);
+
+    let mut hosts: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for token in tokens {
+        if token.is_empty() {
+            return None;
+        }
+
+        let remaining = MAX_NODE_LIST_HOSTS - hosts.len();
+        let mut expanded = vec![String::new()];
+        let mut rest = token;
+        while !rest.is_empty() {
+            let (literal, group) = match rest.split_once('[') {
+                Some((literal, after)) => {
+                    let (spec, after) = after.split_once(']')?;
+                    rest = after;
+                    (literal, Some(spec))
+                }
+                None => (std::mem::take(&mut rest), None),
+            };
+
+            for host in &mut expanded {
+                host.push_str(literal);
+            }
+
+            let Some(spec) = group else {
+                continue;
+            };
+
+            let numbers = expand_slurm_range_spec(spec, remaining)?;
+            if expanded.len().saturating_mul(numbers.len()) > remaining {
+                return None;
+            }
+
+            expanded = expanded
+                .iter()
+                .flat_map(|host| numbers.iter().map(move |n| format!("{host}{n}")))
+                .collect();
+        }
+
+        for host in expanded {
+            if seen.insert(host.clone()) {
+                hosts.push(host);
+            }
+        }
+
+        if hosts.len() > MAX_NODE_LIST_HOSTS {
+            return None;
+        }
+    }
+
+    Some(hosts)
+}
+
+/// Expands the contents of one Slurm bracket group (e.g. `01-03,07`) into
+/// zero-padded numbers, returning `None` if it is malformed or holds more than
+/// `limit` numbers.
+fn expand_slurm_range_spec(spec: &str, limit: usize) -> Option<Vec<String>> {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+
+    let mut numbers = Vec::new();
+    for part in spec.split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        if !is_number(first) || !is_number(last) {
+            return None;
+        }
+
+        let width = first.len();
+        let first: u64 = first.parse().ok()?;
+        let last: u64 = last.parse().ok()?;
+        if first > last || last - first >= (limit - numbers.len().min(limit)) as u64 {
+            return None;
+        }
+
+        numbers.extend((first..=last).map(|n| format!("{n:0width$}")));
+    }
+
+    Some(numbers)
 }
 
 /// Parses a `sacct` size measurement (e.g. `123456K`, `1.5M`, or a bare
@@ -460,6 +597,16 @@ struct Job {
     state: JobState,
     /// The events associated with the job.
     events: Events,
+    /// The unique name of the task attempt the job executes.
+    name: String,
+    /// The node list Slurm last reported for the job, so an unchanged value is
+    /// not parsed (or warned about) again.
+    node_list: String,
+    /// The execution hosts last reported for the job; empty until reported.
+    ///
+    /// A requeued job keeps its job ID, so hosts are reported again whenever
+    /// Slurm allocates a different set.
+    hosts: Vec<String>,
     /// The channel to notify of the completion of the job; provides the job's
     /// exit code.
     completed: oneshot::Sender<Result<JobExitCode>>,
@@ -487,6 +634,7 @@ impl MonitorState {
         &mut self,
         job_id: u64,
         crankshaft_id: TaskId,
+        name: &str,
         events: &Events,
         completed: oneshot::Sender<Result<JobExitCode>>,
     ) {
@@ -496,6 +644,9 @@ impl MonitorState {
                 crankshaft_id,
                 state: JobState::Pending,
                 events: events.clone(),
+                name: name.to_string(),
+                node_list: String::new(),
+                hosts: Vec::new(),
                 completed,
             },
         );
@@ -548,9 +699,10 @@ impl MonitorState {
             let record = match JobRecord::new(job_id, fields) {
                 Ok(record) => record,
                 Err(e) => {
-                    // Fail the job and continue
-                    let job = self.jobs.remove(&job_id).unwrap();
-                    let _ = job.completed.send(Err(e));
+                    // Fail the job, if it is being monitored, and continue
+                    if let Some(job) = self.jobs.remove(&job_id) {
+                        let _ = job.completed.send(Err(e));
+                    }
                     continue;
                 }
             };
@@ -558,6 +710,21 @@ impl MonitorState {
             let Some(job) = self.jobs.get_mut(&job_id) else {
                 continue;
             };
+
+            // Report the execution hosts when Slurm first reports them, and
+            // again if a requeue moves the job; this must precede the removal
+            // of a terminated job below. Only a changed node list is parsed, so
+            // an unrecognized one is warned about once
+            if record.node_list != job.node_list {
+                job.node_list = record.node_list.to_string();
+                if let Some(hosts) = parse_slurm_node_list(record.node_list)
+                    && !hosts.is_empty()
+                    && hosts != job.hosts
+                {
+                    job.hosts = hosts.clone();
+                    record_hosts(&job.events, &job.name, hosts);
+                }
+            }
 
             if record.state != job.state {
                 // If the job state is now running, send the started event
@@ -814,7 +981,13 @@ impl Monitor {
 
         let (tx, rx) = oneshot::channel();
         let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(job_id, crankshaft_id, request.context.events(), tx);
+        state.add_job(
+            job_id,
+            crankshaft_id,
+            &task_name,
+            request.context.events(),
+            tx,
+        );
         drop(state);
 
         Ok(SubmittedJob {
@@ -1296,6 +1469,149 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
 mod tests {
     use super::*;
 
+    /// Drains the engine events, returning the reported `TaskHosts` events.
+    fn reported_hosts(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::EngineEvent>,
+    ) -> Vec<(String, Vec<String>)> {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter_map(|event| match event {
+                crate::EngineEvent::TaskHosts { name, hosts } => Some((name, hosts)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn node_lists_parse_to_plain_hostnames() {
+        assert_eq!(parse_slurm_node_list("node01").unwrap(), ["node01"]);
+        assert_eq!(
+            parse_slurm_node_list("node[01-03]").unwrap(),
+            ["node01", "node02", "node03"]
+        );
+        assert_eq!(
+            parse_slurm_node_list("node[08-10,15],gpu5").unwrap(),
+            ["node08", "node09", "node10", "node15", "gpu5"]
+        );
+        assert_eq!(
+            parse_slurm_node_list("rack1-n[1-2]").unwrap(),
+            ["rack1-n1", "rack1-n2"]
+        );
+        assert_eq!(parse_slurm_node_list("node01,node01").unwrap(), ["node01"]);
+        assert_eq!(parse_slurm_node_list("None assigned"), Some(vec![]));
+        assert_eq!(parse_slurm_node_list("(null)"), Some(vec![]));
+        assert_eq!(parse_slurm_node_list(""), Some(vec![]));
+        assert!(parse_slurm_node_list("node[5-1]").is_none());
+        assert!(parse_slurm_node_list("node[1-").is_none());
+        assert!(parse_slurm_node_list("node[a-b]").is_none());
+        assert!(parse_slurm_node_list("node[1-999999999]").is_none());
+        assert_eq!(
+            parse_slurm_node_list("rack[1-2]-n[01-02]").unwrap(),
+            ["rack1-n01", "rack1-n02", "rack2-n01", "rack2-n02"]
+        );
+        assert_eq!(
+            parse_slurm_node_list("r[1-2]n[3,5]-ib,gpu1").unwrap(),
+            ["r1n3-ib", "r1n5-ib", "r2n3-ib", "r2n5-ib", "gpu1"]
+        );
+        assert!(parse_slurm_node_list("a[1-100]b[1-100]").is_none());
+        assert!(parse_slurm_node_list("r[1-2][").is_none());
+    }
+
+    #[test]
+    fn job_monitor_ignores_malformed_rows_for_unknown_jobs() {
+        let mut monitor = MonitorState::new();
+        monitor.update_jobs("99|RUNNING");
+        assert!(monitor.jobs.is_empty());
+    }
+
+    #[test]
+    fn job_monitor_reports_hosts_once() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        monitor.update_jobs("42|PENDING|0:0||||||||None assigned");
+        assert!(reported_hosts(&mut receiver).is_empty());
+
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[01-02]");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[01-02]");
+        monitor.update_jobs("42|COMPLETED|0:0||||||||node[01-02]");
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [(
+                "task-0".to_string(),
+                vec!["node01".to_string(), "node02".to_string()]
+            )]
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn job_monitor_warns_once_about_an_unrecognized_node_list() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        // The same unrecognized node list on later polls is not warned about
+        // again
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[1-");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[1-");
+        assert!(reported_hosts(&mut receiver).is_empty());
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("unrecognized Slurm node list"))
+                .count()
+            {
+                1 => Ok(()),
+                n => Err(format!("expected one warning, found {n}")),
+            }
+        });
+    }
+
+    #[test]
+    fn job_monitor_reports_hosts_again_when_a_requeued_job_moves() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        // A requeue keeps the job ID; the job is reallocated elsewhere
+        monitor.update_jobs("42|RUNNING|0:0||||||||node03");
+        monitor.update_jobs("42|PENDING|0:0||||||||None assigned");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[11-12]");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[11-12]");
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [
+                ("task-0".to_string(), vec!["node03".to_string()]),
+                (
+                    "task-0".to_string(),
+                    vec!["node11".to_string(), "node12".to_string()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn job_monitor_reports_hosts_for_jobs_first_seen_terminated() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        monitor.update_jobs("42|COMPLETED|0:0||||||||node05");
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["node05".to_string()])]
+        );
+    }
+
     #[test]
     fn slurm_size_measurements_parse_to_bytes() {
         assert_eq!(parse_slurm_size("123456K"), Some(123456 * 1024));
@@ -1346,6 +1662,7 @@ mod tests {
             avg_vm_size: "888888K",
             max_rss: "123456K",
             avg_rss: "100000K",
+            node_list: "node01",
         };
 
         let utilization = record.utilization();
@@ -1365,11 +1682,11 @@ mod tests {
             .expect("Crankshaft events should be enabled");
         let (completed, _completion) = oneshot::channel();
         let mut monitor = MonitorState::new();
-        monitor.add_job(42, 7, &events, completed);
+        monitor.add_job(42, 7, "task-0", &events, completed);
 
         monitor.update_jobs(
-            "42|COMPLETED|0:0|||||||\n42.batch|COMPLETED|0:0|01:00:00|00:10:00|00:50:\
-             00|||123456K|100000K",
+            "42|COMPLETED|0:0||||||||node01\n42.batch|COMPLETED|0:0|01:00:00|00:10:00|00:50:\
+             00|||123456K|100000K|node01",
         );
 
         let usage = std::iter::from_fn(|| receiver.try_recv().ok())

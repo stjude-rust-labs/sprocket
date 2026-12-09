@@ -693,6 +693,19 @@ pub enum EngineEvent {
         /// The ID the backend assigned, such as an LSF or Slurm job ID.
         external_id: String,
     },
+    /// The execution backend reported the host(s) running a task execution
+    /// attempt.
+    ///
+    /// Sent by the LSF and Slurm backends when the scheduler first reports
+    /// hosts for the job, and again if they change (such as when a requeued
+    /// job is redispatched); the latest event supersedes earlier ones.
+    TaskHosts {
+        /// The unique name of the task for this attempt.
+        name: String,
+        /// The hosts running the attempt, as ordered, de-duplicated plain
+        /// hostnames; never empty.
+        hosts: Vec<String>,
+    },
     /// A task execution attempt failed and is being retried.
     ///
     /// A retry from the evaluator mints a new attempt name, which is
