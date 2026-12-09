@@ -889,7 +889,7 @@ async fn should_complete_validation_keyword() {
 
 #[tokio::test]
 async fn should_complete_callables() {
-    let mut ctx = setup(false).await;
+    let mut ctx = setup().await;
 
     // Position of `f` in `call say_hello as second after f` in callables.wdl
     let response = completion_request(&mut ctx, "callables.wdl", Position::new(10, 36))
