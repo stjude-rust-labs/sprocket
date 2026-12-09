@@ -1,0 +1,4 @@
+set -euo pipefail
+
+echo 'hello
+world' > split_strings.txt

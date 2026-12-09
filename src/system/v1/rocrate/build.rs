@@ -29,6 +29,7 @@ use super::WORKFLOW_ID;
 use super::WORKFLOW_RO_CRATE_PROFILE;
 use super::WORKFLOW_RUN_CRATE_PROFILE;
 use super::formal::formal_parameter;
+use super::value::is_remote;
 use super::value::sanitize_component;
 use super::value::value_to_entities;
 use crate::system::v1::exec::Target;
@@ -238,7 +239,7 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
     ];
     // Record the source location only when it is a remote URL; a local source
     // path would leak host filesystem layout.
-    if ctx.run.source.contains("://") {
+    if is_remote(&ctx.run.source) {
         workflow_props.push(("url", ev_str(&ctx.run.source)));
     }
     // `input`/`output` are `ComputationalWorkflow` properties; only attach them

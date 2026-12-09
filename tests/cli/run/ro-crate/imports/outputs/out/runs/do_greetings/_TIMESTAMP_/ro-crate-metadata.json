@@ -42,8 +42,7 @@
       "description": "WDL workflow `do_greetings`",
       "programmingLanguage": {
         "@id": "#wdl"
-      },
-      "url": "file://_TEMP_DIR_/source.wdl"
+      }
     },
     {
       "@id": "#wdl",
@@ -153,12 +152,23 @@
           "@id": "workflow/workflow.wdl"
         },
         {
+          "@id": "workflow/util.wdl"
+        },
+        {
           "@id": "workflow/index.wdl"
         },
         {
           "@id": "workflow/greetings.wdl"
         }
       ]
+    },
+    {
+      "@id": "workflow/util.wdl",
+      "@type": [
+        "File",
+        "SoftwareSourceCode"
+      ],
+      "name": "workflow/util.wdl"
     },
     {
       "@id": "workflow/index.wdl",

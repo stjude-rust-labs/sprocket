@@ -42,8 +42,7 @@
       "description": "WDL workflow `greetings`",
       "programmingLanguage": {
         "@id": "#wdl"
-      },
-      "url": "file://_TEMP_DIR_/source.wdl"
+      }
     },
     {
       "@id": "#wdl",

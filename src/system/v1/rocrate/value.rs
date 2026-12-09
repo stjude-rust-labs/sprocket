@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use anyhow::Context as _;
 use anyhow::Result;
@@ -15,6 +16,7 @@ use rocraters::ro_crate::graph_vector::GraphVector;
 use rocraters::ro_crate::schema::Map;
 use sha2::Digest;
 use sha2::Sha256;
+use url::Url;
 use wdl::engine::Value;
 
 use super::RoCrateOptions;
@@ -111,8 +113,8 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
 }
 
 /// Returns `true` when a host path string refers to a remote URL.
-fn is_remote(path_str: &str) -> bool {
-    path_str.contains("://")
+pub(super) fn is_remote(path_str: &str) -> bool {
+    Url::from_str(path_str).is_ok_and(|url| url.scheme() != "file")
 }
 
 /// Appends a trailing slash to directory `@id`s, per the RO-Crate convention
