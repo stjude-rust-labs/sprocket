@@ -747,6 +747,7 @@ fn add_wildcard_import(
                     .imported_structs()
                     .map(|(_, s)| ImportedStruct {
                         local_name: s.local_name.clone(),
+                        name: s.name.clone(),
                         offset: s.offset,
                         node: s.node.clone(),
                         span,
@@ -782,6 +783,7 @@ fn add_wildcard_import(
                     .imported_enums()
                     .map(|(_, e)| ImportedEnum {
                         local_name: e.local_name.clone(),
+                        name: e.name.clone(),
                         offset: e.offset,
                         node: e.node.clone(),
                         span,
