@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.29.0 - 2026-12-09
+
 ### Added
 
 * Added WDL 1.4 type checking and completions for the `preemptible` task hint and the

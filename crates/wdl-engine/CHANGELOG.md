@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.22.0 - 2026-12-09
+
 ### Added
 
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from

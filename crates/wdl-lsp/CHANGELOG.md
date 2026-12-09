@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.25.3 - 2026-12-09
+
 ### Added
 
 * Added support for the `textDocument/prepareRename` request
