@@ -9,8 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-* Added the `EngineEvent::TaskTerminationReason` event, sent by the LSF and Slurm Apptainer
-  backends with the scheduler's reason for ending a task attempt
+* Added the `EngineEvent::TaskTerminationReason` event, sent by the LSF and Slurm Apptainer backends
+  with the scheduler's reason for ending a task attempt
   ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
   [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and

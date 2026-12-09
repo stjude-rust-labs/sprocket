@@ -74,9 +74,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
-* Fixed `exit_status` being `null` in metrics and the task API when an LSF Apptainer job exited
-  with code 255 or a Slurm Apptainer job was ended by a signal; it now holds the exit code the
-  engine saw ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* Fixed `exit_status` being `null` in metrics and the task API when an LSF Apptainer job exited with
+  code 255 or a Slurm Apptainer job was ended by a signal; it now holds the exit code the engine saw
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * LSF and Slurm Apptainer tasks that the scheduler ended are no longer treated as successful when it
   reports exit code 0 or no exit code, such as an LSF job killed before it started or a Slurm job
   that reached its time limit ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).

@@ -127,7 +127,7 @@ enum JobState {
 impl JobState {
     /// The Slurm name of each job state.
     ///
-    /// See https://slurm.schedmd.com/job_state_codes.html for base states.
+    /// See <https://slurm.schedmd.com/job_state_codes.html> for base states.
     const SLURM_NAMES: [(&'static str, Self); 15] = [
         ("BOOT_FAIL", Self::BootFail),
         ("CANCELLED", Self::Canceled),
