@@ -85,9 +85,6 @@ impl Writable for &FormatElement {
                     v1::import::format_import_members(self, stream, config)
                 }
                 AstNode::ImportMember(_) => v1::import::format_import_member(self, stream, config),
-                AstNode::SymbolicModulePath(_) => {
-                    v1::import::format_symbolic_module_path(self, stream, config)
-                }
                 AstNode::IndexExpr(_) => v1::expr::format_index_expr(self, stream, config),
                 AstNode::InequalityExpr(_) => {
                     v1::expr::format_inequality_expr(self, stream, config)

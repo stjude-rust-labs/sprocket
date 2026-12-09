@@ -70,6 +70,10 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* Fixed symbolic module path parsing in WDL 1.4 imports to lex paths as a single contiguous token
+  with a dedicated sub-lexer, rejecting internal whitespace, comments, empty/trailing slashes,
+  reserved keywords, and invalid identifier characters per the WDL 1.4 specification
+  ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
 * Isolated `sprocket test` execution directories and results for each document and test, fixing
   collisions between WDL files with the same basename
   ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).

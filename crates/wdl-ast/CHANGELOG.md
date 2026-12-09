@@ -24,6 +24,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
   ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
+### Changed
+
+* Changed `v1::SymbolicModulePath` from an `AstNode` to an `AstToken` backed by
+  `SyntaxKind::SymbolicModulePath`: `v1::ImportSource::ModulePath` now holds
+  `SymbolicModulePath<N::Token>`, `SymbolicModulePath::components()` yields `&str`,
+  `SymbolicModulePath::text()` returns `&str` via `AstToken`, and `SymbolicModulePath` moved from
+  `Node` to `Token` ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
+
 ### Fixed
 
 * Fixed `WorkflowDefinition::allows_nested_inputs()` returning `false` for WDL 1.4 workflows
