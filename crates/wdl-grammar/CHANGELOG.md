@@ -32,8 +32,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-* Replaced `SyntaxKind::SymbolicModulePathNode` with a single `SyntaxKind::SymbolicModulePath`
-  token and added `Parser::morph_with`
+* Replaced `SyntaxKind::SymbolicModulePathNode` with a single `SyntaxKind::SymbolicModulePath` token
+  and added `Parser::morph_with`
   ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
 * Changed `SupportedVersion::default()` from `1.3` to `1.4`
   ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
