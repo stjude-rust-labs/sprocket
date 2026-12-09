@@ -120,7 +120,7 @@ async fn seed_completed_task(db: &Arc<dyn Database>) -> Uuid {
     db.update_task_started("task-one", Utc::now())
         .await
         .unwrap();
-    db.update_task_completed("task-one", Some(0), Utc::now())
+    db.update_task_completed("task-one", Some(0), None, Utc::now())
         .await
         .unwrap();
     db.insert_task_log("task-one", LogSource::Stdout, b"hello")
@@ -158,7 +158,7 @@ async fn run_task_counts_groups_by_status(pool: sqlx::SqlitePool) {
     }
     assert!(db.update_task_started("t3", Utc::now()).await.unwrap());
     assert!(
-        db.update_task_completed("t4", Some(0), Utc::now())
+        db.update_task_completed("t4", Some(0), None, Utc::now())
             .await
             .unwrap()
     );
@@ -461,7 +461,7 @@ async fn list_run_tasks_filters_by_status(pool: sqlx::SqlitePool) {
     }
     assert!(db.update_task_started("s3", Utc::now()).await.unwrap());
     assert!(
-        db.update_task_completed("s4", Some(0), Utc::now())
+        db.update_task_completed("s4", Some(0), None, Utc::now())
             .await
             .unwrap()
     );
@@ -852,9 +852,14 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
         .unwrap();
     db.update_task_pending("wf-a-x1", Utc::now()).await.unwrap();
     db.update_task_started("wf-a-x1", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x1", Some(137), Utc::now())
+    db.update_task_completed("wf-a-x1", Some(137), Some(9), Utc::now())
         .await
         .unwrap();
+    assert!(
+        db.update_task_termination_reason("wf-a-x1", "OUT_OF_MEMORY")
+            .await
+            .unwrap()
+    );
     db.update_task_retry_cause("wf-a-x1", r#"{"kind":"unacceptable_exit_code","code":137}"#)
         .await
         .unwrap();
@@ -870,7 +875,7 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     .await
     .unwrap();
     db.update_task_started("wf-a-x2", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x2", Some(0), Utc::now())
+    db.update_task_completed("wf-a-x2", Some(0), None, Utc::now())
         .await
         .unwrap();
     db.update_task_utilization(
@@ -955,6 +960,8 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     assert_eq!(attempts[0]["attempt"], 0);
     assert_eq!(attempts[0]["status"], "completed");
     assert_eq!(attempts[0]["exit_status"], 137);
+    assert_eq!(attempts[0]["exit_signal"], 9);
+    assert_eq!(attempts[0]["termination_reason"], "OUT_OF_MEMORY");
     assert_eq!(attempts[0]["constraints"]["cpu"], 2.0);
     assert_eq!(attempts[0]["constraints"]["memory"], 1024);
     assert_eq!(attempts[0]["retry_cause"]["kind"], "unacceptable_exit_code");
@@ -983,6 +990,8 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     assert_eq!(attempts[1]["name"], "wf-a-x2");
     assert_eq!(attempts[1]["attempt"], 1);
     assert_eq!(attempts[1]["status"], "completed");
+    assert!(attempts[1]["exit_signal"].is_null());
+    assert!(attempts[1]["termination_reason"].is_null());
     assert!(attempts[1]["retry_cause"].is_null());
     assert_eq!(attempts[1]["utilization"]["max_memory"], 241172480);
     assert_eq!(attempts[1]["utilization"]["cpu_time_ms"], 324000);
@@ -1033,7 +1042,7 @@ async fn run_metrics_reports_transfer_totals_for_failed_run(pool: sqlx::SqlitePo
     .await
     .unwrap();
     db.update_task_started("wf-a-x1", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x1", Some(1), Utc::now())
+    db.update_task_completed("wf-a-x1", Some(1), None, Utc::now())
         .await
         .unwrap();
 

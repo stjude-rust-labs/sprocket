@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added the `EngineEvent::TaskTerminationReason` event, sent by the LSF and Slurm Apptainer backends
+  with the scheduler's reason for ending a task attempt
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
   [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
   [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
@@ -66,6 +69,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* The LSF Apptainer backend's `TaskCompleted` event now reports exit codes 128 and 255 as those exit
+  codes; before, it reported 128 as exit code 0 and 255 as a stopped process. The task's own exit
+  code was not affected ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* The LSF Apptainer backend reports exit code 1 for a job in the `EXIT` state whose exit code is
+  missing or zero, instead of a successful exit
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* The Slurm Apptainer backend no longer reports a job that Slurm ended with exit code `0:0` (such as
+  on `TIMEOUT` or `NODE_FAIL`) as a successful exit; it uses the batch step's exit code, or exit
+  code 1. It reports Slurm's out-of-memory marker (signal 125) as `SIGKILL`, and signal 127 or more
+  as a normal exit, not a stopped process
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * Fixed the LSF backend monitor to query by set of job identifiers rather than using a tag prefix
   ([#1487](https://github.com/stjude-rust-labs/sprocket/pull/1487)).
 * Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is
