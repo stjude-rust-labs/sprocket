@@ -22,8 +22,32 @@ use wdl::engine::Value;
 use super::RoCrateOptions;
 use crate::system::v1::rocrate::hash::sha256_hex;
 
+/// Wraps an `@id` reference as an `EntityValue`.
+pub(super) fn ev_id(s: &str) -> EntityValue {
+    EntityValue::EntityId(Id::Id(s.to_string()))
+}
+
+/// Wraps a list of `@id` references as an `EntityValue`.
+pub(super) fn ev_ids(v: Vec<String>) -> EntityValue {
+    EntityValue::EntityId(Id::IdArray(v))
+}
+
+/// Extracts `@id` references from a single or array id value.
+pub(super) fn id_value_ids(value: EntityValue) -> Vec<String> {
+    match value {
+        EntityValue::EntityId(Id::Id(id)) => vec![id],
+        EntityValue::EntityId(Id::IdArray(ids)) => ids,
+        _ => Vec::new(),
+    }
+}
+
+/// Wraps a string literal as an `EntityValue`.
+pub(super) fn ev_str(s: &str) -> EntityValue {
+    EntityValue::EntityString(s.to_string())
+}
+
 /// Builds the `dynamic_entity` map from `(key, value)` pairs.
-fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
+pub(super) fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
     Some(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 

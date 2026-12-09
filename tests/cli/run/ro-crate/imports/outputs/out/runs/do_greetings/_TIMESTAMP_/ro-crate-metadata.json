@@ -168,7 +168,10 @@
         "File",
         "SoftwareSourceCode"
       ],
-      "name": "workflow/util.wdl"
+      "name": "workflow/util.wdl",
+      "programmingLanguage": {
+        "@id": "#wdl"
+      }
     },
     {
       "@id": "workflow/index.wdl",
@@ -176,7 +179,10 @@
         "File",
         "SoftwareSourceCode"
       ],
-      "name": "workflow/index.wdl"
+      "name": "workflow/index.wdl",
+      "programmingLanguage": {
+        "@id": "#wdl"
+      }
     },
     {
       "@id": "workflow/greetings.wdl",
@@ -184,7 +190,10 @@
         "File",
         "SoftwareSourceCode"
       ],
-      "name": "workflow/greetings.wdl"
+      "name": "workflow/greetings.wdl",
+      "programmingLanguage": {
+        "@id": "#wdl"
+      }
     }
   ]
 }

@@ -3,7 +3,6 @@
 use anyhow::Result;
 use indexmap::IndexMap;
 use rocraters::ro_crate::constraints::DataType;
-use rocraters::ro_crate::constraints::EntityValue;
 use rocraters::ro_crate::constraints::Id;
 use rocraters::ro_crate::constraints::License;
 use rocraters::ro_crate::context::ContextItem;
@@ -29,39 +28,15 @@ use super::WORKFLOW_ID;
 use super::WORKFLOW_RO_CRATE_PROFILE;
 use super::WORKFLOW_RUN_CRATE_PROFILE;
 use super::formal::formal_parameter;
+use super::value::bag;
+use super::value::ev_id;
+use super::value::ev_ids;
+use super::value::ev_str;
+use super::value::id_value_ids;
 use super::value::is_remote;
 use super::value::sanitize_component;
 use super::value::value_to_entities;
 use crate::system::v1::exec::Target;
-
-/// Wraps an `@id` reference as an `EntityValue`.
-fn ev_id(s: &str) -> EntityValue {
-    EntityValue::EntityId(Id::Id(s.to_string()))
-}
-
-/// Wraps a list of `@id` references as an `EntityValue`.
-fn ev_ids(v: Vec<String>) -> EntityValue {
-    EntityValue::EntityId(Id::IdArray(v))
-}
-
-/// Extracts `@id` references from a single or array id value.
-fn id_value_ids(value: EntityValue) -> Vec<String> {
-    match value {
-        EntityValue::EntityId(Id::Id(id)) => vec![id],
-        EntityValue::EntityId(Id::IdArray(ids)) => ids,
-        _ => Vec::new(),
-    }
-}
-
-/// Wraps a string literal as an `EntityValue`.
-fn ev_str(s: &str) -> EntityValue {
-    EntityValue::EntityString(s.to_string())
-}
-
-/// Builds the `dynamic_entity` map from `(key, value)` pairs.
-fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
-    Some(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-}
 
 /// Builds the `CreativeWork` contextual entity that a `conformsTo` profile URI
 /// resolves to, so the reference is not dangling.

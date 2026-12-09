@@ -13,6 +13,8 @@ use wdl::analysis::Document;
 use wdl::ast::AstNode;
 
 use super::WORKFLOW_ID;
+use crate::system::v1::rocrate::value::ev_id;
+use crate::system::v1::rocrate::value::ev_str;
 
 /// Derives a crate-relative `workflow/`-rooted file name for an import URL,
 /// collision-renaming repeated basenames using `used`.
@@ -91,10 +93,10 @@ pub fn materialize_sources(
                     "SoftwareSourceCode".to_string(),
                 ]),
                 dynamic_entity: Some(
-                    [(
-                        "name".to_string(),
-                        rocraters::ro_crate::constraints::EntityValue::EntityString(rel.clone()),
-                    )]
+                    [
+                        (String::from("name"), ev_str(&rel)),
+                        (String::from("programmingLanguage"), ev_id("#wdl")),
+                    ]
                     .into_iter()
                     .collect(),
                 ),
