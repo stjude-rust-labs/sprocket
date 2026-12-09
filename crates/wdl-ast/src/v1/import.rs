@@ -21,6 +21,7 @@ use crate::Ident;
 use crate::Span;
 use crate::SyntaxKind;
 use crate::SyntaxNode;
+use crate::SyntaxToken;
 use crate::TreeNode;
 use crate::TreeToken;
 
@@ -55,7 +56,7 @@ pub enum ImportSource<N: TreeNode = SyntaxNode> {
     /// A quoted string URI source, e.g. `"some/file.wdl"`.
     Uri(LiteralString<N>),
     /// An unquoted symbolic module path source, e.g. `wizard/spellbook`.
-    ModulePath(SymbolicModulePath<N>),
+    ModulePath(SymbolicModulePath<N::Token>),
 }
 
 #[cfg_attr(feature = "unstable-python", sprocket_py_macros::ast_methods)]
@@ -129,7 +130,7 @@ impl<N: TreeNode> ImportStatement<N> {
         if let Some(uri) = self.child::<LiteralString<N>>() {
             return ImportSource::Uri(uri);
         }
-        if let Some(path) = self.child::<SymbolicModulePath<N>>() {
+        if let Some(path) = self.token::<SymbolicModulePath<N::Token>>() {
             return ImportSource::ModulePath(path);
         }
         unreachable!(
@@ -218,8 +219,16 @@ impl<N: TreeNode> ImportStatement<N> {
                 Some((stem, uri.span()))
             }
             ImportSource::ModulePath(path) => {
-                let last = path.components().last()?;
-                Some((last.text().to_string(), last.span()))
+                let text = path.text();
+                let span = path.span();
+                let (offset, last) = match text.rfind('/') {
+                    Some(idx) => (idx + 1, &text[idx + 1..]),
+                    None => (0, text),
+                };
+                Some((
+                    last.to_string(),
+                    Span::new(span.start() + offset, last.len()),
+                ))
             }
         }
     }
@@ -242,49 +251,35 @@ impl<N: TreeNode> AstNode<N> for ImportStatement<N> {
     }
 }
 
-/// Represents the unquoted path of a symbolic import.
+/// Represents the unquoted path token of a symbolic import.
 ///
 /// The path consists of one or more valid WDL identifier components separated
 /// by `/` with no internal whitespace or comments.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "unstable-python", sprocket_py_macros::ast(eq))]
-pub struct SymbolicModulePath<N: TreeNode = SyntaxNode>(N);
+pub struct SymbolicModulePath<T: TreeToken = SyntaxToken>(T);
 
 #[cfg_attr(feature = "unstable-python", sprocket_py_macros::ast_methods)]
-impl<N: TreeNode> SymbolicModulePath<N> {
+impl<T: TreeToken> SymbolicModulePath<T> {
     /// The path components, in source order.
-    pub fn components(&self) -> impl Iterator<Item = Ident<N::Token>> + use<'_, N> {
-        self.tokens()
-    }
-
-    /// The path rendered with `/` separators.
-    pub fn text(&self) -> String {
-        let mut out = String::new();
-        let mut first = true;
-        for c in self.components() {
-            if !first {
-                out.push('/');
-            }
-            out.push_str(c.text());
-            first = false;
-        }
-        out
+    pub fn components(&self) -> impl Iterator<Item = &str> {
+        self.text().split('/')
     }
 }
 
-impl<N: TreeNode> AstNode<N> for SymbolicModulePath<N> {
+impl<T: TreeToken> AstToken<T> for SymbolicModulePath<T> {
     fn can_cast(kind: SyntaxKind) -> bool {
-        kind == SyntaxKind::SymbolicModulePathNode
+        kind == SyntaxKind::SymbolicModulePath
     }
 
-    fn cast(inner: N) -> Option<Self> {
+    fn cast(inner: T) -> Option<Self> {
         match inner.kind() {
-            SyntaxKind::SymbolicModulePathNode => Some(Self(inner)),
+            SyntaxKind::SymbolicModulePath => Some(Self(inner)),
             _ => None,
         }
     }
 
-    fn inner(&self) -> &N {
+    fn inner(&self) -> &T {
         &self.0
     }
 }
@@ -498,15 +493,14 @@ import "qux.wdl" as x alias A as B alias C as D
 
     fn module_path_text(import: &ImportStatement) -> String {
         match import.source() {
-            ImportSource::ModulePath(path) => path.text(),
+            ImportSource::ModulePath(path) => path.text().to_string(),
             ImportSource::Uri(_) => panic!("expected a symbolic module path source"),
         }
     }
 
     #[test]
     fn symbolic_imports() {
-        let (document, diagnostics) = Document::parse(
-            r#"
+        let source = r#"
 version 1.4
 
 import openwdl/csvkit
@@ -514,30 +508,41 @@ import openwdl/csvkit as csv
 import * from openwdl/csvkit
 import { sort } from openwdl/csvkit
 import { CsvSort, CsvSortStable as Stable } from "local.wdl"
-"#,
-            None,
-        );
+import csvkit
+"#;
+        let (document, diagnostics) = Document::parse(source, None);
         assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:#?}");
         let Ast::V1(ast) = document.ast() else {
             panic!("expected a V1 AST");
         };
 
         let imports: Vec<_> = ast.imports().collect();
-        assert_eq!(imports.len(), 5);
+        assert_eq!(imports.len(), 6);
 
         // Form 1, symbolic, no alias: `import openwdl/csvkit`.
         assert_eq!(imports[0].form(), ImportForm::Namespace);
         assert_eq!(imports[0].keyword().text(), "import");
         assert_eq!(module_path_text(&imports[0]), "openwdl/csvkit");
+        if let ImportSource::ModulePath(path) = imports[0].source() {
+            assert_eq!(
+                path.components().collect::<Vec<_>>(),
+                vec!["openwdl", "csvkit"]
+            );
+            let (ns, span) = imports[0].namespace().unwrap();
+            assert_eq!(ns, "csvkit");
+            assert_eq!(&source[span.start()..span.end()], "csvkit");
+            assert_eq!(
+                span,
+                Span::new(path.span().start() + "openwdl/".len(), "csvkit".len())
+            );
+        } else {
+            panic!("expected a symbolic module path source");
+        }
         assert!(imports[0].wildcard().is_none());
         assert!(imports[0].from_keyword().is_none());
         assert!(imports[0].members().is_none());
         assert!(imports[0].explicit_namespace().is_none());
         assert_eq!(imports[0].aliases().count(), 0);
-        assert_eq!(
-            imports[0].namespace().map(|(n, _)| n).as_deref(),
-            Some("csvkit"),
-        );
 
         // Form 1, symbolic, aliased: `import openwdl/csvkit as csv`.
         assert_eq!(imports[1].form(), ImportForm::Namespace);
@@ -595,5 +600,17 @@ import { CsvSort, CsvSortStable as Stable } from "local.wdl"
         assert!(members[0].alias().is_none());
         assert_eq!(members[1].name().text(), "CsvSortStable");
         assert_eq!(members[1].alias().unwrap().text(), "Stable");
+
+        // Form 1, single-segment symbolic path: `import csvkit`.
+        assert_eq!(imports[5].form(), ImportForm::Namespace);
+        if let ImportSource::ModulePath(path) = imports[5].source() {
+            assert_eq!(path.text(), "csvkit");
+            assert_eq!(path.components().collect::<Vec<_>>(), vec!["csvkit"]);
+            let (ns, span) = imports[5].namespace().unwrap();
+            assert_eq!(ns, "csvkit");
+            assert_eq!(span, path.span());
+        } else {
+            panic!("expected a symbolic module path source");
+        }
     }
 }

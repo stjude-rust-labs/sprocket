@@ -258,14 +258,13 @@ pub enum BraceCommandToken {
     End,
 }
 
-/// Represents a token in a symbolic module path (e.g. `openwdl/csvkit`).
+/// Represents a token for lexing WDL symbolic module paths.
 ///
-/// Unlike [`Token`], this sub-lexer emits whitespace and comments explicitly
-/// rather than skipping them as trivia, and groups any contiguous
-/// non-delimiter characters into a single [`Component`][Self::Component] so
-/// that malformed path components can be diagnosed cleanly.
+/// This exists as a separate token type because symbolic module paths
+/// (`foo/bar`) overlap with division expressions between identifiers.
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
+#[logos(subpattern id = r"[a-zA-Z][a-zA-Z0-9_]*")]
 pub enum SymbolicModulePathToken {
     /// Contiguous whitespace.
     #[regex(r"[ \t\r\n]+")]
@@ -275,13 +274,49 @@ pub enum SymbolicModulePathToken {
     #[regex(r"#[^\r\n]*", allow_greedy = true)]
     Comment,
 
-    /// A path separator (`/`).
-    #[token("/")]
-    Slash,
+    /// A symbolic module path (`<ident>(/<ident>)*`).
+    #[regex(r"(?&id)(?:/(?&id))*")]
+    Path,
 
-    /// A contiguous path component (everything up to whitespace, `#`, or `/`).
-    #[regex(r"[^ \t\r\n#/]+")]
-    Component,
+    // WARNING: this must always be the last variant.
+    /// The exclusive maximum token value.
+    MAX,
+}
+
+/// Asserts that SymbolicModulePathToken can fit in a TokenSet.
+const _: () = assert!(SymbolicModulePathToken::MAX as u8 <= 128);
+
+impl ParserToken<'_> for SymbolicModulePathToken {
+    fn into_syntax(self) -> SyntaxKind {
+        match self {
+            Self::Whitespace => SyntaxKind::Whitespace,
+            Self::Comment => SyntaxKind::Comment,
+            Self::Path => SyntaxKind::SymbolicModulePath,
+            Self::MAX => unreachable!(),
+        }
+    }
+
+    fn into_raw(self) -> u8 {
+        self as u8
+    }
+
+    fn from_raw(token: u8) -> Self {
+        assert!(token < Self::MAX as u8, "invalid token value");
+        unsafe { std::mem::transmute(token) }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Whitespace => "whitespace",
+            Self::Comment => "comment",
+            Self::Path => "symbolic module path",
+            Self::MAX => unreachable!(),
+        }
+    }
+
+    fn is_trivia(self) -> bool {
+        matches!(self, Self::Whitespace | Self::Comment)
+    }
 }
 
 /// Represents a WDL (v1) token.
@@ -303,8 +338,8 @@ pub enum SymbolicModulePathToken {
 /// For string and command sub-lexers, when the sub-lexer token's `End` variant
 /// is encountered, [morph][super::Lexer::morph] is called again to morph the
 /// sub-lexer back to the WDL lexer using the [Token] type. For
-/// [SymbolicModulePathToken], the lexer morphs back to [Token] upon
-/// encountering whitespace, a comment, or end of input.
+/// [SymbolicModulePathToken], the lexer morphs back to [Token] after lexing the
+/// module path token.
 ///
 /// An unterminated string or heredoc can be determined by the lexer iterator
 /// terminating before the sub-lexer token's `End` variant is encountered.
@@ -1643,77 +1678,46 @@ validation"#,
                 .collect::<Vec<_>>()
         };
 
-        assert_eq!(
-            lex("openwdl/csvkit"),
-            vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Component), 8..14)
-            ]
-        );
-        assert_eq!(
-            lex("openwdl/csv-kit"),
-            vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Component), 8..15)
-            ]
-        );
-        assert_eq!(
-            lex("openwdl/csvkit.wdl"),
-            vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Component), 8..18)
-            ]
-        );
-        assert_eq!(
-            lex("openwdl//csvkit"),
-            vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Slash), 8..9),
-                (Ok(Component), 9..15),
-            ]
-        );
-        assert_eq!(
-            lex("openwdl/./csvkit"),
-            vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Component), 8..9),
-                (Ok(Slash), 9..10),
-                (Ok(Component), 10..16),
-            ]
-        );
-        assert_eq!(
-            lex("openwdl/../csvkit"),
-            vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Component), 8..10),
-                (Ok(Slash), 10..11),
-                (Ok(Component), 11..17),
-            ]
-        );
+        assert_eq!(lex("csvkit"), vec![(Ok(Path), 0..6)]);
+        assert_eq!(lex("openwdl/csvkit"), vec![(Ok(Path), 0..14)]);
+        assert_eq!(lex("a/b/c"), vec![(Ok(Path), 0..5)]);
         assert_eq!(
             lex("openwdl/csvkit#comment\n"),
             vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Component), 8..14),
+                (Ok(Path), 0..14),
                 (Ok(Comment), 14..22),
                 (Ok(Whitespace), 22..23),
             ]
         );
-        assert_eq!(lex("_foo"), vec![(Ok(Component), 0..4)]);
-        assert_eq!(lex("@task"), vec![(Ok(Component), 0..5)]);
         assert_eq!(
-            lex("openwdl/foo\0bar"),
+            lex("openwdl/csvkit/"),
+            vec![(Ok(Path), 0..14), (Err(()), 14..15)]
+        );
+        assert_eq!(
+            lex("openwdl//csvkit"),
             vec![
-                (Ok(Component), 0..7),
-                (Ok(Slash), 7..8),
-                (Ok(Component), 8..15)
+                (Ok(Path), 0..7),
+                (Err(()), 7..8),
+                (Err(()), 8..9),
+                (Ok(Path), 9..15),
+            ]
+        );
+        assert_eq!(
+            lex("openwdl/csv-kit"),
+            vec![(Ok(Path), 0..11), (Err(()), 11..12), (Ok(Path), 12..15)]
+        );
+        assert_eq!(
+            lex("openwdl/csvkit.wdl"),
+            vec![(Ok(Path), 0..14), (Err(()), 14..15), (Ok(Path), 15..18)]
+        );
+        assert_eq!(
+            lex("openwdl / csvkit"),
+            vec![
+                (Ok(Path), 0..7),
+                (Ok(Whitespace), 7..8),
+                (Err(()), 8..9),
+                (Ok(Whitespace), 9..10),
+                (Ok(Path), 10..16),
             ]
         );
     }

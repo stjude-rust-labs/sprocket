@@ -93,10 +93,5 @@ RootNode@0..213
   ImportStatementNode@186..212
     ImportKeyword@186..192 "import"
     Whitespace@192..193 " "
-    SymbolicModulePathNode@193..212
-      Ident@193..200 "openwdl"
-      Slash@200..201 "/"
-      Ident@201..205 "from"
-      Slash@205..206 "/"
-      Ident@206..212 "csvkit"
+    SymbolicModulePath@193..212 "openwdl/from/csvkit"
   Whitespace@212..213 "\n"

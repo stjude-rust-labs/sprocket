@@ -361,22 +361,6 @@ where
         Marker::new(pos)
     }
 
-    /// Gets the version of the document being parsed.
-    pub fn version(&self) -> SupportedVersion {
-        self.version
-    }
-
-    /// Gets the source being parsed at the given span.
-    pub fn source(&self, span: Span) -> &'a str {
-        self.lexer.source(span)
-    }
-
-    /// Peeks at the next token from the interpolator's lexer without consuming
-    /// it.
-    pub fn peek(&mut self) -> Option<(LexerResult<T>, Span)> {
-        self.lexer.peek()
-    }
-
     /// Gets the current span of the interpolator.
     pub fn span(&self) -> Span {
         self.lexer.span()
@@ -587,30 +571,6 @@ where
         while let Some((res, span)) = self.lexer.as_mut()?.peek() {
             if let Some(t) = self.consume_trivia(res, span, true) {
                 return Some(t);
-            }
-        }
-
-        None
-    }
-
-    /// Peeks at the next non-trivia token from the lexer without consuming
-    /// unknown-token lexer errors (`Err(())`).
-    ///
-    /// Trivia tokens (`Ok(t)` where `t.is_trivia()`) are consumed into
-    /// `self.buffered`, while `Err(())` is left unconsumed in the lexer so
-    /// callers can morph into a sub-lexer before generic unknown-token recovery
-    /// runs.
-    pub(crate) fn peek_non_trivia(&mut self) -> Option<(LexerResult<T>, Span)> {
-        while let Some((res, span)) = self.lexer.as_mut()?.peek() {
-            match res {
-                Ok(token) if token.is_trivia() => {
-                    self.lexer.as_mut().expect("should have a lexer").next();
-                    self.buffered.push(Event::Token {
-                        kind: token.into_syntax(),
-                        span,
-                    });
-                }
-                _ => return Some((res, span)),
             }
         }
 
@@ -1198,24 +1158,6 @@ where
         Marker::new(pos)
     }
 
-    /// Starts a new node event without calling [`Self::peek`].
-    ///
-    /// Any already-buffered trivia is flushed into `self.events` so that it
-    /// appears as a sibling before the new node, while preserving an unconsumed
-    /// peeked lexer token (including `Err(())`) for immediate sub-lexing.
-    pub(crate) fn start_raw(&mut self) -> Marker {
-        if !self.buffered.is_empty() {
-            self.events.append(&mut self.buffered);
-        }
-
-        let pos = self.events.len();
-        self.events.push(Event::NodeStarted {
-            kind: SyntaxKind::Abandoned,
-            forward_parent: None,
-        });
-        Marker::new(pos)
-    }
-
     /// Requires that the current token is the given token.
     ///
     /// Panics if the token is not the given token.
@@ -1417,6 +1359,28 @@ where
             buffered: self.buffered,
             expr_depth: self.expr_depth,
         }
+    }
+
+    /// Temporarily morphs this parser into a parser for a new token type,
+    /// invokes `cb`, and restores the parser from the returned parser.
+    pub fn morph_with<T2, F, R>(&mut self, cb: F) -> R
+    where
+        T2: ParserToken<'a>,
+        T::Extras: Into<T2::Extras>,
+        F: FnOnce(Parser<'a, T2>) -> (Parser<'a, T>, R),
+    {
+        let input = Parser {
+            version: self.version,
+            lexer: self.lexer.take().map(Lexer::morph),
+            events: std::mem::take(&mut self.events),
+            recovery: std::mem::take(&mut self.recovery),
+            diagnostic_context: std::mem::take(&mut self.diagnostic_context),
+            buffered: std::mem::take(&mut self.buffered),
+            expr_depth: self.expr_depth,
+        };
+        let (p, result) = cb(input);
+        *self = p;
+        result
     }
 
     /// Consumes the parser and returns an interpolator.

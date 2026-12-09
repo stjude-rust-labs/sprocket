@@ -499,74 +499,72 @@ version draft-3",
         use v1::SymbolicModulePathToken;
         use v1::Token;
 
-        // Morph from `Token` to `SymbolicModulePathToken` while peeked at an
-        // identifier that is part of a hyphenated component, then morph back
-        // while peeked at an adjacent `#comment`.
-        let source = "import open-wdl/csvkit#comment\ntask";
+        // Morph from `Token` to `SymbolicModulePathToken` while peeked at the
+        // first identifier of a module path, then morph back while peeked at an
+        // adjacent `#comment`.
+        let source = "import openwdl/csvkit#comment\ntask";
         let mut lexer = Lexer::<Token>::new(source);
         assert_eq!(
             lexer.next().map(map),
             Some((Ok(Token::ImportKeyword), 0..6))
         );
         assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 6..7)));
-        assert_eq!(lexer.peek().map(map), Some((Ok(Token::Ident), 7..11)));
+        assert_eq!(lexer.peek().map(map), Some((Ok(Token::Ident), 7..14)));
 
         let mut lexer: Lexer<'_, SymbolicModulePathToken> = lexer.morph();
         assert_eq!(
             lexer.next().map(map),
-            Some((Ok(SymbolicModulePathToken::Component), 7..15))
-        );
-        assert_eq!(
-            lexer.next().map(map),
-            Some((Ok(SymbolicModulePathToken::Slash), 15..16))
-        );
-        assert_eq!(
-            lexer.next().map(map),
-            Some((Ok(SymbolicModulePathToken::Component), 16..22))
+            Some((Ok(SymbolicModulePathToken::Path), 7..21))
         );
         assert_eq!(
             lexer.peek().map(map),
-            Some((Ok(SymbolicModulePathToken::Comment), 22..30))
+            Some((Ok(SymbolicModulePathToken::Comment), 21..29))
         );
 
         let mut lexer: Lexer<'_, Token> = lexer.morph();
-        assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 22..30)));
-        assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 30..31)));
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 21..29)));
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 29..30)));
         assert_eq!(
             lexer.next().map(map),
-            Some((Ok(Token::TaskKeyword), 31..35))
+            Some((Ok(Token::TaskKeyword), 30..34))
         );
         assert_eq!(lexer.next(), None);
     }
 
     #[test]
-    fn test_peek_then_morph_on_err_and_after_comment() {
+    fn test_peek_then_morph_after_comment() {
         use v1::SymbolicModulePathToken;
         use v1::Token;
 
-        let source = "# lead\n_foo/bar";
+        let source = "# lead\nfoo/bar";
         let mut lexer = Lexer::<Token>::new(source);
         assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 0..6)));
         assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 6..7)));
-        assert_eq!(lexer.peek().map(map), Some((Err(()), 7..8)));
+        assert_eq!(lexer.peek().map(map), Some((Ok(Token::Ident), 7..10)));
 
         let mut lexer: Lexer<'_, SymbolicModulePathToken> = lexer.morph();
         assert_eq!(
             lexer.next().map(map),
-            Some((Ok(SymbolicModulePathToken::Component), 7..11))
-        );
-        assert_eq!(
-            lexer.next().map(map),
-            Some((Ok(SymbolicModulePathToken::Slash), 11..12))
-        );
-        assert_eq!(
-            lexer.next().map(map),
-            Some((Ok(SymbolicModulePathToken::Component), 12..15))
+            Some((Ok(SymbolicModulePathToken::Path), 7..14))
         );
         assert_eq!(lexer.peek(), None);
 
         let mut lexer: Lexer<'_, Token> = lexer.morph();
         assert_eq!(lexer.next(), None);
+    }
+
+    #[test]
+    fn test_peek_then_morph_on_err() {
+        use v1::Token;
+
+        let source = "# lead\n_foo";
+        let mut lexer = Lexer::<Token>::new(source);
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 0..6)));
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 6..7)));
+        assert_eq!(lexer.peek().map(map), Some((Err(()), 7..8)));
+
+        let mut lexer: Lexer<'_, PreambleToken> = lexer.morph();
+        assert_eq!(lexer.next().map(map), Some((Ok(PreambleToken::Any), 7..8)));
     }
 
     #[test]

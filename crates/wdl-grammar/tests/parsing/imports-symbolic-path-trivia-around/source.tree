@@ -9,10 +9,7 @@ RootNode@0..359
     Whitespace@19..24 "\n    "
     Comment@24..45 "# comment before path"
     Whitespace@45..50 "\n    "
-    SymbolicModulePathNode@50..64
-      Ident@50..57 "openwdl"
-      Slash@57..58 "/"
-      Ident@58..64 "csvkit"
+    SymbolicModulePath@50..64 "openwdl/csvkit"
     Whitespace@64..65 " "
     Comment@65..85 "# comment after path"
     Whitespace@85..90 "\n    "
@@ -23,10 +20,7 @@ RootNode@0..359
   ImportStatementNode@97..118
     ImportKeyword@97..103 "import"
     Whitespace@103..104 " "
-    SymbolicModulePathNode@104..118
-      Ident@104..111 "openwdl"
-      Slash@111..112 "/"
-      Ident@112..118 "csvkit"
+    SymbolicModulePath@104..118 "openwdl/csvkit"
   Comment@118..147 "#immediately-adjacent ..."
   Whitespace@147..148 "\n"
   ImportStatementNode@148..215
@@ -38,10 +32,7 @@ RootNode@0..359
     Whitespace@161..166 "\n    "
     Comment@166..196 "# comment before wild ..."
     Whitespace@196..201 "\n    "
-    SymbolicModulePathNode@201..215
-      Ident@201..208 "openwdl"
-      Slash@208..209 "/"
-      Ident@209..215 "csvkit"
+    SymbolicModulePath@201..215 "openwdl/csvkit"
   Comment@215..232 "#trailing-comment"
   Whitespace@232..233 "\n"
   ImportStatementNode@233..307
@@ -59,10 +50,7 @@ RootNode@0..359
     Whitespace@253..258 "\n    "
     Comment@258..288 "# comment before sele ..."
     Whitespace@288..293 "\n    "
-    SymbolicModulePathNode@293..307
-      Ident@293..300 "openwdl"
-      Slash@300..301 "/"
-      Ident@301..307 "csvkit"
+    SymbolicModulePath@293..307 "openwdl/csvkit"
   Whitespace@307..308 " "
   Comment@308..326 "# trailing comment"
   Whitespace@326..328 "\n\n"

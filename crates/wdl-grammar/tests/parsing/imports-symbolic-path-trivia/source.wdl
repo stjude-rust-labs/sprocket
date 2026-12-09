@@ -18,6 +18,7 @@ import openwdl/#comment
     csvkit
 import * from openwdl / csvkit
 import { sort } from openwdl/ csvkit
+import foo/bar baz
 
 task ok {
     command <<<>>>

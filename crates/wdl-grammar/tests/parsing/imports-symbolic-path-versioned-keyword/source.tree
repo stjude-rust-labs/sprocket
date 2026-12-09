@@ -7,8 +7,5 @@ RootNode@0..32
   ImportStatementNode@13..31
     ImportKeyword@13..19 "import"
     Whitespace@19..20 " "
-    SymbolicModulePathNode@20..31
-      Ident@20..24 "from"
-      Slash@24..25 "/"
-      Ident@25..31 "csvkit"
+    SymbolicModulePath@20..31 "from/csvkit"
   Whitespace@31..32 "\n"

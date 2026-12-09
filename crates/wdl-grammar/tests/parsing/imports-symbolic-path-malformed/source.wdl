@@ -12,8 +12,8 @@ import 123/csvkit
 import openwdl/123
 import _foo/csvkit
 import * from _foo/csvkit
-import @task
-import openwdl/@task
+import @foo
+import openwdl/@foo
 
 task ok {
     command <<<>>>

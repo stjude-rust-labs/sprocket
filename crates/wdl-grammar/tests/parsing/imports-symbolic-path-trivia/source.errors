@@ -1,84 +1,78 @@
-error: whitespace is not allowed inside a symbolic module path
-  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:3:15
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:3:16
   │
 3 │ import openwdl / csvkit
-  │               ^ unexpected whitespace in symbolic module path
+  │                ^ unexpected `/`
 
-error: whitespace is not allowed inside a symbolic module path
-  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:4:16
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:4:15
   │
 4 │ import openwdl/ csvkit
-  │                ^ unexpected whitespace in symbolic module path
+  │               ^ unexpected `/`
 
-error: whitespace is not allowed inside a symbolic module path
-  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:5:15
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:5:16
   │
 5 │ import openwdl /csvkit
-  │               ^ unexpected whitespace in symbolic module path
+  │                ^ unexpected `/`
 
-error: whitespace is not allowed inside a symbolic module path
-  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:6:15
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:6:16
   │
 6 │ import openwdl  /   csvkit
-  │               ^^ unexpected whitespace in symbolic module path
+  │                 ^ unexpected `/`
 
-error: whitespace is not allowed inside a symbolic module path
-  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:7:15
-  │  
-7 │   import openwdl
-  │ ╭──────────────^
-8 │ │     /csvkit
-  │ ╰────^ unexpected whitespace in symbolic module path
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:8:5
+  │
+8 │     /csvkit
+  │     ^ unexpected `/`
 
-error: whitespace is not allowed inside a symbolic module path
-   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:9:16
-   │  
- 9 │   import openwdl/
-   │ ╭───────────────^
-10 │ │     csvkit
-   │ ╰────^ unexpected whitespace in symbolic module path
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:9:15
+  │
+9 │ import openwdl/
+  │               ^ unexpected `/`
 
-error: whitespace and comments are not allowed inside a symbolic module path
-   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:11:15
-   │  
-11 │   import openwdl # comment
-   │ ╭───────────────^
-12 │ │     /csvkit
-   │ ╰────^ unexpected whitespace or comment in symbolic module path
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:12:5
+   │
+12 │     /csvkit
+   │     ^ unexpected `/`
 
-error: whitespace and comments are not allowed inside a symbolic module path
-   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:13:16
-   │  
-13 │   import openwdl/ # comment
-   │ ╭────────────────^
-14 │ │     csvkit
-   │ ╰────^ unexpected whitespace or comment in symbolic module path
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:13:15
+   │
+13 │ import openwdl/ # comment
+   │               ^ unexpected `/`
 
-error: whitespace and comments are not allowed inside a symbolic module path
-   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:15:15
-   │  
-15 │   import openwdl#comment
-   │ ╭───────────────^
-16 │ │     /csvkit
-   │ ╰────^ unexpected whitespace or comment in symbolic module path
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:16:5
+   │
+16 │     /csvkit
+   │     ^ unexpected `/`
 
-error: whitespace and comments are not allowed inside a symbolic module path
-   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:17:16
-   │  
-17 │   import openwdl/#comment
-   │ ╭────────────────^
-18 │ │     csvkit
-   │ ╰────^ unexpected whitespace or comment in symbolic module path
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:17:15
+   │
+17 │ import openwdl/#comment
+   │               ^ unexpected `/`
 
-error: whitespace is not allowed inside a symbolic module path
-   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:19:22
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:19:23
    │
 19 │ import * from openwdl / csvkit
-   │                      ^ unexpected whitespace in symbolic module path
+   │                       ^ unexpected `/`
 
-error: whitespace is not allowed inside a symbolic module path
-   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:20:30
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:20:29
    │
 20 │ import { sort } from openwdl/ csvkit
-   │                              ^ unexpected whitespace in symbolic module path
+   │                             ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found identifier
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:21:16
+   │
+21 │ import foo/bar baz
+   │                ^^^ unexpected identifier
 

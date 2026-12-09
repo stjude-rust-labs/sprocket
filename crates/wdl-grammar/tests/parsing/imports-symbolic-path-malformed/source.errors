@@ -1,20 +1,20 @@
-error: expected symbolic module path component, but found `/`
-  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:3:16
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:3:15
   │
 3 │ import openwdl//csvkit
-  │                ^ unexpected `/`
+  │               ^ unexpected `/`
 
-error: invalid symbolic module path component `.`: must be a valid WDL identifier
-  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:4:16
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:4:15
   │
 4 │ import openwdl/./csvkit
-  │                ^ not a valid WDL identifier
+  │               ^ unexpected `/`
 
-error: invalid symbolic module path component `..`: must be a valid WDL identifier
-  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:5:16
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:5:15
   │
 5 │ import openwdl/../csvkit
-  │                ^^ not a valid WDL identifier
+  │               ^ unexpected `/`
 
 error: expected string, identifier, `*`, or `{`, but found `/`
   ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:6:8
@@ -28,23 +28,23 @@ error: expected string, identifier, `*`, or `{`, but found `.`
 7 │ import ./csvkit
   │        ^ unexpected `.`
 
-error: invalid symbolic module path component `csv-kit`: must be a valid WDL identifier
-  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:8:16
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `-`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:8:19
   │
 8 │ import openwdl/csv-kit
-  │                ^^^^^^^ not a valid WDL identifier
+  │                   ^ unexpected `-`
 
-error: invalid symbolic module path component `csvkit.wdl`: must be a valid WDL identifier
-  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:9:16
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `.`
+  ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:9:22
   │
 9 │ import openwdl/csvkit.wdl
-  │                ^^^^^^^^^^ not a valid WDL identifier
+  │                      ^ unexpected `.`
 
-error: invalid symbolic module path component `open-wdl`: must be a valid WDL identifier
-   ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:10:8
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `-`
+   ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:10:12
    │
 10 │ import open-wdl/csvkit
-   │        ^^^^^^^^ not a valid WDL identifier
+   │            ^ unexpected `-`
 
 error: expected string, identifier, `*`, or `{`, but found integer
    ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:11:8
@@ -52,33 +52,39 @@ error: expected string, identifier, `*`, or `{`, but found integer
 11 │ import 123/csvkit
    │        ^^^ unexpected integer
 
-error: invalid symbolic module path component `123`: must be a valid WDL identifier
-   ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:12:16
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:12:15
    │
 12 │ import openwdl/123
-   │                ^^^ not a valid WDL identifier
+   │               ^ unexpected `/`
 
-error: invalid symbolic module path component `_foo`: must be a valid WDL identifier
+error: an unknown token was encountered
    ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:13:8
    │
 13 │ import _foo/csvkit
-   │        ^^^^ not a valid WDL identifier
+   │        ^ this is not a supported WDL token
 
-error: invalid symbolic module path component `_foo`: must be a valid WDL identifier
+error: an unknown token was encountered
    ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:14:15
    │
 14 │ import * from _foo/csvkit
-   │               ^^^^ not a valid WDL identifier
+   │               ^ this is not a supported WDL token
 
-error: invalid symbolic module path component `@task`: must be a valid WDL identifier
+error: an unknown token was encountered
    ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:15:8
    │
-15 │ import @task
-   │        ^^^^^ not a valid WDL identifier
+15 │ import @foo
+   │        ^ this is not a supported WDL token
 
-error: invalid symbolic module path component `@task`: must be a valid WDL identifier
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:16:15
+   │
+16 │ import openwdl/@foo
+   │               ^ unexpected `/`
+
+error: an unknown token was encountered
    ┌─ tests/parsing/imports-symbolic-path-malformed/source.wdl:16:16
    │
-16 │ import openwdl/@task
-   │                ^^^^^ not a valid WDL identifier
+16 │ import openwdl/@foo
+   │                ^ this is not a supported WDL token
 

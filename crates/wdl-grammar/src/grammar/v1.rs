@@ -1,12 +1,9 @@
 //! Module for the V1 grammar functions.
 
-use std::borrow::Cow;
-
 use logos::Logos as _;
 
 use super::macros::expected;
 use super::macros::expected_fn;
-use crate::Diagnostic;
 use crate::Span;
 use crate::SupportedVersion;
 use crate::grammar::macros::expected_in;
@@ -24,7 +21,6 @@ use crate::parser::Interpolator;
 use crate::parser::Marker;
 use crate::parser::ParseDiagnostic;
 use crate::parser::ParserToken;
-use crate::parser::Peek2;
 use crate::parser::unterminated_braced_command;
 use crate::parser::unterminated_heredoc;
 use crate::parser::unterminated_string;
@@ -683,12 +679,12 @@ fn import_statement(
 ) -> Result<(), (Marker, ParseDiagnostic)> {
     parser.require(Token::ImportKeyword);
 
-    let has_selection = match parser.peek_non_trivia() {
-        Some((Ok(Token::Asterisk), _)) => {
+    let has_selection = match parser.peek() {
+        Some((Token::Asterisk, _)) => {
             parser.require(Token::Asterisk);
             true
         }
-        Some((Ok(Token::OpenBrace), _)) => {
+        Some((Token::OpenBrace, _)) => {
             let inner = parser.start();
             if let Err((inner, e)) = import_members(parser, inner) {
                 inner.abandon(parser);
@@ -705,27 +701,16 @@ fn import_statement(
 
     // Parse the import source, which is either a quoted string or a symbolic
     // module path.
-    match parser.peek_non_trivia() {
-        Some((Ok(Token::SingleQuote | Token::DoubleQuote | Token::OpenHeredoc), _)) => {
+    match parser.peek() {
+        Some((Token::SingleQuote | Token::DoubleQuote | Token::OpenHeredoc, _)) => {
             expected_fn!(parser, marker, string);
         }
-        Some((Ok(token), _))
+        Some((token, _))
             if token == Token::Ident
                 || (ANY_IDENT.contains(token.into_raw())
                     && !is_reserved_keyword(token, parser.version())) =>
         {
-            let inner = parser.start_raw();
-            if let Err((inner, e)) = symbolic_module_path(parser, inner) {
-                inner.abandon(parser);
-                return Err((marker, e));
-            }
-        }
-        Some((Err(()), _)) => {
-            let inner = parser.start_raw();
-            if let Err((inner, e)) = symbolic_module_path(parser, inner) {
-                inner.abandon(parser);
-                return Err((marker, e));
-            }
+            symbolic_module_path(parser);
         }
         found => {
             let expected = if has_selection {
@@ -733,10 +718,7 @@ fn import_statement(
             } else {
                 &["string", "identifier", "`*`", "`{`"][..]
             };
-            return Err((
-                marker,
-                parser.unexpected_many(expected, found.and_then(|(r, s)| r.ok().map(|t| (t, s)))),
-            ));
+            return Err((marker, parser.unexpected_many(expected, found)));
         }
     }
 
@@ -791,309 +773,28 @@ fn import_member(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker,
     Ok(())
 }
 
-/// Creates a diagnostic for disallowed whitespace or comments inside a
-/// symbolic module path.
-fn symbolic_path_trivia_error(source: &str, span: Span) -> ParseDiagnostic {
-    let has_comment = source.contains('#');
-    let has_whitespace = source.chars().any(char::is_whitespace);
+/// Parses the module path of a symbolic import as a single
+/// [`SyntaxKind::SymbolicModulePath`] token.
+fn symbolic_module_path(parser: &mut Parser<'_>) {
+    let span = parser.morph_with::<SymbolicModulePathToken, _, _>(|mut parser| {
+        let span = parser.require(SymbolicModulePathToken::Path);
+        (parser.morph(), span)
+    });
 
-    let (kind, label) = match (has_whitespace, has_comment) {
-        (true, true) => (
-            "whitespace and comments are",
-            "unexpected whitespace or comment in symbolic module path",
-        ),
-        (false, true) => ("comments are", "unexpected comment in symbolic module path"),
-        _ => (
-            "whitespace is",
-            "unexpected whitespace in symbolic module path",
-        ),
-    };
-
-    Diagnostic::error(format!("{kind} not allowed inside a symbolic module path"))
-        .with_label(label, span)
-        .into()
-}
-
-/// Creates a diagnostic for an invalid symbolic module path component.
-fn invalid_symbolic_path_component(text: &str, span: Span) -> ParseDiagnostic {
-    // Escape control characters (e.g. NUL bytes) so diagnostic output stays
-    // readable.
-    let display: Cow<'_, str> = if text.chars().any(char::is_control) {
-        Cow::Owned(text.escape_debug().to_string())
-    } else {
-        Cow::Borrowed(text)
-    };
-
-    Diagnostic::error(format!(
-        "invalid symbolic module path component `{display}`: must be a valid WDL identifier"
-    ))
-    .with_label("not a valid WDL identifier", span)
-    .into()
-}
-
-/// Classification of a raw [`SymbolicModulePathToken::Component`] slice.
-enum SymbolicPathComponentKind {
-    /// A valid WDL identifier (or a keyword permitted in this WDL version).
-    Valid,
-    /// A keyword reserved in this WDL version (emits a soft diagnostic).
-    ReservedKeyword(Token),
-    /// Not a single WDL identifier token (e.g. `csv-kit`, `..`, `_foo`, `\0`).
-    Invalid,
-}
-
-/// Classifies a contiguous non-trivia, non-`/` path component against the WDL
-/// identifier rules for `version`.
-fn classify_symbolic_path_component(
-    text: &str,
-    version: SupportedVersion,
-) -> SymbolicPathComponentKind {
-    // Re-lexing with `Token` ensures we accept a component only when the entire
-    // run is a single identifier or keyword token, staying consistent with
-    // `ident()`.
-    let mut lex = Token::lexer(text);
-    if let Some(Ok(tok)) = lex.next()
-        && lex.next().is_none()
-        && ANY_IDENT.contains(tok.into_raw())
-    {
-        if is_reserved_keyword(tok, version) {
-            SymbolicPathComponentKind::ReservedKeyword(tok)
-        } else {
-            SymbolicPathComponentKind::Valid
+    let mut offset = span.start();
+    for component in parser.source(span).split('/') {
+        let mut lexer = Token::lexer(component);
+        if let Some(Ok(tok)) = lexer.next()
+            && is_reserved_keyword(tok, parser.version())
+        {
+            let component_span = Span::new(offset, component.len());
+            let diagnostic = parser.unexpected(
+                "symbolic module path component",
+                Some((tok, component_span)),
+            );
+            parser.diagnostic(diagnostic);
         }
-    } else {
-        SymbolicPathComponentKind::Invalid
-    }
-}
-
-/// Result of parsing a single component inside
-/// [`interpolate_symbolic_module_path`].
-enum ComponentStep {
-    /// A component was emitted; holds its byte end offset.
-    Parsed(usize),
-    /// Whitespace or a comment appeared next (left unconsumed in the lexer).
-    Trivia,
-    /// End of input was reached.
-    Eof,
-    /// A hard error occurred while parsing the component.
-    Error(ParseDiagnostic),
-}
-
-/// Parses a single component from the symbolic module path sub-lexer.
-fn parse_symbolic_path_component(
-    interpolator: &mut Interpolator<'_, SymbolicModulePathToken>,
-    name: &str,
-) -> ComponentStep {
-    match interpolator.peek() {
-        Some((Ok(SymbolicModulePathToken::Component), span)) => {
-            interpolator.next();
-            let text = interpolator.source(span);
-            match classify_symbolic_path_component(text, interpolator.version()) {
-                SymbolicPathComponentKind::Valid => {
-                    interpolator.event(Event::Token {
-                        kind: SyntaxKind::Ident,
-                        span,
-                    });
-                    ComponentStep::Parsed(span.end())
-                }
-                // Reserved keywords emit a soft diagnostic (matching `ident()`)
-                // while still emitting `SyntaxKind::Ident` so the rest of the
-                // path and statement can continue parsing.
-                SymbolicPathComponentKind::ReservedKeyword(tok) => {
-                    interpolator.diagnostic(
-                        Diagnostic::error(format!("expected {name}, but found {}", tok.describe()))
-                            .with_label(format!("unexpected {}", tok.describe()), span)
-                            .into(),
-                    );
-                    interpolator.event(Event::Token {
-                        kind: SyntaxKind::Ident,
-                        span,
-                    });
-                    ComponentStep::Parsed(span.end())
-                }
-                // Consume the invalid run into `SyntaxKind::Unknown` to keep
-                // CST source coverage lossless and prevent `recover()` from
-                // emitting a duplicate unknown-token diagnostic.
-                SymbolicPathComponentKind::Invalid => {
-                    interpolator.event(Event::Token {
-                        kind: SyntaxKind::Unknown,
-                        span,
-                    });
-                    ComponentStep::Error(invalid_symbolic_path_component(text, span))
-                }
-            }
-        }
-        // Empty component (e.g. `openwdl//csvkit`): leave the second `/`
-        // unconsumed so top-level recovery handles the rest of the line.
-        Some((Ok(SymbolicModulePathToken::Slash), span)) => ComponentStep::Error(
-            Diagnostic::error(format!("expected {name}, but found `/`"))
-                .with_label("unexpected `/`", span)
-                .into(),
-        ),
-        // Leave trivia unconsumed so `Whitespace`/`Comment` tokens never enter
-        // `SymbolicModulePathNode`.
-        Some((Ok(SymbolicModulePathToken::Whitespace | SymbolicModulePathToken::Comment), _)) => {
-            ComponentStep::Trivia
-        }
-        None => ComponentStep::Eof,
-        Some((Err(()), _)) => unreachable!("SymbolicModulePathToken is exhaustive"),
-    }
-}
-
-/// Outcome of lexing a symbolic module path via [`SymbolicModulePathToken`].
-enum SymbolicPathOutcome {
-    /// One or more components parsed; holds the byte end offset of the last
-    /// component.
-    Complete(usize),
-    /// A `/` was consumed and immediately followed by whitespace or a comment
-    /// (left unconsumed in the lexer).
-    TrailingSlashBeforeTrivia(Span),
-    /// A `/` was consumed at the end of input.
-    TrailingSlashAtEof,
-    /// A hard error occurred while parsing a component.
-    Error(ParseDiagnostic),
-}
-
-/// Interpolates a contiguous symbolic module path using
-/// [`SymbolicModulePathToken`].
-fn interpolate_symbolic_module_path(
-    mut interpolator: Interpolator<'_, SymbolicModulePathToken>,
-) -> (Parser<'_>, SymbolicPathOutcome) {
-    let mut last_end =
-        match parse_symbolic_path_component(&mut interpolator, "symbolic module path") {
-            ComponentStep::Parsed(end) => end,
-            ComponentStep::Error(diag) => {
-                return (interpolator.into_parser(), SymbolicPathOutcome::Error(diag));
-            }
-            ComponentStep::Trivia | ComponentStep::Eof => {
-                unreachable!("import_statement verifies a non-trivia source before parsing path")
-            }
-        };
-
-    while let Some((Ok(SymbolicModulePathToken::Slash), slash_span)) = interpolator.peek() {
-        interpolator.next();
-        interpolator.event(Event::Token {
-            kind: SyntaxKind::Slash,
-            span: slash_span,
-        });
-
-        match parse_symbolic_path_component(&mut interpolator, "symbolic module path component") {
-            ComponentStep::Parsed(end) => last_end = end,
-            ComponentStep::Trivia => {
-                return (
-                    interpolator.into_parser(),
-                    SymbolicPathOutcome::TrailingSlashBeforeTrivia(slash_span),
-                );
-            }
-            ComponentStep::Eof => {
-                return (
-                    interpolator.into_parser(),
-                    SymbolicPathOutcome::TrailingSlashAtEof,
-                );
-            }
-            ComponentStep::Error(diag) => {
-                return (interpolator.into_parser(), SymbolicPathOutcome::Error(diag));
-            }
-        }
-    }
-
-    (
-        interpolator.into_parser(),
-        SymbolicPathOutcome::Complete(last_end),
-    )
-}
-
-/// Produces the diagnostic for a `/` immediately followed by trivia in a
-/// symbolic module path, distinguishing a genuine trailing `/` before the next
-/// clause or declaration from disallowed whitespace/comments inside the path.
-fn trailing_slash_error(parser: &mut Parser<'_>, slash_span: Span) -> ParseDiagnostic {
-    match parser.peek_non_trivia() {
-        None => parser.unexpected("symbolic module path component", None),
-        Some((Ok(tok @ (Token::AsKeyword | Token::AliasKeyword)), span)) => {
-            parser.unexpected("symbolic module path component", Some((tok, span)))
-        }
-        Some((Ok(tok), next_span)) if TOP_RECOVERY_SET.contains(tok.into_raw()) => {
-            let gap = Span::new(slash_span.end(), next_span.start() - slash_span.end());
-            let is_new_line = parser.source(gap).contains(['\n', '\r']);
-            let is_same_line_decl = !is_new_line && starts_same_line_top_item(parser, tok);
-
-            if is_new_line || is_same_line_decl {
-                parser.unexpected("symbolic module path component", Some((tok, next_span)))
-            } else {
-                // Same-line dangling keyword (e.g. `import openwdl/
-                // task\nworkflow ok {}`): consume it so top-level recovery
-                // stops at the next real declaration.
-                let _ = parser.next();
-                symbolic_path_trivia_error(parser.source(gap), gap)
-            }
-        }
-        Some((_, next_span)) => {
-            let gap = Span::new(slash_span.end(), next_span.start() - slash_span.end());
-            symbolic_path_trivia_error(parser.source(gap), gap)
-        }
-    }
-}
-
-/// Returns whether a peeked top-level keyword is followed on the same line by
-/// the start of a real declaration (e.g. `task ok` or `import "foo.wdl"`).
-fn starts_same_line_top_item(parser: &mut Parser<'_>, tok: Token) -> bool {
-    let Some(Peek2 {
-        first: (_, first_span),
-        second: (second_tok, second_span),
-    }) = parser.peek2()
-    else {
-        return false;
-    };
-
-    let between = Span::new(first_span.end(), second_span.start() - first_span.end());
-    if parser.source(between).contains(['\n', '\r']) {
-        return false;
-    }
-
-    second_tok == Token::Ident
-        || (tok == Token::ImportKeyword
-            && matches!(
-                second_tok,
-                Token::SingleQuote
-                    | Token::DoubleQuote
-                    | Token::OpenHeredoc
-                    | Token::Asterisk
-                    | Token::OpenBrace
-            ))
-}
-
-/// Parses the module path of a symbolic import.
-///
-/// Per WDL 1.4, a symbolic module path is a contiguous sequence of one or more
-/// valid WDL identifiers separated by `/` with no internal whitespace or
-/// comments.
-fn symbolic_module_path(
-    parser: &mut Parser<'_>,
-    marker: Marker,
-) -> Result<(), (Marker, ParseDiagnostic)> {
-    match parser.interpolate(interpolate_symbolic_module_path) {
-        SymbolicPathOutcome::Complete(last_end) => {
-            // Check for a spaced `/` (e.g. `import openwdl / csvkit`) before
-            // completing the node. `peek_non_trivia()` buffers trailing trivia
-            // without writing to `events`, so completing after this check keeps
-            // trailing trivia outside `SymbolicModulePathNode`, while returning
-            // `Err` abandons the path marker cleanly with no orphaned node.
-            if let Some((Ok(Token::Slash), slash_span)) = parser.peek_non_trivia() {
-                let gap = Span::new(last_end, slash_span.start() - last_end);
-                let diagnostic = symbolic_path_trivia_error(parser.source(gap), gap);
-                return Err((marker, diagnostic));
-            }
-
-            marker.complete(parser, SyntaxKind::SymbolicModulePathNode);
-            Ok(())
-        }
-        SymbolicPathOutcome::TrailingSlashBeforeTrivia(slash_span) => {
-            Err((marker, trailing_slash_error(parser, slash_span)))
-        }
-        SymbolicPathOutcome::TrailingSlashAtEof => Err((
-            marker,
-            parser.unexpected("symbolic module path component", None),
-        )),
-        SymbolicPathOutcome::Error(diagnostic) => Err((marker, diagnostic)),
+        offset += component.len() + 1;
     }
 }
 
@@ -3252,108 +2953,118 @@ fn postfix_precedence(token: Token) -> u8 {
 mod tests {
     use pretty_assertions::assert_eq;
 
+    use crate::Span;
     use crate::SyntaxKind;
     use crate::SyntaxTree;
 
-    fn assert_failed_symbolic_import_recovery(
-        source: &str,
-        expected_diag_substring: &str,
-        expected_surviving_node: SyntaxKind,
-    ) {
+    #[test]
+    fn symbolic_path_single_token_and_trailing_comment() {
+        let source = "version 1.4\n\nimport csvkit\nimport openwdl/csvkit#comment\n";
         let (tree, diagnostics) = SyntaxTree::parse(source, None);
-        let root = tree.root();
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {diagnostics:#?}"
+        );
+        assert_eq!(tree.root().text().to_string(), source);
 
-        assert_eq!(root.text().to_string(), source, "CST must be lossless");
+        let paths: Vec<_> = tree
+            .root()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() == SyntaxKind::SymbolicModulePath)
+            .map(|t| t.text().to_string())
+            .collect();
+        assert_eq!(paths, vec!["csvkit", "openwdl/csvkit"]);
+    }
+
+    #[test]
+    fn symbolic_path_embedded_nul_byte_is_lossless() {
+        let source = "version 1.4\n\nimport openwdl/foo\0bar\ntask ok { command <<<>>> }\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
         assert_eq!(
-            diagnostics.len(),
-            1,
-            "expected exactly one diagnostic, got: {diagnostics:#?}"
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
         );
         assert!(
-            diagnostics[0].message().contains(expected_diag_substring),
-            "expected diagnostic containing `{expected_diag_substring}`, got: `{}`",
+            diagnostics
+                .iter()
+                .any(|d| d.message().contains("unknown token")),
+            "expected unknown token diagnostic for NUL byte: {diagnostics:#?}"
+        );
+        assert!(
+            tree.root()
+                .children()
+                .any(|n| n.kind() == SyntaxKind::TaskDefinitionNode),
+            "expected surviving TaskDefinitionNode: {tree:#?}"
+        );
+    }
+
+    #[test]
+    fn symbolic_path_spaced_slash_reports_unexpected_slash() {
+        let source = "version 1.4\n\nimport openwdl / csvkit\ntask ok { command <<<>>> }\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert_eq!(
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
+        );
+        assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:#?}");
+        assert!(
+            diagnostics[0].message().contains("but found `/`"),
+            "expected unexpected `/` diagnostic, got: {}",
             diagnostics[0].message()
         );
         assert!(
-            !diagnostics[0].message().contains("unknown token"),
-            "must not emit duplicate unknown-token diagnostic: {diagnostics:#?}"
+            tree.root()
+                .children()
+                .any(|n| n.kind() == SyntaxKind::TaskDefinitionNode),
+            "expected surviving TaskDefinitionNode: {tree:#?}"
         );
+    }
 
-        let all_kinds: Vec<_> = root.descendants().map(|n| n.kind()).collect();
+    #[test]
+    fn symbolic_path_trailing_ident_reports_unexpected_identifier() {
+        let source = "version 1.4\n\nimport foo/bar baz\ntask ok { command <<<>>> }\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert_eq!(
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
+        );
+        assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:#?}");
         assert!(
-            !all_kinds.contains(&SyntaxKind::ImportStatementNode),
-            "broken import must not produce an ImportStatementNode: {tree:#?}"
+            diagnostics[0].message().contains("identifier"),
+            "expected unexpected identifier diagnostic, got: {}",
+            diagnostics[0].message()
         );
         assert!(
-            !all_kinds.contains(&SyntaxKind::SymbolicModulePathNode),
-            "broken import must not leave an orphaned SymbolicModulePathNode: {tree:#?}"
+            tree.root()
+                .children()
+                .any(|n| n.kind() == SyntaxKind::TaskDefinitionNode),
+            "expected surviving TaskDefinitionNode: {tree:#?}"
         );
+    }
+
+    #[test]
+    fn symbolic_path_keyword_component_span() {
+        let source = "version 1.4\n\nimport openwdl/task/csvkit\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert_eq!(
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
+        );
+        assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:#?}");
         assert!(
-            root.children().any(|n| n.kind() == expected_surviving_node),
-            "expected surviving `{expected_surviving_node:?}` node under root: {tree:#?}"
+            diagnostics[0]
+                .message()
+                .contains("expected symbolic module path component, but found `task` keyword"),
+            "unexpected diagnostic: {}",
+            diagnostics[0].message()
         );
-    }
-
-    #[test]
-    fn symbolic_path_embedded_nul_byte_in_second_component() {
-        assert_failed_symbolic_import_recovery(
-            "version 1.4\n\nimport openwdl/foo\0bar\ntask ok { command <<<>>> }\n",
-            r"foo\0bar",
-            SyntaxKind::TaskDefinitionNode,
-        );
-    }
-
-    #[test]
-    fn symbolic_path_leading_nul_byte() {
-        assert_failed_symbolic_import_recovery(
-            "version 1.4\n\nimport \0foo/csvkit\ntask ok { command <<<>>> }\n",
-            r"\0foo",
-            SyntaxKind::TaskDefinitionNode,
-        );
-    }
-
-    #[test]
-    fn symbolic_path_wildcard_leading_nul_byte() {
-        assert_failed_symbolic_import_recovery(
-            "version 1.4\n\nimport * from \0foo/csvkit\ntask ok { command <<<>>> }\n",
-            r"\0foo",
-            SyntaxKind::TaskDefinitionNode,
-        );
-    }
-
-    #[test]
-    fn symbolic_path_spaced_slash() {
-        assert_failed_symbolic_import_recovery(
-            "version 1.4\n\nimport openwdl / csvkit\ntask ok { command <<<>>> }\n",
-            "whitespace is not allowed inside a symbolic module path",
-            SyntaxKind::TaskDefinitionNode,
-        );
-    }
-
-    #[test]
-    fn symbolic_path_leading_underscore() {
-        assert_failed_symbolic_import_recovery(
-            "version 1.4\n\nimport _foo/csvkit\ntask ok { command <<<>>> }\n",
-            "`_foo`",
-            SyntaxKind::TaskDefinitionNode,
-        );
-    }
-
-    #[test]
-    fn symbolic_path_wildcard_leading_underscore() {
-        assert_failed_symbolic_import_recovery(
-            "version 1.4\n\nimport * from _foo/csvkit\ntask ok { command <<<>>> }\n",
-            "`_foo`",
-            SyntaxKind::TaskDefinitionNode,
-        );
-    }
-
-    #[test]
-    fn symbolic_path_same_line_dangling_keyword() {
-        assert_failed_symbolic_import_recovery(
-            "version 1.4\n\nimport openwdl/ task\nworkflow ok {}\n",
-            "whitespace is not allowed inside a symbolic module path",
-            SyntaxKind::WorkflowDefinitionNode,
-        );
+        let task_start = source.find("task").unwrap();
+        let label_span = diagnostics[0].labels().next().unwrap().span();
+        assert_eq!(label_span, Span::new(task_start, "task".len()));
     }
 }

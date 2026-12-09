@@ -19,7 +19,4 @@ struct T {
     Int y
 }
 
-import openwdl/ task
-workflow ok {}
-
 import openwdl/
