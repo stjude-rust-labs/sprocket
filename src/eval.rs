@@ -134,6 +134,7 @@ impl<'a> Evaluator<'a> {
                     .create_v1_evaluator(events, cancellation, self.image_overrides)
                     .evaluate_workflow(self.document, workflow.name(), inputs, self.output_dir)
                     .await
+                    .map(|(outputs, _inputs)| outputs)
             }
         }
     }

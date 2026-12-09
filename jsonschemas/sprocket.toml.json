@@ -1713,6 +1713,10 @@
           "format": "uint32",
           "minimum": 0,
           "default": 5000
+        },
+        "ro_crate": {
+          "description": "RO-Crate emission configuration.",
+          "$ref": "#/$defs/RoCrateConfig"
         }
       },
       "additionalProperties": false
@@ -2673,6 +2677,29 @@
           "const": "fast"
         }
       ]
+    },
+    "RoCrateConfig": {
+      "description": "Represents RO-Crate configuration for the Sprocket `run` command.",
+      "type": "object",
+      "properties": {
+        "logs": {
+          "description": "Log content configuration.",
+          "$ref": "#/$defs/RoCrateLogConfig"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RoCrateLogConfig": {
+      "description": "Represents RO-Crate log configuration for the Sprocket `run` command.",
+      "type": "object",
+      "properties": {
+        "include_contents": {
+          "description": "Include log contents in emitted RO-Crate metadata.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "ServerConfig": {
       "description": "Server configuration.",

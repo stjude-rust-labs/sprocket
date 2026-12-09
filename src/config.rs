@@ -465,6 +465,28 @@ pub struct AnalyzerConfig {
     pub lint: bool,
 }
 
+/// Represents RO-Crate configuration for the Sprocket `run` command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Toml, JsonSchema)]
+#[toml(Toml, rename_all = "snake_case", warn_unknown_fields)]
+#[schemars(rename_all = "snake_case", deny_unknown_fields)]
+pub struct RoCrateConfig {
+    /// Log content configuration.
+    #[toml(default, style = Header)]
+    #[schemars(default)]
+    pub logs: RoCrateLogConfig,
+}
+
+/// Represents RO-Crate log configuration for the Sprocket `run` command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Toml, JsonSchema)]
+#[toml(Toml, rename_all = "snake_case", warn_unknown_fields)]
+#[schemars(rename_all = "snake_case", deny_unknown_fields)]
+pub struct RoCrateLogConfig {
+    /// Include log contents in emitted RO-Crate metadata.
+    #[toml(default)]
+    #[schemars(default)]
+    pub include_contents: bool,
+}
+
 /// Represents the configuration for the Sprocket `run` command.
 #[derive(Debug, Clone, PartialEq, Eq, Toml, JsonSchema)]
 #[toml(Toml, rename_all = "snake_case", warn_unknown_fields)]
@@ -490,6 +512,11 @@ pub struct RunConfig {
     #[toml(default = default_events_channel_capacity())]
     #[schemars(default = "default_events_channel_capacity")]
     pub events_capacity: u32,
+
+    /// RO-Crate emission configuration.
+    #[toml(default, style = Header)]
+    #[schemars(default)]
+    pub ro_crate: RoCrateConfig,
 }
 
 impl Default for RunConfig {
@@ -497,6 +524,7 @@ impl Default for RunConfig {
         Self {
             engine: EngineConfig::default(),
             events_capacity: default_events_channel_capacity(),
+            ro_crate: RoCrateConfig::default(),
         }
     }
 }

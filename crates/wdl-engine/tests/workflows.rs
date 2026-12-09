@@ -145,7 +145,7 @@ fn run_test(test: &Path, config: TestConfig) -> BoxFuture<'_, Result<()>> {
             .evaluate_workflow(result.document(), &workflow_name, inputs.clone(), &dir)
             .await
         {
-            Ok(outputs) => {
+            Ok((outputs, _inputs)) => {
                 let outputs = outputs.with_name(workflow.name());
                 let outputs = to_string_pretty(&outputs).context("failed to serialize outputs")?;
                 let outputs = strip_paths(dir.path(), &outputs);

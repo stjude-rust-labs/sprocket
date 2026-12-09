@@ -1089,7 +1089,7 @@ task list_task {
             "directory",
             PrimitiveValue::new_directory(env.base_dir().join("data").unwrap().to_string()),
         );
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 document,
                 "test",

@@ -2750,22 +2750,16 @@ mod tests {
                 .expect("failed to insert log");
         }
 
-        let mut paged = Vec::new();
-        let mut after = None;
-        loop {
-            let page = db
-                .get_task_logs("my_task", None, Some(2), after.as_ref())
-                .await
-                .expect("failed to get task logs");
-            paged.extend(page.records.into_iter().map(|l| l.chunk[0]));
-            match page.next {
-                Some(next) => after = Some(next),
-                None => break,
-            }
-        }
+        let logs = db
+            .get_task_logs_all("my_task", None, Some(2))
+            .await
+            .expect("failed to get task logs")
+            .into_iter()
+            .map(|l| l.chunk[0])
+            .collect::<Vec<_>>();
 
         // Oldest first.
-        assert_eq!(paged, vec![0, 1, 2, 3, 4]);
+        assert_eq!(logs, vec![0, 1, 2, 3, 4]);
     }
 
     #[sqlx::test]

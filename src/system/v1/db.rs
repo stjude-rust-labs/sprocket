@@ -393,6 +393,24 @@ pub trait Database: Send + Sync {
         after: Option<&Cursor>,
     ) -> Result<ListPage<Session>>;
 
+    /// List sessions without pagination.
+    ///
+    /// See also: [`Self::list_sessions()`].
+    async fn list_sessions_all(&self, limit: Option<i64>) -> Result<Vec<Session>> {
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.list_sessions(limit, after.as_ref()).await?;
+            paged.extend(page.records);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        Ok(paged)
+    }
+
     /// Count total sessions.
     async fn count_sessions(&self) -> Result<i64>;
 
@@ -505,6 +523,28 @@ pub trait Database: Send + Sync {
         limit: Option<i64>,
         after: Option<&Cursor>,
     ) -> Result<ListPage<Run>>;
+
+    /// List runs without pagination.
+    ///
+    /// See also: [`Self::list_runs()`].
+    async fn list_runs_all(
+        &self,
+        status: Option<RunStatus>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Run>> {
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.list_runs(status, limit, after.as_ref()).await?;
+            paged.extend(page.records);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        Ok(paged)
+    }
 
     /// Count runs with optional filtering.
     async fn count_runs(&self, status: Option<RunStatus>) -> Result<i64>;
@@ -675,6 +715,8 @@ pub trait Database: Send + Sync {
     }
 
     /// List all tasks with pagination and optional filters.
+    ///
+    /// See also: [`Self::list_tasks_all()`].
     async fn list_tasks(
         &self,
         run_id: Option<Uuid>,
@@ -682,6 +724,31 @@ pub trait Database: Send + Sync {
         limit: Option<i64>,
         after: Option<&Cursor>,
     ) -> Result<ListPage<Task>>;
+
+    /// List all tasks without pagination and optional filters.
+    ///
+    /// See also: [`Self::list_tasks()`].
+    async fn list_tasks_all(
+        &self,
+        run_id: Option<Uuid>,
+        status: Option<TaskStatus>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Task>> {
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self
+                .list_tasks(run_id, status, limit, after.as_ref())
+                .await?;
+            paged.extend(page.records);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        Ok(paged)
+    }
 
     /// Count total tasks with optional filters.
     async fn count_tasks(&self, run_id: Option<Uuid>, status: Option<TaskStatus>) -> Result<i64>;
@@ -718,6 +785,8 @@ pub trait Database: Send + Sync {
     /// Get task logs with pagination and optional source filter.
     ///
     /// Logs are returned oldest first.
+    ///
+    /// See also: [`Self::get_task_logs_all()`].
     async fn get_task_logs(
         &self,
         task_name: &str,
@@ -725,6 +794,31 @@ pub trait Database: Send + Sync {
         limit: Option<i64>,
         after: Option<&Cursor>,
     ) -> Result<ListPage<TaskLog>>;
+
+    /// Get task logs without pagination.
+    ///
+    /// See also: [`Self::get_task_logs()`].
+    async fn get_task_logs_all(
+        &self,
+        task_name: &str,
+        source: Option<LogSource>,
+        limit: Option<i64>,
+    ) -> Result<Vec<TaskLog>> {
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self
+                .get_task_logs(task_name, source, limit, after.as_ref())
+                .await?;
+            paged.extend(page.records);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        Ok(paged)
+    }
 
     /// Count task logs with optional source filter.
     async fn count_task_logs(&self, task_name: &str, source: Option<LogSource>) -> Result<i64>;

@@ -1583,6 +1583,7 @@ impl State {
                                 callee_id,
                             )
                             .await
+                            .map(|(outputs, _)| outputs)
                     }
                 }
             }
@@ -1829,14 +1830,14 @@ impl State {
 impl Evaluator {
     /// Evaluates the named workflow in the given document.
     ///
-    /// Upon success, returns the outputs of the workflow.
+    /// Upon success, returns the outputs and evaluated inputs of the workflow.
     pub async fn evaluate_workflow(
         &self,
         document: &Document,
         workflow_name: &str,
         inputs: WorkflowInputs,
         eval_root_dir: impl AsRef<Path>,
-    ) -> EvaluationResult<Outputs> {
+    ) -> EvaluationResult<(Outputs, WorkflowInputs)> {
         let workflow = document
             .local_workflow_by_name(workflow_name)
             .with_context(|| {
@@ -1882,7 +1883,7 @@ impl Evaluator {
         eval_root_dir: &Path,
         id: &str,
         path: &str,
-    ) -> EvaluationResult<Outputs> {
+    ) -> EvaluationResult<(Outputs, WorkflowInputs)> {
         // Validate the inputs for the workflow
         let workflow = document
             .local_workflow_by_name(workflow_name)
@@ -1998,7 +1999,19 @@ impl Evaluator {
             .evaluate_subgraph(Scopes::ROOT_INDEX, subgraph, Arc::new(id.to_string()))
             .await?;
 
-        let mut outputs: Outputs = state.scopes.write().await.take(Scopes::OUTPUT_INDEX).into();
+        let mut scopes = state.scopes.write().await;
+        let root = scopes.reference(Scopes::ROOT_INDEX);
+        let mut effective_inputs = WorkflowInputs::default();
+        if let Some(section) = definition.input() {
+            for decl in section.declarations() {
+                let name = decl.name();
+                if let Some(value) = root.local(name.text()) {
+                    effective_inputs.set(name.text(), value.clone());
+                }
+            }
+        }
+
+        let mut outputs: Outputs = scopes.take(Scopes::OUTPUT_INDEX).into();
         if let Some(section) = definition.output() {
             let indexes: HashMap<_, _> = section
                 .declarations()
@@ -2010,7 +2023,7 @@ impl Evaluator {
 
         // Write the outputs to the workflow's root directory
         write_json_file(eval_root_dir.join(OUTPUTS_FILE), &outputs)?;
-        Ok(outputs)
+        Ok((outputs, effective_inputs))
     }
 }
 
@@ -2154,7 +2167,7 @@ workflow test {
             .unwrap(),
         );
         let outputs_dir = root_dir.path().join("outputs");
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 results.first().expect("should have result").document(),
                 "test",
@@ -2209,6 +2222,69 @@ workflow test {
                 .expect("failed to read bar `outputs.json`"),
             "{\n  \"x\": \"bar\",\n  \"y\": 1,\n  \"z\": []\n}"
         );
+    }
+
+    #[tokio::test]
+    async fn it_returns_defaulted_workflow_inputs() -> Result<()> {
+        let root_dir = TempDir::new().context("failed to create temporary directory")?;
+        fs::write(
+            root_dir.path().join("source.wdl"),
+            r#"
+version 1.2
+
+workflow test {
+    input {
+        String message = "hello"
+    }
+
+    output {
+        String out = message
+    }
+}
+"#,
+        )
+        .context("failed to write WDL source file")?;
+
+        let analyzer = Analyzer::new(
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
+            |(), _, _, _| async {},
+        );
+        analyzer
+            .add_directory(root_dir.path())
+            .await
+            .context("failed to add directory")?;
+        let results = analyzer
+            .analyze(())
+            .await
+            .context("failed to analyze document")?;
+        assert_eq!(results.len(), 1, "expected only one result");
+
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+
+        let (_, inputs) = evaluator
+            .evaluate_workflow(
+                results
+                    .first()
+                    .context("expected analysis result")?
+                    .document(),
+                "test",
+                WorkflowInputs::default(),
+                root_dir.path().join("outputs"),
+            )
+            .await
+            .map_err(|e| anyhow!("{e:?}"))?;
+
+        let Some(message) = inputs.get("message") else {
+            bail!("defaulted input was not returned");
+        };
+        assert_eq!(message.as_string().map(|s| s.as_str()), Some("hello"));
+
+        Ok(())
     }
 
     #[tokio::test]
@@ -2273,7 +2349,7 @@ workflow test {
         );
 
         let outputs_dir = root_dir.path().join("outputs");
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(document, "test", WorkflowInputs::default(), &outputs_dir)
             .await
             .map_err(|e| e.to_string())
@@ -2449,7 +2525,7 @@ workflow second {
             ContainerImageOverrides::default(),
         );
 
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 &document,
                 "second",
@@ -2515,7 +2591,7 @@ workflow child {
         let mut inputs = WorkflowInputs::default();
         inputs.set("value", 41);
 
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(&document, "parent", inputs, root_dir.path().join("outputs"))
             .await
             .map_err(|e| e.to_string())
@@ -2580,7 +2656,7 @@ workflow test_unwrap {
             ContainerImageOverrides::default(),
         );
 
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 &document,
                 "test_unwrap",
@@ -2681,7 +2757,7 @@ workflow unwrap_placeholder {
             ContainerImageOverrides::default(),
         );
 
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 &document,
                 "unwrap_placeholder",
@@ -2758,7 +2834,7 @@ workflow main {
             ContainerImageOverrides::default(),
         );
 
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 &document,
                 "main",
@@ -2858,7 +2934,7 @@ workflow test {
         );
 
         let outputs_dir = root_dir.path().join("outputs");
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(document, "test", WorkflowInputs::default(), &outputs_dir)
             .await
             .map_err(|e| e.to_string())
@@ -2920,7 +2996,7 @@ workflow test {
             ContainerImageOverrides::default(),
         );
 
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(document, name, inputs, outputs_dir)
             .await
             .map_err(|e| e.to_string())?;
@@ -3514,7 +3590,7 @@ workflow foo {
         let mut inputs = WorkflowInputs::default();
         inputs.set("useBlue", true);
         let outputs_dir = root_dir.path().join("outputs_blue");
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 results.first().expect("should have result").document(),
                 "foo",
@@ -3546,7 +3622,7 @@ workflow foo {
         let mut inputs = WorkflowInputs::default();
         inputs.set("useRed", true);
         let outputs_dir = root_dir.path().join("outputs_red");
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 results.first().expect("should have result").document(),
                 "foo",
@@ -3583,7 +3659,7 @@ workflow foo {
         let mut inputs = WorkflowInputs::default();
         inputs.set("useGreen", true);
         let outputs_dir = root_dir.path().join("outputs_green");
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 results.first().expect("should have result").document(),
                 "foo",
@@ -3619,7 +3695,7 @@ workflow foo {
 
         let inputs = WorkflowInputs::default();
         let outputs_dir = root_dir.path().join("outputs_else");
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 results.first().expect("should have result").document(),
                 "foo",
@@ -3756,7 +3832,7 @@ workflow w {
 
         // Evaluate the `w` workflow in `source.wdl` using the default local
         // backend
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(
                 results
                     .iter()
@@ -4038,7 +4114,7 @@ workflow w {
             CancellationContext::default(),
             ContainerImageOverrides::default(),
         );
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(&document, "w", WorkflowInputs::default(), root_dir.path())
             .await
             .map_err(|e| e.to_string())
@@ -4142,7 +4218,7 @@ workflow w {
             CancellationContext::default(),
             ContainerImageOverrides::default(),
         );
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(document, "w", WorkflowInputs::default(), root_dir.path())
             .await
             .map_err(|e| e.to_string())
@@ -4334,7 +4410,7 @@ workflow w {
             CancellationContext::default(),
             ContainerImageOverrides::default(),
         );
-        let outputs = evaluator
+        let (outputs, _inputs) = evaluator
             .evaluate_workflow(document, "w", WorkflowInputs::default(), root_dir.path())
             .await
             .map_err(|e| e.to_string())

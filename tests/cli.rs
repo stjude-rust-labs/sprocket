@@ -47,13 +47,57 @@ use walkdir::WalkDir;
 mod common;
 
 /// Regex pattern for timestamp directories (e.g., `2026-02-05_123456789012`).
-static TIMESTAMP_PATTERN: LazyLock<Regex> =
+static TIMESTAMP_DIR_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\d{4}-\d{2}-\d{2}_\d{12,}").unwrap());
+
+/// Regex pattern for ISO 8601 UTC timestamps (e.g., `2026-12-07T20:24:41Z`).
+static UTC_TIMESTAMP_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z").unwrap());
 
 /// Regex pattern for UUIDs.
 static UUID_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
         .unwrap()
+});
+
+/// Regex pattern for `ro-crate-metadata.json` `engine` objects.
+static RO_CRATE_ENGINE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r##" {6}"@id": "#engine",
+ {6}"@type": "SoftwareApplication",
+ {6}"name": "sprocket",
+ {6}"version": "(?<version>.*)""##,
+    )
+    .unwrap()
+});
+
+/// Regex pattern for `ro-crate-metadata.json` `agent` objects.
+static RO_CRATE_AGENT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r##" {6}"@id": "#agent",
+ {6}"@type": "Person",
+ {6}"name": "(?<agent>.*)""##,
+    )
+    .unwrap()
+});
+
+/// Regex pattern for `ro-crate-metadata.json` `run` objects.
+static RO_CRATE_RUN_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r##" {6}"@id": "#run",
+ {6}"@type": "CreateAction",
+ {6}"name": "(?<id>.*)""##,
+    )
+    .unwrap()
+});
+
+/// Regex pattern for `ro-crate-metadata.json` `Dataset` objects.
+static RO_CRATE_DATASET_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r##" {6}"@type": "Dataset",
+ {6}"name": "(?<id>.*)""##,
+    )
+    .unwrap()
 });
 
 /// Backtick-quoted Windows absolute paths in human-readable diagnostics.
@@ -335,7 +379,12 @@ fn normalize_windows_drive_path(path: &str) -> String {
 }
 
 /// Normalizes a string for OS platform differences and dynamic content.
-fn normalize_string(input: &str, temp_dir: &Path, normalize_container_images: bool) -> String {
+fn normalize_string(
+    filename: &OsStr,
+    input: &str,
+    temp_dir: &Path,
+    normalize_container_images: bool,
+) -> String {
     let mut s = normalize_temp_dir(input, temp_dir)
         .replace("\r\n", "\n")
         .replace("\\r\\n", "\\n")
@@ -373,14 +422,40 @@ fn normalize_string(input: &str, temp_dir: &Path, normalize_container_images: bo
     });
 
     let s = UUID_PATTERN.replace_all(&s, "_UUID_");
-    let s = TIMESTAMP_PATTERN.replace_all(&s, "_TIMESTAMP_");
-    let s = if normalize_container_images {
+    let s = TIMESTAMP_DIR_PATTERN.replace_all(&s, "_TIMESTAMP_");
+    let mut s = if normalize_container_images {
         normalize_image_digests(&s)
     } else {
         // Not all tests should have their images normalized. The `run` tests
         // need their lockfiles untouched.
         s.to_string()
     };
+
+    if filename == sprocket::system::v1::rocrate::METADATA_FILE {
+        if let Some(caps) = RO_CRATE_ENGINE_PATTERN.captures(&s) {
+            let match_ = caps.name("version").unwrap();
+            s.replace_range(match_.range(), "_SPROCKET_VERSION_");
+        }
+
+        if let Some(caps) = RO_CRATE_AGENT_PATTERN.captures(&s) {
+            let match_ = caps.name("agent").unwrap();
+            s.replace_range(match_.range(), "_WORKFLOW_AGENT_");
+        }
+
+        if let Some(caps) = RO_CRATE_RUN_PATTERN.captures(&s) {
+            let match_ = caps.name("id").unwrap();
+            s.replace_range(match_.range(), "_RUN_ID_");
+        }
+
+        if let Some(caps) = RO_CRATE_DATASET_PATTERN.captures(&s) {
+            let match_ = caps.name("id").unwrap();
+            s.replace_range(match_.range(), "_RUN_ID_");
+        }
+
+        s = UTC_TIMESTAMP_PATTERN
+            .replace_all(&s, "_TIMESTAMP_")
+            .to_string();
+    }
 
     trim_trailing_whitespace(&s)
 }
@@ -456,7 +531,7 @@ fn trim_trailing_whitespace(s: &str) -> String {
 /// placeholders.
 fn normalize_path(path: &Path) -> PathBuf {
     let path_str = path.to_string_lossy();
-    let normalized = TIMESTAMP_PATTERN.replace_all(&path_str, "_TIMESTAMP_");
+    let normalized = TIMESTAMP_DIR_PATTERN.replace_all(&path_str, "_TIMESTAMP_");
     PathBuf::from(normalized.as_ref())
 }
 
@@ -522,8 +597,9 @@ fn normalize_expected_outputs(path: &Path) -> Result<()> {
             let link_path = entry.path();
             let target = fs::read_link(link_path)?;
             let target_str = target.to_string_lossy();
-            if TIMESTAMP_PATTERN.is_match(&target_str) {
-                let normalized_target = TIMESTAMP_PATTERN.replace_all(&target_str, "_TIMESTAMP_");
+            if TIMESTAMP_DIR_PATTERN.is_match(&target_str) {
+                let normalized_target =
+                    TIMESTAMP_DIR_PATTERN.replace_all(&target_str, "_TIMESTAMP_");
                 fs::remove_file(link_path)?;
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(normalized_target.as_ref(), link_path)?;
@@ -547,7 +623,8 @@ fn normalize_expected_outputs(path: &Path) -> Result<()> {
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| {
-            e.file_type().is_dir() && TIMESTAMP_PATTERN.is_match(&e.file_name().to_string_lossy())
+            e.file_type().is_dir()
+                && TIMESTAMP_DIR_PATTERN.is_match(&e.file_name().to_string_lossy())
         })
         .map(|e| e.path().to_path_buf())
         .collect::<Vec<_>>();
@@ -588,7 +665,12 @@ fn normalize_output_files(
             continue;
         }
         if let Ok(contents) = fs::read_to_string(path) {
-            let normalized = normalize_string(&contents, temp_dir, normalize_container_images);
+            let normalized = normalize_string(
+                path.file_name().unwrap(),
+                &contents,
+                temp_dir,
+                normalize_container_images,
+            );
             if normalized != contents {
                 fs::write(path, normalized)
                     .with_context(|| format!("failed to normalize output file {path:?}"))?;
@@ -608,8 +690,18 @@ fn compare_results(
     let expected = fs::read_to_string(expected_path)
         .with_context(|| format!("failed to read result file {expected_path:?}"))?;
 
-    let expected = normalize_string(&expected, temp_dir, normalize_container_images);
-    let actual = normalize_string(actual, temp_dir, normalize_container_images);
+    let expected = normalize_string(
+        expected_path.file_name().unwrap(),
+        &expected,
+        temp_dir,
+        normalize_container_images,
+    );
+    let actual = normalize_string(
+        expected_path.file_name().unwrap(),
+        actual,
+        temp_dir,
+        normalize_container_images,
+    );
     if expected != actual {
         bail!(
             "result from `{}` is not as expected:\nafter normalization:\n{}",
@@ -770,6 +862,7 @@ fn compare_test_results(
         fs::write(
             &expected_stderr_file,
             normalize_string(
+                expected_stderr_file.file_name().unwrap(),
                 &command_output.stderr,
                 working_test_directory,
                 normalize_container_images,
@@ -779,6 +872,7 @@ fn compare_test_results(
         fs::write(
             &expected_stdout_file,
             normalize_string(
+                expected_stdout_file.file_name().unwrap(),
                 &command_output.stdout,
                 working_test_directory,
                 normalize_container_images,
