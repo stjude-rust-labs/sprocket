@@ -49,7 +49,9 @@ use wdl_ast::v1::TASK_FIELD_MEMORY;
 use wdl_ast::v1::TASK_FIELD_META;
 use wdl_ast::v1::TASK_FIELD_NAME;
 use wdl_ast::v1::TASK_FIELD_PARAMETER_META;
+use wdl_ast::v1::TASK_FIELD_PREEMPTIBLE;
 use wdl_ast::v1::TASK_FIELD_PREVIOUS;
+use wdl_ast::v1::TASK_FIELD_RETRY_ON_VALIDATION_FAILURE;
 use wdl_ast::v1::TASK_FIELD_RETURN_CODE;
 use wdl_ast::v1::TASK_HINT_CACHEABLE;
 use wdl_ast::v1::TASK_HINT_DISKS;
@@ -63,6 +65,7 @@ use wdl_ast::v1::TASK_HINT_MAX_CPU_ALIAS;
 use wdl_ast::v1::TASK_HINT_MAX_MEMORY;
 use wdl_ast::v1::TASK_HINT_MAX_MEMORY_ALIAS;
 use wdl_ast::v1::TASK_HINT_OUTPUTS;
+use wdl_ast::v1::TASK_HINT_PREEMPTIBLE;
 use wdl_ast::v1::TASK_HINT_SHORT_TASK;
 use wdl_ast::v1::TASK_HINT_SHORT_TASK_ALIAS;
 use wdl_ast::v1::TASK_REQUIREMENT_CONTAINER;
@@ -74,6 +77,7 @@ use wdl_ast::v1::TASK_REQUIREMENT_GPU;
 use wdl_ast::v1::TASK_REQUIREMENT_MAX_RETRIES;
 use wdl_ast::v1::TASK_REQUIREMENT_MAX_RETRIES_ALIAS;
 use wdl_ast::v1::TASK_REQUIREMENT_MEMORY;
+use wdl_ast::v1::TASK_REQUIREMENT_RETRY_ON_VALIDATION_FAILURE;
 use wdl_ast::v1::TASK_REQUIREMENT_RETURN_CODES;
 use wdl_ast::v1::TASK_REQUIREMENT_RETURN_CODES_ALIAS;
 use wdl_ast::v1::UnwrapExpr;
@@ -177,6 +181,12 @@ pub fn task_member_type_post_evaluation(version: SupportedVersion, name: &str) -
         TASK_FIELD_PREVIOUS if version >= SupportedVersion::V1(V1::Three) => {
             Some(Type::Hidden(HiddenType::PreviousTaskData))
         }
+        TASK_FIELD_PREEMPTIBLE if version >= SupportedVersion::V1(V1::Four) => {
+            Some(PrimitiveType::Integer.into())
+        }
+        TASK_FIELD_RETRY_ON_VALIDATION_FAILURE if version >= SupportedVersion::V1(V1::Four) => {
+            Some(PrimitiveType::Boolean.into())
+        }
         _ => None,
     }
 }
@@ -184,7 +194,7 @@ pub fn task_member_type_post_evaluation(version: SupportedVersion, name: &str) -
 /// Gets the type of a `task.previous` member.
 ///
 /// Returns [`None`] if the given member name is unknown.
-pub fn previous_task_data_member_type(name: &str) -> Option<Type> {
+pub fn previous_task_data_member_type(version: SupportedVersion, name: &str) -> Option<Type> {
     match name {
         TASK_FIELD_MEMORY => Some(Type::from(PrimitiveType::Integer).optional()),
         TASK_FIELD_CPU => Some(Type::from(PrimitiveType::Float).optional()),
@@ -194,6 +204,9 @@ pub fn previous_task_data_member_type(name: &str) -> Option<Type> {
         }
         TASK_FIELD_DISKS => Some(Type::from(STDLIB.map_string_int_type().clone()).optional()),
         TASK_FIELD_MAX_RETRIES => Some(Type::from(PrimitiveType::Integer).optional()),
+        TASK_FIELD_RETRY_ON_VALIDATION_FAILURE if version >= SupportedVersion::V1(V1::Four) => {
+            Some(Type::from(PrimitiveType::Boolean).optional())
+        }
         _ => None,
     }
 }
@@ -236,6 +249,9 @@ pub fn task_requirement_types(version: SupportedVersion, name: &str) -> Option<&
     });
     /// The types for the `max_retries` requirement.
     const MAX_RETRIES_TYPES: &[Type] = &[Type::Primitive(PrimitiveType::Integer, false)];
+    /// The types for the `retry_on_validation_failure` requirement.
+    const RETRY_ON_VALIDATION_FAILURE_TYPES: &[Type] =
+        &[Type::Primitive(PrimitiveType::Boolean, false)];
     /// The types for the `return_codes` requirement.
     static RETURN_CODES_TYPES: LazyLock<Box<[Type]>> = LazyLock::new(|| {
         Box::new([
@@ -256,6 +272,11 @@ pub fn task_requirement_types(version: SupportedVersion, name: &str) -> Option<&
         }
         TASK_REQUIREMENT_MAX_RETRIES_ALIAS => Some(MAX_RETRIES_TYPES),
         TASK_REQUIREMENT_MEMORY => Some(MEMORY_TYPES),
+        TASK_REQUIREMENT_RETRY_ON_VALIDATION_FAILURE
+            if version >= SupportedVersion::V1(V1::Four) =>
+        {
+            Some(RETRY_ON_VALIDATION_FAILURE_TYPES)
+        }
         TASK_REQUIREMENT_RETURN_CODES if version >= SupportedVersion::V1(V1::Two) => {
             Some(&RETURN_CODES_TYPES)
         }
@@ -309,6 +330,8 @@ pub fn task_hint_types(
     const OUTPUTS_TYPES: &[Type] = &[Type::Object];
     /// The types for the `outputs` hint (with hidden types).
     const OUTPUTS_HIDDEN_TYPES: &[Type] = &[Type::Hidden(HiddenType::Output)];
+    /// The types for the `preemptible` hint.
+    const PREEMPTIBLE_TYPES: &[Type] = &[Type::Primitive(PrimitiveType::Integer, false)];
     /// The types for the `short_task` hint.
     const SHORT_TASK_TYPES: &[Type] = &[Type::Primitive(PrimitiveType::Boolean, false)];
     /// The types for the `cacheable` hint
@@ -334,6 +357,9 @@ pub fn task_hint_types(
             Some(OUTPUTS_HIDDEN_TYPES)
         }
         TASK_HINT_OUTPUTS => Some(OUTPUTS_TYPES),
+        TASK_HINT_PREEMPTIBLE if version >= SupportedVersion::V1(V1::Four) => {
+            Some(PREEMPTIBLE_TYPES)
+        }
         TASK_HINT_SHORT_TASK if version >= SupportedVersion::V1(V1::Two) => Some(SHORT_TASK_TYPES),
         TASK_HINT_SHORT_TASK_ALIAS => Some(SHORT_TASK_TYPES),
         TASK_HINT_CACHEABLE => Some(CACHEABLE_TYPES),
@@ -925,6 +951,7 @@ impl<'a, C: EvaluationContext> ExprTypeEvaluator<'a, C> {
     ) -> Option<Type> {
         let name = expr.name();
         match self.context.resolve_type_name(name.text(), name.span()) {
+            Ok(Type::Union) => None,
             Ok(ty) => {
                 let ty = match &ty {
                     Type::Compound(CompoundType::Custom(CustomType::Struct(ty)), false) => ty,
@@ -1526,18 +1553,10 @@ impl<'a, C: EvaluationContext> ExprTypeEvaluator<'a, C> {
             return Some(PrimitiveType::Integer.into());
         }
 
-        // If both sides are coercible to `Float`, the result is `Float`
-        if !lhs_ty.is_union()
-            && lhs_ty.is_coercible_to(&PrimitiveType::Float.into())
-            && !rhs_ty.is_union()
-            && rhs_ty.is_coercible_to(&PrimitiveType::Float.into())
-        {
-            return Some(PrimitiveType::Float.into());
-        }
-
-        // For addition, also support `String` on one or both sides of any
-        // primitive type that isn't `Boolean`; in placeholder
-        // expressions, allow the other side to also be optional
+        // For addition, support `String` concatenation on one or both sides of
+        // any primitive type that isn't `Boolean`; in placeholder expressions,
+        // allow the other side to also be optional. This is checked before
+        // numeric `Float` coercion so `String + String` remains concatenation.
         if op == NumericOperator::Addition {
             let allow_optional = self.placeholders > 0;
             let other = if (!lhs_ty.is_optional() || allow_optional)
@@ -1577,6 +1596,15 @@ impl<'a, C: EvaluationContext> ExprTypeEvaluator<'a, C> {
                     .add_diagnostic(string_concat_mismatch(other, span));
                 return None;
             }
+        }
+
+        // If both sides are coercible to `Float`, the result is `Float`
+        if !lhs_ty.is_union()
+            && lhs_ty.is_coercible_to(&PrimitiveType::Float.into())
+            && !rhs_ty.is_union()
+            && rhs_ty.is_coercible_to(&PrimitiveType::Float.into())
+        {
+            return Some(PrimitiveType::Float.into());
         }
 
         if !lhs_ty.is_union() && !rhs_ty.is_union() {
@@ -1786,7 +1814,7 @@ impl<'a, C: EvaluationContext> ExprTypeEvaluator<'a, C> {
                 };
             }
             Type::Hidden(HiddenType::PreviousTaskData) => {
-                return match previous_task_data_member_type(name.text()) {
+                return match previous_task_data_member_type(self.context.version(), name.text()) {
                     Some(ty) => Some(ty),
                     None => {
                         self.context

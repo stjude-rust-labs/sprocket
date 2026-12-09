@@ -15,6 +15,7 @@ mod shutdown;
 mod signature_help;
 mod symbols;
 mod type_definition;
+mod will_rename_files;
 
 #[path = "../common.rs"]
 mod common;

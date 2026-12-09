@@ -1,0 +1,19 @@
+error: `task.previous` does not have a member named `preemptible`
+   ┌─ tests/analysis/preemptible-v1-4/source.wdl:21:37
+   │
+21 │         Int? prev_p = task.previous.preemptible
+   │                                     ^^^^^^^^^^^
+
+error: the `task` variable does not have a member named `preemptible`
+   ┌─ tests/analysis/preemptible-v1-4/source.wdl:25:27
+   │
+25 │         max_retries: task.preemptible
+   │                           ^^^^^^^^^^^
+
+error: type mismatch: expected type `Int`, but found type `Boolean`
+   ┌─ tests/analysis/preemptible-v1-4/source.wdl:29:22
+   │
+29 │         preemptible: true
+   │         -----------  ^^^^ this is type `Boolean`
+   │         │
+   │         this expects type `Int`

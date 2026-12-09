@@ -112,14 +112,14 @@ Sprocket directly from the repository. Pin a release tag for reproducible result
 
 ```bash
 # Build the binary (output at ./result/bin/sprocket)
-nix build github:stjude-rust-labs/sprocket/v0.27.0#sprocket
+nix build github:stjude-rust-labs/sprocket/v0.34.1#sprocket
 ./result/bin/sprocket --help
 
 # Or run it without installing
-nix run github:stjude-rust-labs/sprocket/v0.27.0 -- --help
+nix run github:stjude-rust-labs/sprocket/v0.34.1 -- --help
 ```
 
-Omit the `/v0.27.0` tag to track the latest commit on `main`.
+Omit the `/v0.34.1` tag to track the latest commit on `main`.
 
 ## 🖥️ Development
 

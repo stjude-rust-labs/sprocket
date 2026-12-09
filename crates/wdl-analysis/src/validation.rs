@@ -292,7 +292,7 @@ impl Validator {
                     // Try not to clash with `ExceptDirectiveValid`
                     || invalid_directives.contains(&exception.span)
                     // If none of the visitors know the rule, it can't ever fire
-                    || (!ALL_RULE_IDS.iter().any(|r| r == &*exception.name) && !visitor_known_rules.contains_key(&*exception.name))
+                    || (!ALL_RULE_IDS.contains(&&*exception.name) && !visitor_known_rules.contains_key(&*exception.name))
             {
                 continue;
             }
@@ -518,6 +518,28 @@ impl Visitor for Validator {
     ) {
         for visitor in self.visitors.iter_mut() {
             visitor.output_section(diagnostics, reason, section);
+        }
+    }
+
+    fn validation_block(
+        &mut self,
+        diagnostics: &mut Diagnostics,
+        reason: VisitReason,
+        block: &v1::ValidationBlock,
+    ) {
+        for visitor in self.visitors.iter_mut() {
+            visitor.validation_block(diagnostics, reason, block);
+        }
+    }
+
+    fn validation_clause(
+        &mut self,
+        diagnostics: &mut Diagnostics,
+        reason: VisitReason,
+        clause: &v1::ValidationClause,
+    ) {
+        for visitor in self.visitors.iter_mut() {
+            visitor.validation_clause(diagnostics, reason, clause);
         }
     }
 

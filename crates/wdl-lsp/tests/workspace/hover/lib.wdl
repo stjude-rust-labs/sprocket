@@ -1,7 +1,8 @@
 ## Utilities to greet a person
 
-version 1.3
+version 1.4
 
+## The docs for `greet`
 task greet {
     input {
         String name

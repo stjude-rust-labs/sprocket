@@ -42,6 +42,7 @@ use petgraph::Direction;
 use petgraph::graph::NodeIndex;
 use reqwest::Client;
 use tokio::runtime::Handle;
+use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tracing::debug;
@@ -159,6 +160,8 @@ pub enum Request<Context> {
     PrepareRename(PrepareRenameRequest<Context>),
     /// A request to get semantic tokens for a document.
     SemanticTokens(SemanticTokenRequest<Context>),
+    /// A request to rename a document.
+    RenameDocument(RenameDocumentRequest<Context>),
     /// A request to get symbols for a document.
     DocumentSymbol(DocumentSymbolRequest),
     /// A request to get the external links in a document.
@@ -376,6 +379,25 @@ pub struct SemanticTokenRequest<Context> {
     pub context: Context,
 }
 
+/// A document to rename.
+#[derive(Debug)]
+pub struct DocumentRename {
+    /// The original document URI to rename.
+    pub document: Url,
+    /// The new URI for the document.
+    pub new_uri: Url,
+}
+
+/// Represents a request to rename a document
+pub struct RenameDocumentRequest<Context> {
+    /// The documents to rename.
+    pub documents: Vec<DocumentRename>,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<WorkspaceEdit>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
+}
+
 /// Represents a request to get the symbols for a document.
 pub struct DocumentSymbolRequest {
     /// The document to get symbols for
@@ -563,8 +585,16 @@ pub struct AnalysisQueue<Progress, Context, Return> {
     graph: Arc<RwLock<DocumentGraph>>,
     /// The configuration to use.
     config: Config,
-    /// The handle to the tokio runtime for blocking on async tasks.
+    /// The handle to the caller's tokio runtime, used to wait for requests and
+    /// run progress callbacks.
     tokio: Handle,
+    /// The runtime used to download documents and materialize imports.
+    ///
+    /// The queue owns this runtime instead of using the caller's, so downloads
+    /// don't depend on the caller's threads. They keep working while the
+    /// caller's runtime is busy, and after it shuts down. Parse tasks hold a
+    /// reference, so the runtime lives until the last one finishes.
+    io: Arc<Runtime>,
     /// The HTTP client to use for fetching documents.
     client: Client,
     /// The module resolver used for resolving WDL module imports.
@@ -598,6 +628,7 @@ where
     pub fn new(
         config: Config,
         tokio: Handle,
+        io: Arc<Runtime>,
         resolution: crate::ResolutionContext,
         progress: Progress,
         validator: ValidatorFn,
@@ -612,6 +643,7 @@ where
             graph: Arc::new(RwLock::new(DocumentGraph::new(config.clone()))),
             config,
             tokio,
+            io,
             resolver,
             consumer_module,
             document_modules: ModuleRegistry::default(),
@@ -1144,6 +1176,36 @@ where
                     }
                 }
 
+                Request::RenameDocument(RenameDocumentRequest {
+                    documents,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+                    debug!("received request to rename documents");
+
+                    if !self.ensure_analyzed(None, context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::rename_documents(&graph, documents) {
+                        Ok(result) => {
+                            debug!(
+                                "rename document request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+
+                            completed.send(result).ok();
+                        }
+                        Err(err) => {
+                            error!("rename document request failed: {err:?}");
+                            completed.send(None).ok();
+                        }
+                    }
+                }
+
                 Request::DocumentSymbol(DocumentSymbolRequest {
                     document,
                     completed,
@@ -1453,7 +1515,7 @@ where
             let node = graph.get(index);
 
             if node.needs_parse() {
-                parse_result = node.parse(&self.tokio, &self.client);
+                parse_result = node.parse(self.io.handle(), &self.client);
             } else {
                 // Already parsed
                 return true;
@@ -1820,12 +1882,12 @@ where
     /// Spawns a parse task on a rayon thread.
     fn spawn_parse_task(&self, index: NodeIndex) -> RayonHandle<(NodeIndex, Result<ParseState>)> {
         let graph = self.graph.clone();
-        let tokio = self.tokio.clone();
+        let io = self.io.clone();
         let client = self.client.clone();
         RayonHandle::spawn(move || {
             let graph = graph.read();
             let node = graph.get(index);
-            let state = node.parse(&tokio, &client);
+            let state = node.parse(io.handle(), &client);
             (index, state)
         })
     }
@@ -1892,10 +1954,8 @@ where
                 {
                     None | Some(Ast::Unsupported) => {}
                     Some(Ast::V1(ast)) => {
-                        let symbolic_imports_enabled = graph
-                            .get(index)
-                            .parse_state()
-                            .symbolic_imports_enabled(&self.config);
+                        let symbolic_imports_enabled =
+                            graph.get(index).parse_state().symbolic_imports_enabled();
                         for import in ast.imports() {
                             match import.source() {
                                 ImportSource::Uri(uri) => {
@@ -2049,7 +2109,7 @@ where
         }))
         .buffer_unordered(MAX_CONCURRENT_MATERIALIZATIONS);
 
-        self.tokio
+        self.io
             .block_on(stream.collect::<Vec<MaterializeOutcome>>())
     }
 

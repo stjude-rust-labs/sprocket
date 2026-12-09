@@ -108,17 +108,12 @@ impl ParseState {
         }
     }
 
-    /// Returns whether symbolic imports may be resolved for this parse state
-    /// under the given configuration.
+    /// Returns whether symbolic imports may be resolved for this parse state.
     ///
-    /// Symbolic imports require the WDL 1.4 feature flag and a document parsed
-    /// at WDL 1.4 or later. This is the single source of truth shared by the
-    /// analysis queue and document resolution.
-    pub(crate) fn symbolic_imports_enabled(&self, config: &Config) -> bool {
-        if !config.feature_flags().wdl_1_4() {
-            return false;
-        }
-
+    /// Symbolic imports require a document parsed at WDL 1.4 or later. This is
+    /// the single source of truth shared by the analysis queue and document
+    /// resolution.
+    pub(crate) fn symbolic_imports_enabled(&self) -> bool {
         matches!(
             self,
             ParseState::Parsed {
@@ -626,11 +621,6 @@ impl DocumentGraph {
         }
     }
 
-    /// Gets the analyzer configuration used by this graph.
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-
     /// Add a node to the document graph.
     pub fn add_node(&mut self, uri: Url, rooted: bool) -> NodeIndex {
         let index = match self.indexes.get(&uri) {
@@ -831,6 +821,13 @@ impl DocumentGraph {
         self.inner
             .edges_directed(index, Direction::Incoming)
             .map(|e| e.source())
+    }
+
+    /// Gets the direct dependents of a node.
+    pub fn dependents(&self, index: NodeIndex) -> impl Iterator<Item = NodeIndex> + '_ {
+        self.inner
+            .edges_directed(index, Direction::Outgoing)
+            .map(|e| e.target())
     }
 
     /// Looks up a previously resolved symbolic import of the importer.

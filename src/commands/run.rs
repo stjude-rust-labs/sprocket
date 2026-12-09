@@ -78,6 +78,7 @@ use crate::log_output;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::RunBackend;
 use crate::system::v1::db::SprocketCommand;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::exec::HeartbeatGuard;
 use crate::system::v1::exec::RunContext;
 use crate::system::v1::exec::Target;
@@ -92,6 +93,8 @@ use crate::system::v1::fs::FileSystemLock;
 use crate::system::v1::fs::IndexPath;
 use crate::system::v1::fs::OutputDirectory;
 use crate::system::v1::fs::RunDirectory;
+
+mod help;
 
 /// The delay in showing the progress bar.
 ///
@@ -117,14 +120,14 @@ pub enum LockTarget {
 
 /// Arguments to the `run` subcommand.
 #[derive(Parser, Debug)]
-#[clap(disable_version_flag = true)]
+#[clap(disable_version_flag = true, disable_help_flag = true)]
 pub struct Args {
     /// The WDL source file to run.
     ///
     /// The source file may be specified by either a local file path, a URL, or
     /// a WDL module directory containing a `module.json`.
-    #[clap(value_name = "SOURCE")]
-    pub source: Source,
+    #[clap(value_name = "SOURCE", required_unless_present = "help")]
+    pub source: Option<Source>,
 
     /// The inputs for the task or workflow.
     ///
@@ -258,6 +261,18 @@ pub struct Args {
     // See `show_task_stderr` for why an explicit `display_order` is set.
     #[clap(long, value_name = "SUFFIX", display_order = 101)]
     pub suffix: Option<String>,
+
+    /// Print help information.
+    // See `show_task_stderr` for why an explicit `display_order` is set.
+    #[arg(
+        short = 'h',
+        long = "help",
+        action = clap::ArgAction::SetTrue,
+        help = "Print help",
+        long_help = "Print help (see a summary with '-h')",
+        display_order = 102
+    )]
+    pub help: bool,
 }
 
 impl Args {
@@ -911,9 +926,16 @@ pub async fn run(
     handle: FileReloadHandle,
     filter_handle: FilterReloadHandle,
 ) -> CommandResult<()> {
-    let source = match args.source {
-        Source::Directory(ref dir) => crate::analysis::resolve_module_entrypoint(dir)?,
-        ref other => other.clone(),
+    if args.help {
+        return help::display_help(&args, &config, output).await;
+    }
+
+    let source = match args.source.as_ref() {
+        Some(Source::Directory(dir)) => crate::analysis::resolve_module_entrypoint(dir)?,
+        Some(other) => other.clone(),
+        // The source is required by Clap unless `--help` is given, which is
+        // handled above.
+        None => unreachable!("the source is required unless `--help` is given"),
     };
     assert!(source.is_singular());
 
@@ -1360,12 +1382,10 @@ async fn setup_run_context(
     // operations across concurrent processes (e.g., database creation,
     // directory structure initialization, and symlink management).
     //
-    // NOTE: this lock covers setup only. Post-setup operations on shared
-    // state (e.g., index symlink creation in `set_run_success`) are not
-    // covered—concurrent processes indexing on the same name can still
-    // race on symlinks. This is acceptable because each parallel test
-    // uses a unique target name.
+    // NOTE: this lock covers setup only. Creating index entries after a run
+    // succeeds takes a separate lock so that new runs do not wait for it.
     let _lock = FileSystemLock::acquire(output_dir.root())
+        .await
         .context("failed to acquire lock on output directory")?;
 
     // Create the run directory
@@ -1411,7 +1431,7 @@ async fn setup_run_context(
         .relative_path()
         .to_str()
         .context("run directory path is not valid UTF-8")?;
-    db.update_run_directory(run_id, run_dir_str)
+    retry_on_lock(|| db.update_run_directory(run_id, run_dir_str))
         .await
         .context("failed to update run directory")?;
 
