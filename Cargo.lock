@@ -5428,7 +5428,7 @@ dependencies = [
 
 [[package]]
 name = "sprocket"
-version = "0.35.0"
+version = "0.35.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5508,7 +5508,7 @@ dependencies = [
 
 [[package]]
 name = "sprocket-py"
-version = "0.35.0"
+version = "0.35.1"
 dependencies = [
  "pyo3",
  "wdl-ast",
