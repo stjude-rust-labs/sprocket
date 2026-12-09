@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-09
+
 ### Added
 
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` field from
@@ -30,7 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SyntaxKind::SymbolicModulePath`: `v1::ImportSource::ModulePath` now holds
   `SymbolicModulePath<N::Token>`, `SymbolicModulePath::components()` yields `&str`,
   `SymbolicModulePath::text()` returns `&str` via `AstToken`, and `SymbolicModulePath` moved from
-  `Node` to `Token` ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
+  `Node` to `Token` ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
 
 ### Fixed
 
