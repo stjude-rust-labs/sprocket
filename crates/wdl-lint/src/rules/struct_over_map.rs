@@ -71,14 +71,14 @@ impl Rule for StructOverMap {
     fn explanation(&self) -> &'static str {
         "In cases where arbitrary key-value storage isn't necessary, `struct`s can be leveraged to \
          provide clearer semantics and better validation.\n\nOf course, there are many valid use \
-         cases for `Map[String, ...]` (e.g. environment variables). Expect many false positives."
+         cases for `Map[String, ...]` (e.g. environment variables or indexing on dynamic values)."
     }
 
     fn examples(&self) -> &'static [Example] {
         &[Example {
             negative: LabeledSnippet {
                 label: None,
-                snippet: r#"version 1.3
+                snippet: r#"version 1.4
 
 task example {
     Map[String, Boolean] config = {
@@ -87,20 +87,16 @@ task example {
     }
 
     command <<<
-        cmd ~{if (config["verbose"])
-            then "--verbose"
-            else ""
-        } ~{if (config["dry_run"])
+        cmd ~{if (config["verbose"]) then "--verbose" else ""} ~{if (config["dry_run"])
             then "--dry-run"
-            else ""
-        }
+            else ""}
     >>>
 }
 "#,
             },
             revised: Some(LabeledSnippet {
                 label: Some("If possible, consider switching to a `struct`"),
-                snippet: r#"version 1.3
+                snippet: r#"version 1.4
 
 struct Config {
     Boolean verbose
@@ -114,13 +110,9 @@ task example {
     }
 
     command <<<
-        cmd ~{if (config.verbose)
-            then "--verbose"
-            else ""
-        } ~{if (config.dry_run)
+        cmd ~{if (config.verbose) then "--verbose" else ""} ~{if (config.dry_run)
             then "--dry-run"
-            else ""
-        }
+            else ""}
     >>>
 }
 "#,

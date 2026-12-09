@@ -395,7 +395,7 @@
               "severity": "note"
             },
             "StructOverMap": {
-              "severity": "off"
+              "severity": "note"
             }
           }
         }
@@ -801,7 +801,7 @@
           "description": "The `StructOverMap` rule.",
           "$ref": "#/$defs/StructOverMapConfig",
           "default": {
-            "severity": "off"
+            "severity": "note"
           }
         }
       },
@@ -1618,7 +1618,7 @@
         "severity": {
           "description": "The severity of the rule's diagnostics: `off`, `note` or `warning`.",
           "$ref": "#/$defs/RuleSeverity",
-          "default": "off"
+          "default": "note"
         }
       },
       "additionalProperties": false
@@ -2734,6 +2734,15 @@
           "format": "uint64",
           "minimum": 0,
           "default": 5
+        },
+        "shutdown_timeout_minutes": {
+          "description": "Minutes to wait, after a shutdown signal, for running tasks to finish\nbefore canceling them. Unset waits until a second signal. Has no effect\nin fast failure mode.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -3105,9 +3114,9 @@
           "default": true
         },
         "wdl_1_4": {
-          "description": "Enables experimental WDL 1.4 features.\n\nDefaults to `false`. While `false`, `wdl-analysis` reports an error for\nany document declaring `version 1.4`.",
+          "description": "Formerly enabled experimental WDL 1.4 features.\n\nThis flag is now a no-op as WDL 1.4 is fully supported. Setting this to\n`false` will emit a warning.",
           "type": "boolean",
-          "default": false
+          "default": true
         }
       },
       "additionalProperties": false

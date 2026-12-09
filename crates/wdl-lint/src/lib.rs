@@ -57,10 +57,10 @@ pub use wdl_ast as ast;
 pub const DEFINITIONS_TEXT: &str = include_str!("../DEFINITIONS.md");
 
 /// All rule IDs sorted alphabetically.
-pub static ALL_RULE_IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let mut ids: Vec<String> = all_rules(&Config::default())
+pub static ALL_RULE_IDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut ids: Vec<&'static str> = all_rules(&Config::default())
         .iter()
-        .map(|r| r.id().to_string())
+        .map(|r| r.id())
         .collect();
     ids.sort();
     ids

@@ -12,39 +12,106 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
+  only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
+  ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the Sprocket 1.x compatibility and deprecation policy
   ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
 * Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
   appends the selected task's or workflow's required inputs and their types to the help output
   ([#1086](https://github.com/stjude-rust-labs/sprocket/issues/1086)).
 * Added the WDL 1.4 `exists` function from
-  [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780), gated by `feature_flags.wdl_1_4`
+  [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780)
   ([#1386](https://github.com/stjude-rust-labs/sprocket/pull/1386)).
-* Added the experimental WDL 1.4 postfix unwrap operator (`x!`), which converts an optional value to
-  its non-optional type and fails if the value is `None`. This implements
-  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777) and requires
-  `feature_flags.wdl_1_4 = true` ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Added the WDL 1.4 postfix unwrap operator (`x!`), which converts an optional value to its
+  non-optional type and fails if the value is `None`. This implements
+  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777)
+  ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
 * WDL `String` values now coerce to `Int`, `Float`, and `Boolean`, per
   [`openwdl/wdl#797`](https://github.com/openwdl/wdl/pull/797)
   ([#1243](https://github.com/stjude-rust-labs/sprocket/pull/1243)).
+* Added support for WDL 1.4 input and output `validation` blocks from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778). `sprocket dev server` metrics report
+  the new `output_validation_failed` retry cause as "retried: output validation failed"
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
 
 ### Changed
 
+* Test names must contain only ASCII letters, digits, hyphens, and underscores, and cannot be empty
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
+* Bumped the default severity of `StructOverMap` from `off` to `note`
+  ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
+* `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
+  `import`s, `output` sections, `hints` sections, and `requirement`/`runtime` sections)
+  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* WDL v1.4 is now enabled by default; the `wdl_1_4` feature flag is deprecated and will emit a
+  warning if explicitly set to `false`
+  ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
+* The TES backend now tracks preemptions cumulatively across all attempts of a task (including
+  `max_retries` retries) when applying the `preemptible` hint across all WDL versions, including
+  pre-1.4 documents ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * SQLite connections now apply the 30-second lock-wait timeout before running initialization
   statements, rather than using the five-second default during initialization
   ([#1426](https://github.com/stjude-rust-labs/sprocket/pull/1426)).
 * Module `exclude` patterns now remove files from content validation, hashing, signing, and imports.
   Excluded test harnesses can remain beside module files and still run directly from a local
   checkout ([#1188](https://github.com/stjude-rust-labs/sprocket/pull/1188)).
+* Relative `File` and `Directory` paths in workflows now resolve against the directory of the
+  document that contains the expression, as described in
+  [`openwdl/wdl#788`](https://github.com/openwdl/wdl/pull/788). Paths passed to an imported task or
+  workflow are no longer resolved against the imported document
+  ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
+* The module cache directory will now default to `<CACHE DIR>/sprocket/modules` or
+  `./.sprocket/cache/modules`, rather than `<CONFIG DIR>/sprocket/cache/modules`
+  ([#1464](https://github.com/stjude-rust-labs/sprocket/pull/1464)).
 
 ### Fixed
 
+* Isolated `sprocket test` execution directories and results for each document and test, fixing
+  collisions between WDL files with the same basename
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
+* `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
+  member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* Server list endpoints now use cursor-based (keyset) pagination instead of `OFFSET`. Pages stay
+  fast on large databases and no longer skip or repeat rows when new rows arrive between requests.
+  `next_token` is now an opaque string; numeric offset tokens from earlier versions are rejected
+  ([#1486](https://github.com/stjude-rust-labs/sprocket/pull/1486)).
+* `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
+  recognized fields instead of silently skipping it and exiting successfully
+  ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).
 * Fixed WDL 1.4 workflows ignoring `hints { allow_nested_inputs: true }` (and
   `meta { allowNestedInputs: true }`) during analysis and execution
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
 * Fixed an inverted WDL 1.3 version check in `wdl-analysis` so enum-only WDL 1.4 documents validate
   cleanly, and empty WDL 1.0–1.2 documents no longer mention `enum`
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+* `sprocket inputs --nested-inputs` no longer panics on calls to tasks imported with `import * from`
+  or `import { ... } from`, including renamed and re-exported tasks, and lists nested call inputs in
+  a stable order ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+* Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is
+  unresponsive (e.g., on CephFS): cached images are used without taking a file lock, images are
+  pulled to a temporary file and atomically moved into the cache, file lock acquisition no longer
+  blocks async runtime threads, `sacct`, `scancel`, `bjobs`, and `bkill` time out after five
+  minutes, and warnings are emitted for slow lock acquisition and job submission
+  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* Fixed call cache lookups and updates stalling on network file systems (e.g., CephFS) when many
+  runs share a call cache: call cache entries are now written to a temporary file and atomically
+  renamed into place, and are read without taking a file lock
+  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
+  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+* Concurrent runs that share an output directory no longer fail with `database is locked` while
+  creating session, run, and index records; these writes now retry
+  ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
+* Concurrent runs that index to the same name no longer fail while replacing index symlinks or leave
+  a symlink that disagrees with the database; runs now take turns updating the index, and each
+  symlink is created under a temporary name and renamed into place
+  ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
+* `check` will no longer report stale entries for baselines generated with `lint` or excepted rules
+  ([#1458](https://github.com/stjude-rust-labs/sprocket/pull/1458)).
 
 ## 0.34.1 - 2026-11-18
 
@@ -89,6 +156,10 @@ Rust library do not; executable compatibility is defined by the
   `backends.<name>.resource_usage_metadata = true`. It reads supported `TaskLog.metadata` keys,
   including Planetary's sampled Kubernetes working-set memory and cumulative CPU time
   ([#1263](https://github.com/stjude-rust-labs/sprocket/pull/1263)).
+* `sprocket server` shuts down gracefully on SIGINT or SIGTERM. It stops taking runs and cancels the
+  ones in progress in two stages, following `failure_mode`, so they end `canceled`. Set
+  `server.shutdown_timeout_minutes` to cancel running tasks after a deadline. `GET /api/v1/info`
+  reports the shutdown `state` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Changed
 
@@ -115,6 +186,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* The server opens its database at paths that contain `?` or `#`, such as canonical Windows paths
+  that start with `\\?\` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 * `test.enable_custom_assertions` is assigned a proper `false` default instead of being a required
   config entry ([#1343](https://github.com/stjude-rust-labs/sprocket/pull/1343)).
 * `read_json` now rejects files with trailing content after the JSON value
