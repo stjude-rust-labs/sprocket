@@ -72,8 +72,7 @@ Rust library do not; executable compatibility is defined by the
 
 * Isolated `sprocket test` execution directories and results for each document and test, fixing
   collisions between WDL files with the same basename
-  ([#1373](https://github.com/stjude-rust-labs/sprocket/issues/1373),
-  [#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 * `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
   member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * Server list endpoints now use cursor-based (keyset) pagination instead of `OFFSET`. Pages stay
