@@ -351,6 +351,12 @@ pub struct Task {
     /// The job ID for LSF and Slurm, or the task ID for TES. `None` for other
     /// backends and for attempts that were never submitted.
     pub external_id: Option<String>,
+    /// The hosts the LSF or Slurm scheduler ran this attempt on, as a JSON
+    /// array of hostnames.
+    ///
+    /// `None` for other backends, for attempts that never started, and for
+    /// attempts recorded before hosts were tracked.
+    pub hosts: Option<String>,
     /// Timestamp when task was created.
     pub created_at: DateTime<Utc>,
     /// Timestamp when task started executing.

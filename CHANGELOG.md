@@ -12,6 +12,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
+  run-metrics APIs, local `metrics.json`, and `sprocket server metrics`
+  ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
 * Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
   only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from

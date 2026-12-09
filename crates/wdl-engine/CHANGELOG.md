@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added `EngineEvent::TaskHosts`, sent by the LSF and Slurm backends with the host(s) running an
+  attempt ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
   [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
   [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)

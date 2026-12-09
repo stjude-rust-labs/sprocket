@@ -193,6 +193,10 @@ fn attempt_line(attempt: &TaskAttemptMetrics, colorize: bool) -> String {
         line.push_str(&utilization);
     }
 
+    if let Some(hosts) = attempt.hosts.as_ref().filter(|hosts| !hosts.is_empty()) {
+        line.push_str(&format!("  host {}", hosts.join(",")));
+    }
+
     if let Some(cause) = &attempt.retry_cause {
         let cause = format_retry_cause(cause);
         let cause = if colorize {
@@ -354,6 +358,7 @@ mod tests {
                                 "code": 137,
                             })),
                             utilization: None,
+                            hosts: None,
                             logs: "/api/v1/tasks/wf-align-x1/logs".to_string(),
                         },
                         TaskAttemptMetrics {
@@ -372,6 +377,7 @@ mod tests {
                                 "avg_memory": 8589934592i64,
                                 "cpu_time_ms": 324_000,
                             })),
+                            hosts: Some(vec!["node07".to_string(), "node08".to_string()]),
                             logs: "/api/v1/tasks/wf-align-x2/logs".to_string(),
                         },
                     ],
@@ -393,6 +399,7 @@ mod tests {
                         constraints: None,
                         retry_cause: None,
                         utilization: None,
+                        hosts: None,
                         logs: "/api/v1/tasks/sub--wf-align-x1/logs".to_string(),
                     }],
                 },
@@ -406,6 +413,14 @@ mod tests {
                 preemption_wasted_ms: 0,
             },
         }
+    }
+
+    #[test]
+    fn attempt_line_shows_hosts() {
+        let body = body();
+        let attempts = &body.calls[0].attempts;
+        assert!(attempt_line(&attempts[1], false).contains("host node07,node08"));
+        assert!(!attempt_line(&attempts[0], false).contains("host "));
     }
 
     #[test]

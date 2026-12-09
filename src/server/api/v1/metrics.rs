@@ -111,6 +111,11 @@ pub struct TaskAttemptMetrics {
     /// `null` when no source reports usage.
     #[schema(value_type = Option<Object>)]
     pub utilization: Option<serde_json::Value>,
+    /// The hosts the LSF or Slurm scheduler ran this attempt on.
+    ///
+    /// `null` for other backends, attempts that never started, and attempts
+    /// recorded before hosts were tracked.
+    pub hosts: Option<Vec<String>>,
     /// A reference to the attempt's logs.
     pub logs: String,
 }
@@ -265,6 +270,7 @@ pub fn build_run_metrics(
             constraints: task.constraints,
             retry_cause: task.retry_cause,
             utilization: task.utilization,
+            hosts: task.hosts,
         };
 
         match calls.iter_mut().find(|c| c.call_id == call_id) {

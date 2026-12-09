@@ -125,6 +125,11 @@ pub struct Task {
     /// The job ID for LSF and Slurm, or the task ID for TES. `null` for other
     /// backends and for attempts that were never submitted.
     pub external_id: Option<String>,
+    /// The hosts the LSF or Slurm scheduler ran this attempt on.
+    ///
+    /// `null` for other backends, attempts that never started, and attempts
+    /// recorded before hosts were tracked.
+    pub hosts: Option<Vec<String>>,
     /// Timestamp when task started executing.
     pub started_at: Option<DateTime<Utc>>,
     /// Timestamp when task reached terminal state.
@@ -147,6 +152,9 @@ impl From<crate::system::v1::db::Task> for Task {
             created_at: task.created_at,
             submitted_at: task.submitted_at,
             external_id: task.external_id,
+            hosts: task
+                .hosts
+                .and_then(|hosts| serde_json::from_str(&hosts).ok()),
             started_at: task.started_at,
             completed_at: task.completed_at,
         }
@@ -518,9 +526,22 @@ mod tests {
             created_at: now,
             submitted_at: Some(now),
             external_id: None,
+            hosts: None,
             started_at: Some(now),
             completed_at: Some(now),
         }
+    }
+
+    #[test]
+    fn api_task_parses_hosts() {
+        let task = Task::from(crate::system::v1::db::Task {
+            hosts: Some(r#"["node07"]"#.to_string()),
+            ..db_task()
+        });
+        assert_eq!(task.hosts, Some(vec!["node07".to_string()]));
+
+        let task = Task::from(db_task());
+        assert_eq!(task.hosts, None);
     }
 
     #[tokio::test]

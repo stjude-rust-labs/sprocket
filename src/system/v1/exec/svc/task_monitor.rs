@@ -347,6 +347,11 @@ impl TaskMonitorSvc {
                 self.pending
                     .push(TaskWrite::ExternalId { name, external_id });
             }
+            EngineEvent::TaskHosts { name, hosts } => {
+                let hosts =
+                    serde_json::to_string(&hosts).context("failed to serialize task hosts")?;
+                self.pending.push(TaskWrite::Hosts { name, hosts });
+            }
             EngineEvent::TaskRetrying {
                 prior_name,
                 next_name,
@@ -786,6 +791,53 @@ mod tests {
             .expect("failed to get successor");
         assert_eq!(successor.call_id.as_deref(), Some("wf.task"));
         assert_eq!(successor.attempt, 2);
+    }
+
+    #[sqlx::test]
+    async fn hosts_are_recorded_for_scheduler_tasks(pool: sqlx::SqlitePool) {
+        let db = Arc::new(
+            SqliteDatabase::from_pool(pool)
+                .await
+                .expect("failed to create database"),
+        );
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        let (_crankshaft_tx, crankshaft) = broadcast::channel(1);
+        let (_engine_tx, engine) = broadcast::channel(1);
+        let (_transfer_tx, transfer) = broadcast::channel(1);
+        let mut monitor = TaskMonitorSvc::new(
+            run_id,
+            db.clone(),
+            crankshaft,
+            engine,
+            transfer,
+            CancellationToken::new(),
+        );
+
+        for name in ["lsf", "local"] {
+            monitor.handle_engine_event(EngineEvent::TaskInitializing {
+                id: format!("wf.{name}"),
+                name: name.to_string(),
+                attempt: 0,
+            });
+        }
+        monitor.handle_engine_event(EngineEvent::TaskHosts {
+            name: "lsf".to_string(),
+            hosts: vec!["node07".to_string()],
+        });
+        monitor.flush_final().await.expect("failed to flush tasks");
+
+        let task = db.get_task("lsf").await.expect("failed to get task");
+        assert_eq!(task.hosts.as_deref(), Some(r#"["node07"]"#));
+        let task = db.get_task("local").await.expect("failed to get task");
+        assert_eq!(task.hosts, None);
     }
 
     #[sqlx::test]
