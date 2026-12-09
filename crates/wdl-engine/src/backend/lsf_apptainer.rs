@@ -66,7 +66,7 @@ use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
 use crate::backend::apptainer::record_job_id;
-use crate::config::Config;
+use crate::config::EvaluationConfig;
 use crate::config::LsfApptainerBackendConfig;
 use crate::config::TaskResourceLimitBehavior;
 use crate::slow::warn_if_slow;
@@ -749,7 +749,7 @@ impl Monitor {
 /// See the module-level documentation for details.
 pub struct LsfApptainerBackend {
     /// The shared engine configuration.
-    config: Arc<Config>,
+    config: Arc<EvaluationConfig>,
     /// The Apptainer runtime.
     apptainer: ApptainerRuntime,
     /// The LSF task monitor.
@@ -765,11 +765,9 @@ impl LsfApptainerBackend {
     /// duration of the entire top-level evaluation. It is used to store
     /// Apptainer images which should only be created once per container per
     /// run.
-    pub async fn new(config: Arc<Config>) -> Result<Self> {
-        // Ensure the configured backend is LSF Apptainer
-        let backend_config = config.backend()?;
-
-        let backend_config = backend_config
+    pub async fn new(config: Arc<EvaluationConfig>) -> Result<Self> {
+        let backend_config = config
+            .backend
             .as_lsf_apptainer()
             .context("configured backend is not LSF Apptainer")?;
 
@@ -784,9 +782,12 @@ impl LsfApptainerBackend {
                 .unwrap_or(DEFAULT_MAX_CONCURRENCY) as usize,
         );
 
-        let apptainer =
-            ApptainerRuntime::new(backend_config.apptainer.image_cache_dir(&config.output_dir))
-                .await?;
+        let apptainer = ApptainerRuntime::new(
+            backend_config
+                .apptainer
+                .image_cache_dir(&config.engine.output_dir),
+        )
+        .await?;
 
         Ok(Self {
             config,
@@ -847,8 +848,10 @@ impl TaskExecutionBackend for LsfApptainerBackend {
         let mut required_cpu = requirements::cpu(inputs, requirements);
         let mut required_memory = ByteSize::b(requirements::memory(inputs, requirements)? as u64);
 
-        let backend_config = self.config.backend()?;
-        let backend_config = backend_config
+        let engine_config = &self.config.engine;
+        let backend_config = self
+            .config
+            .backend
             .as_lsf_apptainer()
             .expect("configured backend is not LSF Apptainer");
 
@@ -858,12 +861,12 @@ impl TaskExecutionBackend for LsfApptainerBackend {
             if let Some(max_cpu) = queue.max_cpu_per_task
                 && required_cpu > max_cpu as f64
             {
-                let env_specific = if self.config.suppress_env_specific_output {
+                let env_specific = if engine_config.suppress_env_specific_output {
                     String::new()
                 } else {
                     format!(", but the execution backend has a maximum of {max_cpu}",)
                 };
-                match self.config.task.cpu_limit_behavior {
+                match engine_config.task.cpu_limit_behavior {
                     TaskResourceLimitBehavior::TryWithMax => {
                         warn!(
                             "task requires at least {required_cpu} CPU{s}{env_specific}",
@@ -884,7 +887,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
             if let Some(max_memory) = queue.max_memory_per_task
                 && required_memory > max_memory
             {
-                let env_specific = if self.config.suppress_env_specific_output {
+                let env_specific = if engine_config.suppress_env_specific_output {
                     String::new()
                 } else {
                     format!(
@@ -892,7 +895,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
                         max_memory = max_memory.as_u64() as f64 / ONE_GIBIBYTE
                     )
                 };
-                match self.config.task.memory_limit_behavior {
+                match engine_config.task.memory_limit_behavior {
                     TaskResourceLimitBehavior::TryWithMax => {
                         warn!(
                             "task requires at least {required_memory} GiB of memory{env_specific}",
@@ -915,7 +918,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
             inputs,
             requirements,
             image_overrides,
-            &self.config.task.container,
+            &engine_config.task.container,
         )?;
 
         Ok(TaskExecutionConstraints {
@@ -934,8 +937,8 @@ impl TaskExecutionBackend for LsfApptainerBackend {
         request: &'a ExecuteTaskRequest<'a>,
     ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
         async move {
-            let backend_config = self.config.backend()?;
-            let backend_config = backend_config
+            let engine_config = &self.config.engine;
+            let backend_config = self.config.backend
                 .as_lsf_apptainer()
                 .expect("configured backend is not LSF Apptainer");
 
@@ -998,7 +1001,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
                     .apptainer
                     .generate_script(
                         &backend_config.apptainer,
-                        &self.config.task.shell,
+                        &engine_config.task.shell,
                         request,
                         crankshaft_id,
                     )

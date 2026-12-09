@@ -2051,11 +2051,12 @@ impl Evaluator {
                     // digest, so including the default here would be redundant;
                     // when it doesn't, a change to the configured default must
                     // invalidate the cache entry.
+                    let engine_config = &self.engine().config().engine;
                     let default_container =
                         if requirements::has_container_requirement(&inputs, &requirements) {
                             None
                         } else {
-                            Some(self.engine().config().task.container.as_str())
+                            Some(engine_config.task.container.as_str())
                         };
                     let request = KeyRequest {
                         document_uri: &state.document.uri(),
@@ -2064,7 +2065,7 @@ impl Evaluator {
                         inputs: &state.inputs,
                         command: &command,
                         default_container,
-                        shell: &self.engine().config().task.shell,
+                        shell: &engine_config.task.shell,
                         requirements: &requirements,
                         hints: &hints,
                         guest_inputs_dir: self.engine().backend().guest_inputs_dir(),
@@ -2096,7 +2097,7 @@ impl Evaluator {
                     }
                 } else {
                     // Task wasn't cacheable, explain why.
-                    match self.engine().config().task.cache {
+                    match self.engine().config().engine.task.cache {
                         CallCachingMode::Off => {
                             unreachable!("cache was used despite not being enabled")
                         }
@@ -2714,6 +2715,7 @@ mod tests {
     use crate::CancellationContextState;
     use crate::ContainerImageOverrides;
     use crate::Engine;
+    use crate::EngineConfig;
     use crate::EngineEvent;
     use crate::EvaluationPath;
     use crate::EvaluationResult;
@@ -2729,11 +2731,12 @@ mod tests {
     use crate::backend::TaskExecutionConstraints;
     use crate::backend::TaskExecutionResult;
     use crate::config::CallCachingMode;
-    use crate::config::Config;
     use crate::config::DockerBackendConfig;
+    use crate::config::EvaluationConfig;
     use crate::config::FailureMode;
     use crate::config::LocalBackendConfig;
     use crate::config::RetryConfig;
+    use crate::config::TaskConfig;
     use crate::eval::EvaluatedTask;
     use crate::http::tests::NotImplementedHttpClient;
     use crate::resubmit_task_name;
@@ -2828,19 +2831,23 @@ mod tests {
 
     /// Creates a configuration for testing with the given mode and root test
     /// directory.
-    fn create_config(mode: CallCachingMode, root_dir: &Path) -> Config {
-        let mut config = Config::default();
-        config.task.cache = mode;
-        config.task.cache_dir = root_dir.join("cache");
-        config
-            .backends
-            .insert("default".into(), DockerBackendConfig::default().into());
-        config
+    fn create_config(mode: CallCachingMode, root_dir: &Path) -> EvaluationConfig {
+        EvaluationConfig {
+            engine: EngineConfig {
+                task: crate::config::TaskConfig {
+                    cache: mode,
+                    cache_dir: root_dir.join("cache"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            backend: DockerBackendConfig::default().into(),
+        }
     }
 
     /// Evaluates a simple task and collects its engine events.
     async fn evaluate_task_with_events(
-        config: Config,
+        config: EvaluationConfig,
         root_dir: &Path,
         source: &str,
     ) -> (EvaluatedTask, Vec<EngineEvent>) {
@@ -2861,7 +2868,7 @@ mod tests {
     /// Evaluates a simple task that may fail evaluation and collects its
     /// events.
     async fn try_evaluate_task_with_events(
-        config: Config,
+        config: EvaluationConfig,
         root_dir: &Path,
         source: &str,
     ) -> (EvaluationResult<EvaluatedTask>, Vec<EngineEvent>) {
@@ -2921,7 +2928,11 @@ mod tests {
     }
 
     /// Helper for evaluating a simple task with the given call cache mode.
-    async fn evaluate_task(config: Config, root_dir: &Path, source: &str) -> EvaluatedTask {
+    async fn evaluate_task(
+        config: EvaluationConfig,
+        root_dir: &Path,
+        source: &str,
+    ) -> EvaluatedTask {
         evaluate_task_with_events(config, root_dir, source).await.0
     }
 
@@ -2954,8 +2965,16 @@ task test {{
 "#
             );
             let root_dir = tempdir().expect("failed to create temporary directory");
-            let mut config = Config::local();
-            config.task.retries = retries;
+            let config = EvaluationConfig {
+                engine: EngineConfig {
+                    task: TaskConfig {
+                        retries,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
 
             let (evaluated, events) =
                 evaluate_task_with_events(config, root_dir.path(), &source).await;
@@ -2987,10 +3006,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let mut config = Config::default();
-        config
-            .backends
-            .insert("default".into(), LocalBackendConfig::default().into());
+        let config = EvaluationConfig::local();
 
         let (evaluated, events) = evaluate_task_with_events(config, root_dir.path(), SOURCE).await;
         assert!(evaluated.failed());
@@ -3061,7 +3077,7 @@ task test {
 
         let root_dir = tempdir().expect("failed to create temporary directory");
         let engine = Engine::new_with_backend(
-            Config::local(),
+            EvaluationConfig::local(),
             NotImplementedHttpClient,
             Box::new(ScriptedRenamingBackend::new()),
         )
@@ -3143,12 +3159,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let mut config = Config::default();
-        config.task.cache = CallCachingMode::On;
-        config.task.cache_dir = root_dir.path().join("cache");
-        config
-            .backends
-            .insert("default".into(), LocalBackendConfig::default().into());
+        let config = local_config(root_dir.path(), CallCachingMode::On);
 
         let (first, _) = evaluate_task_with_events(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!first.cached());
@@ -3174,14 +3185,18 @@ task test {
     }
 
     /// Creates a configuration using the local backend.
-    fn local_config(root_dir: &Path, mode: CallCachingMode) -> Config {
-        let mut config = Config::default();
-        config.task.cache = mode;
-        config.task.cache_dir = root_dir.join("cache");
-        config
-            .backends
-            .insert("default".into(), LocalBackendConfig::default().into());
-        config
+    fn local_config(root_dir: &Path, mode: CallCachingMode) -> EvaluationConfig {
+        EvaluationConfig {
+            engine: EngineConfig {
+                task: crate::config::TaskConfig {
+                    cache: mode,
+                    cache_dir: root_dir.join("cache"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            backend: LocalBackendConfig::default().into(),
+        }
     }
 
     /// Filters the given events to those relevant to execution attempts.
@@ -4360,6 +4375,8 @@ task test {
     }
 
     command <<<
+        >&2 pwd
+        >&2 ls -l
         cat '~{excluded}'
     >>>
 
@@ -4393,10 +4410,21 @@ task test {
         fs::write(root_dir.path().join("foo.txt"), "hello world!").unwrap();
         fs::write(root_dir.path().join("bar.txt"), "different!").unwrap();
 
-        let mut config = create_config(CallCachingMode::On, root_dir.path());
-        config.task.excluded_cache_inputs.push("excluded".into());
+        let config = EvaluationConfig {
+            engine: EngineConfig {
+                task: crate::config::TaskConfig {
+                    cache: CallCachingMode::On,
+                    cache_dir: root_dir.path().join("cache"),
+                    excluded_cache_inputs: vec!["excluded".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            backend: LocalBackendConfig::default().into(),
+        };
 
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
+        // dbg!(&evaluated);
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
         assert_eq!(
@@ -4506,11 +4534,22 @@ task test {
         let root_dir = tempdir().expect("failed to create temporary directory");
         fs::write(root_dir.path().join("foo.txt"), "hello world!").unwrap();
 
-        let mut config = create_config(CallCachingMode::On, root_dir.path());
-        config.task.excluded_cache_inputs.push("excluded".into());
+        let config = EvaluationConfig {
+            engine: EngineConfig {
+                task: crate::config::TaskConfig {
+                    cache: CallCachingMode::On,
+                    cache_dir: root_dir.path().join("cache"),
+                    excluded_cache_inputs: vec!["excluded".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            backend: LocalBackendConfig::default().into(),
+        };
 
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
+        // dbg!(&evaluated);
         assert_eq!(evaluated.exit_code(), 0);
         assert_eq!(
             fs::read_to_string(evaluated.stdout().as_file().unwrap().as_str())
@@ -4692,7 +4731,7 @@ task t {
             .expect("failed to analyze document");
         assert_eq!(results.len(), 1, "expected only one result");
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let cancellation = CancellationContext::new(FailureMode::Slow);
         let events = Events::default().with_crankshaft(10);
         let evaluator = engine.create_v1_evaluator(
@@ -4791,7 +4830,7 @@ task t {{
             .expect("should have result")
             .document();
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let cancellation = CancellationContext::new(FailureMode::Fast);
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
@@ -5190,7 +5229,7 @@ task negative_hint_ignored_on_local {
         let results = analyzer.analyze(()).await.unwrap();
         let document = results.first().unwrap().document();
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -5374,9 +5413,10 @@ task test {
             // Attempt 2: 0 preemptions, exit 0 (succeeds)
             scripted: &[(1, 1), (2, 1), (0, 0)],
         });
-        let engine = Engine::new_with_backend(Config::local(), NotImplementedHttpClient, backend)
-            .await
-            .unwrap();
+        let engine =
+            Engine::new_with_backend(EvaluationConfig::local(), NotImplementedHttpClient, backend)
+                .await
+                .unwrap();
         let root_dir = tempdir().expect("failed to create temporary directory");
         let (evaluated, _events) = evaluate_task_with_engine(engine, root_dir.path(), SOURCE).await;
         assert_eq!(evaluated.exit_code(), 0);

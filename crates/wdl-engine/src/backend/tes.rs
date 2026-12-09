@@ -59,8 +59,8 @@ use crate::backend::STDOUT_FILE_NAME;
 use crate::backend::WORK_DIR_NAME;
 use crate::backend::usage;
 use crate::backend::usage::UsageEvents;
-use crate::config::Config;
 use crate::config::ContentDigestMode;
+use crate::config::EvaluationConfig;
 use crate::config::TesBackendAuthConfig;
 use crate::digest::UrlDigestExt;
 use crate::resubmit_task_name;
@@ -173,7 +173,7 @@ fn task_outputs(outputs_url: &Url) -> TaskOutputs {
 /// Represents the Task Execution Service (TES) backend.
 pub struct TesBackend {
     /// The engine configuration.
-    config: Arc<Config>,
+    config: Arc<EvaluationConfig>,
     /// The underlying Crankshaft backend.
     inner: Backend,
 }
@@ -183,11 +183,11 @@ impl TesBackend {
     /// configuration.
     ///
     /// The provided configuration is expected to have already been validated.
-    pub async fn new(config: Arc<Config>) -> Result<Self> {
+    pub async fn new(config: Arc<EvaluationConfig>) -> Result<Self> {
         info!("initializing TES backend");
 
-        let backend_config = config.backend()?;
-        let backend_config = backend_config
+        let backend_config = config
+            .backend
             .as_tes()
             .context("configured backend is not TES")?;
 
@@ -299,7 +299,7 @@ impl TaskExecutionBackend for TesBackend {
             inputs,
             requirements,
             image_overrides,
-            &self.config.task.container,
+            &self.config.engine.task.container,
         )?;
         for source in &sources {
             match source {
@@ -345,8 +345,9 @@ impl TaskExecutionBackend for TesBackend {
         request: &'a ExecuteTaskRequest<'a>,
     ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
         async move {
-            let backend_config = self.config.backend()?;
-            let backend_config = backend_config
+            let backend_config = self
+                .config
+                .backend
                 .as_tes()
                 .expect("configured backend should be TES");
 
@@ -570,6 +571,7 @@ impl TaskExecutionBackend for TesBackend {
                             .build(),
                     );
                 }
+                let engine_config = &self.config.engine;
                 let task = Task::builder()
                     .name(&name)
                     .executions(NonEmpty::new(
@@ -581,11 +583,11 @@ impl TaskExecutionBackend for TesBackend {
                             .program(if container_usage {
                                 usage::WRAPPER_SHELL
                             } else {
-                                &self.config.task.shell
+                                &engine_config.task.shell
                             })
                             .args(if container_usage {
                                 usage::command_args(
-                                    &self.config.task.shell,
+                                    &engine_config.task.shell,
                                     GUEST_COMMAND_PATH,
                                     GUEST_USAGE_PATH,
                                 )
@@ -887,10 +889,9 @@ mod tests {
                     .await;
             }
 
-            let config = toml_spanner::from_str::<Config>(&format!(
+            let config = toml_spanner::from_str::<EvaluationConfig>(&format!(
                 r#"
-backend = "tes"
-[backends.tes]
+[backend]
 type = "tes"
 service = "{address}"
 inputs = "{address}/inputs/"
@@ -903,7 +904,7 @@ cgroup_usage = {enabled}
             .unwrap();
             let config = Arc::new(config);
             let backend = if metadata_enabled {
-                let url = config.backend().unwrap().as_tes().unwrap().service.clone();
+                let url = config.backend.as_tes().unwrap().service.clone();
                 let inner = Backend::initialize_with_client(
                     backend::tes::Config::builder()
                         .url(url.clone())
@@ -928,7 +929,7 @@ cgroup_usage = {enabled}
             let context = EvalContext::new_with_http_client(
                 events,
                 CancellationContext::default(),
-                crate::http::DefaultHttpClient::new(&Config::local()).unwrap(),
+                crate::http::DefaultHttpClient::new(&EvaluationConfig::local()).unwrap(),
             )
             .await;
             let root = tempfile::tempdir().unwrap();
@@ -1054,10 +1055,9 @@ cgroup_usage = {enabled}
                 .expect_at_least(1)
                 .create_async()
                 .await;
-            let config = toml_spanner::from_str::<Config>(&format!(
+            let config = toml_spanner::from_str::<EvaluationConfig>(&format!(
                 r#"
-backend = "tes"
-[backends.tes]
+[backend]
 type = "tes"
 service = "{address}"
 inputs = "{address}/inputs/"
@@ -1173,7 +1173,7 @@ insecure = true
                 assert_eq!(outputs.len(), 3);
                 assert_eq!(
                     task["executors"][0]["command"],
-                    serde_json::json!([backend.config.task.shell, GUEST_COMMAND_PATH])
+                    serde_json::json!([backend.config.engine.task.shell, GUEST_COMMAND_PATH])
                 );
             }
         }
@@ -1391,10 +1391,9 @@ insecure = true
                 .create_async()
                 .await;
 
-            let config = toml_spanner::from_str::<Config>(&format!(
+            let config = toml_spanner::from_str::<EvaluationConfig>(&format!(
                 r#"
-backend = "tes"
-[backends.tes]
+[backend]
 type = "tes"
 service = "{address}"
 inputs = "{address}/inputs/"

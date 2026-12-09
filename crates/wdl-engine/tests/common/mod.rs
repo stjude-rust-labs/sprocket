@@ -19,8 +19,8 @@ use pretty_assertions::StrComparison;
 use regex::Regex;
 use toml_spanner::Toml;
 use wdl_analysis::Config as AnalysisConfig;
+use wdl_engine::EvaluationConfig;
 use wdl_engine::config::BuiltConfig;
-use wdl_engine::config::Config as EngineConfig;
 
 /// The set of tests that should only use the Docker backend
 const DOCKER_ONLY_TESTS: &[&str] = &[
@@ -44,7 +44,7 @@ pub struct TestConfig {
     /// The analysis configuration for the tests.
     pub analysis: AnalysisConfig,
     /// The engine configuration for the tests.
-    pub engine: EngineConfig,
+    pub engine: EvaluationConfig,
 }
 
 /// Find tests to run in the given directory.
@@ -92,7 +92,7 @@ pub fn resolve_configs(path: &Path) -> Result<HashMap<String, TestConfig>, anyho
     let mut configs: HashMap<String, TestConfig> = base_configs()?
         .into_iter()
         .map(|(name, config)| {
-            let mut builder = wdl_engine::Config::builder().with_string_source(config);
+            let mut builder = wdl_engine::EvaluationConfig::builder().with_string_source(config);
 
             if exists {
                 builder = builder.with_file_source(&config_override_path);

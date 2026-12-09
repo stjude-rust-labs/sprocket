@@ -30,7 +30,7 @@ use crate::ImageSource;
 use crate::ONE_GIBIBYTE;
 use crate::Object;
 use crate::TaskInputs;
-use crate::config::Config;
+use crate::config::EvaluationConfig;
 use crate::units::StorageUnit;
 use crate::v1::DEFAULT_DISK_MOUNT_POINT;
 use crate::v1::task::DEFAULT_GPU_COUNT;
@@ -429,9 +429,9 @@ pub(crate) fn disks<'a>(
 pub(crate) fn max_retries(
     inputs: &TaskInputs,
     requirements: &Object,
-    config: &Config,
+    config: &EvaluationConfig,
 ) -> Result<u64> {
-    if config.task.retries.is_disabled() {
+    if config.engine.task.retries.is_disabled() {
         return Ok(0);
     }
 
@@ -449,7 +449,7 @@ pub(crate) fn max_retries(
             .map(|value| value as u64);
     }
 
-    Ok(config.task.retries.into())
+    Ok(config.engine.task.retries.into())
 }
 
 /// Gets the `retry_on_validation_failure` requirement from a requirements map.
@@ -491,8 +491,12 @@ mod tests {
     #[test]
     fn max_retries_disallows_negative_values() {
         let requirements = object_with_value(TASK_REQUIREMENT_MAX_RETRIES, Value::from(-2));
-        let err = max_retries(&TaskInputs::default(), &requirements, &Config::default())
-            .expect_err("`max_retries` should reject negatives");
+        let err = max_retries(
+            &TaskInputs::default(),
+            &requirements,
+            &EvaluationConfig::default(),
+        )
+        .expect_err("`max_retries` should reject negatives");
         assert!(
             err.to_string()
                 .contains("task requirement `max_retries` cannot be less than zero")

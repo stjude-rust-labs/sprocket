@@ -969,7 +969,7 @@ mod tests {
         use wdl_analysis::Config as AnalysisConfig;
         use wdl_analysis::DiagnosticsConfig;
 
-        use crate::Config;
+        use crate::EvaluationConfig;
         use crate::Engine;
         use crate::Events;
         use crate::WorkflowInputs;
@@ -1078,7 +1078,7 @@ task list_task {
             symlink("cycle-a", data.join("cycle-b")).unwrap();
         }
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             Default::default(),

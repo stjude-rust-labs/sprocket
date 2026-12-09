@@ -29,7 +29,7 @@ use tracing::debug;
 use url::Url;
 
 use crate::Cache;
-use crate::config::Config;
+use crate::config::EvaluationConfig;
 
 /// Represents a location of a downloaded file.
 #[derive(Debug, Clone)]
@@ -153,8 +153,9 @@ pub struct DefaultHttpClient(Arc<State>);
 
 impl DefaultHttpClient {
     /// Constructs a new [`DefaultHttpClient`] with the given configuration.
-    pub fn new(config: &Config) -> Result<Self> {
-        let cache_dir = config.downloads_cache_dir();
+    pub fn new(config: &EvaluationConfig) -> Result<Self> {
+        let engine_config = &config.engine;
+        let cache_dir = engine_config.downloads_cache_dir();
 
         let temp_dir = cache_dir.join("tmp");
         fs::create_dir_all(&temp_dir).with_context(|| {
@@ -164,7 +165,7 @@ impl DefaultHttpClient {
             )
         })?;
 
-        let azure_config = config
+        let azure_config = engine_config
             .storage
             .azure
             .auth
@@ -175,7 +176,7 @@ impl DefaultHttpClient {
             })
             .unwrap_or_default();
 
-        let s3_config = config
+        let s3_config = engine_config
             .storage
             .s3
             .auth
@@ -187,10 +188,10 @@ impl DefaultHttpClient {
                 )
             })
             .unwrap_or_default()
-            .with_maybe_region(config.storage.s3.region.clone())
-            .with_maybe_endpoint(config.storage.s3.endpoint.clone())?;
+            .with_maybe_region(engine_config.storage.s3.region.clone())
+            .with_maybe_endpoint(engine_config.storage.s3.endpoint.clone())?;
 
-        let google_config = config
+        let google_config = engine_config
             .storage
             .google
             .auth
@@ -204,9 +205,9 @@ impl DefaultHttpClient {
         let copy_config = cloud_copy::Config::builder()
             .with_link_to_cache(true)
             .with_overwrite(true)
-            .with_hash_algorithm(config.http.hash_algorithm)
+            .with_hash_algorithm(engine_config.http.hash_algorithm)
             .with_retries(
-                config
+                engine_config
                     .http
                     .retries
                     .try_into()
@@ -223,7 +224,7 @@ impl DefaultHttpClient {
             config: copy_config,
             client,
             temp_dir,
-            semaphore: Semaphore::new(config.http.parallelism.into()),
+            semaphore: Semaphore::new(engine_config.http.parallelism.into()),
         })))
     }
 }

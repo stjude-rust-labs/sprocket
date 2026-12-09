@@ -380,8 +380,9 @@ impl EvaluationHttpClient {
     /// Panics if the provided configuration specifies a zero for response cache
     /// capacity.
     pub fn new(engine: &Engine, events: &Events) -> Self {
-        let capacity = NonZeroUsize::new(engine.config().http.response_cache_capacity as usize)
-            .expect("the cache capacity cannot be zero");
+        let capacity =
+            NonZeroUsize::new(engine.config().engine.http.response_cache_capacity as usize)
+                .expect("the cache capacity cannot be zero");
 
         Self(
             EvaluationHttpClientInner {

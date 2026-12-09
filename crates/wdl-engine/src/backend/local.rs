@@ -34,7 +34,7 @@ use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionResult;
 use crate::backend::manager::ManagedTask;
 use crate::backend::manager::TaskManager;
-use crate::config::Config;
+use crate::config::EvaluationConfig;
 use crate::config::TaskResourceLimitBehavior;
 use crate::convert_unit_string;
 use crate::v1::requirements;
@@ -45,7 +45,7 @@ use crate::v1::requirements;
 /// as well as the result receiver channel.
 struct LocalTask<'a> {
     /// The engine configuration.
-    config: Arc<Config>,
+    config: Arc<EvaluationConfig>,
     /// The task execution request.
     request: &'a ExecuteTaskRequest<'a>,
     /// The name of the task.
@@ -99,7 +99,7 @@ impl ManagedTask for LocalTask<'_> {
                 )
             })?;
 
-            let mut command = Command::new(&self.config.task.shell);
+            let mut command = Command::new(&self.config.engine.task.shell);
             command
                 .current_dir(&work_dir)
                 .arg(command_path)
@@ -257,7 +257,7 @@ impl Drop for ProcessGroupGuard {
 /// WDL. </div>
 pub struct LocalBackend {
     /// The engine configuration.
-    config: Arc<Config>,
+    config: Arc<EvaluationConfig>,
     /// The total CPU of the host.
     cpu: f64,
     /// The total memory of the host.
@@ -271,11 +271,11 @@ impl LocalBackend {
     /// configuration.
     ///
     /// The provided configuration is expected to have already been validated.
-    pub fn new(config: Arc<Config>) -> Result<Self> {
+    pub fn new(config: Arc<EvaluationConfig>) -> Result<Self> {
         info!("initializing local backend");
 
-        let backend_config = config.backend()?;
-        let backend_config = backend_config
+        let backend_config = config
+            .backend
             .as_local()
             .context("configured backend is not local")?;
         let cpu = backend_config
@@ -310,9 +310,10 @@ impl TaskExecutionBackend for LocalBackend {
         _: &ContainerImageOverrides,
         _: &Object,
     ) -> Result<TaskExecutionConstraints> {
+        let engine_config = &self.config.engine;
         let mut cpu = requirements::cpu(inputs, requirements);
         if self.cpu < cpu {
-            let env_specific = if self.config.suppress_env_specific_output {
+            let env_specific = if engine_config.suppress_env_specific_output {
                 String::new()
             } else {
                 format!(
@@ -320,7 +321,7 @@ impl TaskExecutionBackend for LocalBackend {
                     total_cpu = self.cpu
                 )
             };
-            match self.config.task.cpu_limit_behavior {
+            match engine_config.task.cpu_limit_behavior {
                 TaskResourceLimitBehavior::TryWithMax => {
                     warn!(
                         "task requires at least {cpu} CPU{s}{env_specific}",
@@ -340,7 +341,7 @@ impl TaskExecutionBackend for LocalBackend {
 
         let mut memory = requirements::memory(inputs, requirements)? as u64;
         if self.memory < memory as u64 {
-            let env_specific = if self.config.suppress_env_specific_output {
+            let env_specific = if engine_config.suppress_env_specific_output {
                 String::new()
             } else {
                 format!(
@@ -348,7 +349,7 @@ impl TaskExecutionBackend for LocalBackend {
                     total_memory = self.memory as f64 / ONE_GIBIBYTE,
                 )
             };
-            match self.config.task.memory_limit_behavior {
+            match engine_config.task.memory_limit_behavior {
                 TaskResourceLimitBehavior::TryWithMax => {
                     warn!(
                         "task requires at least {memory} GiB of memory{env_specific}",
