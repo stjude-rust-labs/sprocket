@@ -10,6 +10,8 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+## 0.35.1 - 2026-12-09
+
 ## 0.35.0 - 2026-12-09
 
 ### Added
