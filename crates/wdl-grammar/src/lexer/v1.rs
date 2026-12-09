@@ -262,18 +262,13 @@ pub enum BraceCommandToken {
 ///
 /// This exists as a separate token type because symbolic module paths
 /// (`foo/bar`) overlap with division expressions between identifiers.
+///
+/// Leading trivia is skipped before morphing into this sub-lexer, and the
+/// lexer morphs back to [`Token`] immediately after consuming [`Self::Path`].
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 #[logos(subpattern id = r"[a-zA-Z][a-zA-Z0-9_]*")]
 pub enum SymbolicModulePathToken {
-    /// Contiguous whitespace.
-    #[regex(r"[ \t\r\n]+")]
-    Whitespace,
-
-    /// A comment.
-    #[regex(r"#[^\r\n]*", allow_greedy = true)]
-    Comment,
-
     /// A symbolic module path (`<ident>(/<ident>)*`).
     #[regex(r"(?&id)(?:/(?&id))*")]
     Path,
@@ -289,8 +284,6 @@ const _: () = assert!(SymbolicModulePathToken::MAX as u8 <= 128);
 impl ParserToken<'_> for SymbolicModulePathToken {
     fn into_syntax(self) -> SyntaxKind {
         match self {
-            Self::Whitespace => SyntaxKind::Whitespace,
-            Self::Comment => SyntaxKind::Comment,
             Self::Path => SyntaxKind::SymbolicModulePath,
             Self::MAX => unreachable!(),
         }
@@ -307,15 +300,13 @@ impl ParserToken<'_> for SymbolicModulePathToken {
 
     fn describe(self) -> &'static str {
         match self {
-            Self::Whitespace => "whitespace",
-            Self::Comment => "comment",
             Self::Path => "symbolic module path",
             Self::MAX => unreachable!(),
         }
     }
 
     fn is_trivia(self) -> bool {
-        matches!(self, Self::Whitespace | Self::Comment)
+        false
     }
 }
 
@@ -1682,12 +1673,10 @@ validation"#,
         assert_eq!(lex("openwdl/csvkit"), vec![(Ok(Path), 0..14)]);
         assert_eq!(lex("a/b/c"), vec![(Ok(Path), 0..5)]);
         assert_eq!(
-            lex("openwdl/csvkit#comment\n"),
-            vec![
-                (Ok(Path), 0..14),
-                (Ok(Comment), 14..22),
-                (Ok(Whitespace), 22..23),
-            ]
+            Lexer::<SymbolicModulePathToken>::new("openwdl/csvkit#comment\n")
+                .next()
+                .map(map),
+            Some((Ok(Path), 0..14))
         );
         assert_eq!(
             lex("openwdl/csvkit/"),
@@ -1714,9 +1703,9 @@ validation"#,
             lex("openwdl / csvkit"),
             vec![
                 (Ok(Path), 0..7),
-                (Ok(Whitespace), 7..8),
+                (Err(()), 7..8),
                 (Err(()), 8..9),
-                (Ok(Whitespace), 9..10),
+                (Err(()), 9..10),
                 (Ok(Path), 10..16),
             ]
         );

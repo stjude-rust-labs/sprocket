@@ -1,5 +1,7 @@
 //! Module for the V1 grammar functions.
 
+use logos::Logos as _;
+
 use super::macros::expected;
 use super::macros::expected_fn;
 use crate::Span;
@@ -704,9 +706,8 @@ fn import_statement(
             expected_fn!(parser, marker, string);
         }
         Some((token, _))
-            if token == Token::Ident
-                || (ANY_IDENT.contains(token.into_raw())
-                    && !is_reserved_keyword(token, parser.version())) =>
+            if ANY_IDENT.contains(token.into_raw())
+                && !is_reserved_keyword(token, parser.version()) =>
         {
             symbolic_module_path(parser);
         }
@@ -774,10 +775,26 @@ fn import_member(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker,
 /// Parses the module path of a symbolic import as a single
 /// [`SyntaxKind::SymbolicModulePath`] token.
 fn symbolic_module_path(parser: &mut Parser<'_>) {
-    parser.morph_with::<SymbolicModulePathToken, _, _>(|mut parser| {
-        parser.require(SymbolicModulePathToken::Path);
-        (parser.morph(), ())
+    let span = parser.morph_with::<SymbolicModulePathToken, _, _>(|mut parser| {
+        let span = parser.require(SymbolicModulePathToken::Path);
+        (parser.morph(), span)
     });
+
+    let mut offset = span.start();
+    for component in parser.source(span).split('/') {
+        let mut lexer = Token::lexer(component);
+        if let Some(Ok(tok)) = lexer.next()
+            && is_reserved_keyword(tok, parser.version())
+        {
+            let component_span = Span::new(offset, component.len());
+            let diagnostic = parser.unexpected(
+                "symbolic module path component",
+                Some((tok, component_span)),
+            );
+            parser.diagnostic(diagnostic);
+        }
+        offset += component.len() + 1;
+    }
 }
 
 /// Parses an import alias.
@@ -2935,6 +2952,7 @@ fn postfix_precedence(token: Token) -> u8 {
 mod tests {
     use pretty_assertions::assert_eq;
 
+    use crate::Span;
     use crate::SyntaxKind;
     use crate::SyntaxTree;
 
@@ -3028,7 +3046,7 @@ mod tests {
     }
 
     #[test]
-    fn symbolic_path_allows_keyword_subpath_components() {
+    fn symbolic_path_keyword_component_span() {
         let source = "version 1.4\n\nimport openwdl/task/csvkit\n";
         let (tree, diagnostics) = SyntaxTree::parse(source, None);
         assert_eq!(
@@ -3036,17 +3054,16 @@ mod tests {
             source,
             "CST must be lossless"
         );
+        assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:#?}");
         assert!(
-            diagnostics.is_empty(),
-            "unexpected diagnostics: {diagnostics:#?}"
+            diagnostics[0]
+                .message()
+                .contains("expected symbolic module path component, but found `task` keyword"),
+            "unexpected diagnostic: {}",
+            diagnostics[0].message()
         );
-        let paths: Vec<_> = tree
-            .root()
-            .descendants_with_tokens()
-            .filter_map(|e| e.into_token())
-            .filter(|t| t.kind() == SyntaxKind::SymbolicModulePath)
-            .map(|t| t.text().to_string())
-            .collect();
-        assert_eq!(paths, vec!["openwdl/task/csvkit"]);
+        let task_start = source.find("task").unwrap();
+        let label_span = diagnostics[0].labels().next().unwrap().span();
+        assert_eq!(label_span, Span::new(task_start, "task".len()));
     }
 }

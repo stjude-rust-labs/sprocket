@@ -516,10 +516,6 @@ version draft-3",
             lexer.next().map(map),
             Some((Ok(SymbolicModulePathToken::Path), 7..21))
         );
-        assert_eq!(
-            lexer.peek().map(map),
-            Some((Ok(SymbolicModulePathToken::Comment), 21..29))
-        );
 
         let mut lexer: Lexer<'_, Token> = lexer.morph();
         assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 21..29)));
