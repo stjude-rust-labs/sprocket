@@ -23,12 +23,17 @@ mod runnable;
 mod r#struct;
 mod workspace;
 
+use std::io::BufRead;
+use std::io::BufReader;
 use std::io::Error as IoError;
 use std::io::ErrorKind;
+use std::io::Read;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::path::absolute;
+use std::process::Command;
+use std::process::Stdio;
 use std::rc::Rc;
 
 pub use command_section::CommandSectionExt;
@@ -48,6 +53,8 @@ use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use runnable::task;
 use runnable::workflow;
+use tracing::debug;
+use tracing::trace;
 use wdl_analysis::AnalysisResult;
 use wdl_analysis::Analyzer;
 use wdl_analysis::Config as AnalysisConfig;
@@ -79,10 +86,9 @@ pub fn install_theme(theme_dir: &Path) -> DocResult<()> {
         )
         .into());
     }
-    let output = std::process::Command::new(npm()?)
-        .arg("install")
-        .current_dir(&theme_dir)
-        .output()
+    let mut command = Command::new(npm()?);
+    command.arg("install").current_dir(&theme_dir);
+    run_with_logging(&mut command)
         .map_err(NpmError::Install)
         .map_err(Into::<DocError>::into)
         .with_context(|| {
@@ -91,21 +97,15 @@ pub fn install_theme(theme_dir: &Path) -> DocResult<()> {
                 theme_dir.display()
             )
         })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(NpmError::Install(IoError::other(stderr)).into());
-    }
     Ok(())
 }
 
 /// Build the web components for the theme.
 pub fn build_web_components(theme_dir: &Path) -> DocResult<()> {
     let theme_dir = absolute(theme_dir)?;
-    let output = std::process::Command::new(npm()?)
-        .arg("run")
-        .arg("build")
-        .current_dir(&theme_dir)
-        .output()
+    let mut command = Command::new(npm()?);
+    command.arg("run").arg("build").current_dir(&theme_dir);
+    run_with_logging(&mut command)
         .map_err(NpmError::Build)
         .map_err(Into::<DocError>::into)
         .with_context(|| {
@@ -114,10 +114,6 @@ pub fn build_web_components(theme_dir: &Path) -> DocResult<()> {
                 theme_dir.display()
             )
         })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(NpmError::Build(IoError::other(stderr)).into());
-    }
     Ok(())
 }
 
@@ -133,19 +129,18 @@ fn npm() -> std::io::Result<PathBuf> {
 
 /// Build a stylesheet for the documentation, using Tailwind CSS.
 pub fn build_stylesheet(theme_dir: &Path) -> DocResult<()> {
+    debug!("creating stylesheet");
+
     let theme_dir = absolute(theme_dir)?;
-    let output = std::process::Command::new(npx()?)
+    let mut command = Command::new(npx()?);
+    command
         .arg("@tailwindcss/cli")
         .arg("-i")
         .arg("src/main.css")
         .arg("-o")
         .arg("dist/style.css")
-        .current_dir(&theme_dir)
-        .output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(NpmError::Tailwind(IoError::other(stderr)).into());
-    }
+        .current_dir(&theme_dir);
+    run_with_logging(&mut command).map_err(NpmError::Tailwind)?;
     let css_path = theme_dir.join("dist/style.css");
     if !css_path.exists() {
         return Err(NpmError::Tailwind(IoError::new(
@@ -160,15 +155,88 @@ pub fn build_stylesheet(theme_dir: &Path) -> DocResult<()> {
 
 /// Build the search index using [Pagefind](https://pagefind.app).
 pub fn build_search_index(dist_dir: &Path) -> DocResult<()> {
+    debug!("creating search index");
+
     let dist_dir = absolute(dist_dir)?;
-    let output = std::process::Command::new(npx()?)
-        .arg("pagefind@1.6.0")
-        .arg("--site")
-        .arg(dist_dir)
-        .output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(NpmError::SearchIndex(IoError::other(stderr)).into());
+    let mut command = Command::new(npx()?);
+    command.arg("pagefind@1.6.0").arg("--site").arg(dist_dir);
+    run_with_logging(&mut command).map_err(NpmError::SearchIndex)?;
+
+    Ok(())
+}
+
+/// Run a command with logging.
+///
+/// The trace logs the command's `stderr` and `stdout` live.
+///
+/// # Errors
+///
+/// If the command fails, this returns an error with the captured `stderr`.
+fn run_with_logging(command: &mut Command) -> std::io::Result<()> {
+    fn read_stream<R: Read>(reader: R, capturing: bool) -> std::io::Result<Vec<u8>> {
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+        let mut captured = Vec::new();
+        loop {
+            buf.clear();
+
+            if reader.read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+
+            if capturing {
+                captured.extend_from_slice(&buf);
+            }
+
+            let line = String::from_utf8_lossy(&buf);
+            let line = line.trim_end_matches(['\r', '\n']);
+            trace!(target: "cmd", "{line}");
+        }
+
+        Ok(captured)
+    }
+
+    debug!("running command: {command:?}");
+
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let stdout = child.stdout.take().expect("handle should be present");
+    let stderr = child.stderr.take().expect("handle should be present");
+
+    let dispatch = tracing::dispatcher::get_default(|d| d.clone());
+
+    let (stdout_res, stderr_res) = std::thread::scope(|s| {
+        let stdout_dispatch = dispatch.clone();
+        let stdout_handle = s.spawn(move || -> std::io::Result<()> {
+            tracing::dispatcher::with_default(&stdout_dispatch, || {
+                read_stream(stdout, false).map(|_| ())
+            })
+        });
+
+        let stderr_handle = s.spawn(move || -> std::io::Result<Vec<u8>> {
+            tracing::dispatcher::with_default(&dispatch, || read_stream(stderr, true))
+        });
+
+        let stdout_res = stdout_handle.join().expect("stdout reader thread panicked");
+        let stderr_res = stderr_handle.join().expect("stderr reader thread panicked");
+        (stdout_res, stderr_res)
+    });
+
+    let status = child.wait()?;
+    stdout_res?;
+    let stderr = stderr_res?;
+
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
+        let message = if stderr.is_empty() {
+            format!("command exited with {status}")
+        } else {
+            stderr.into_owned()
+        };
+        return Err(IoError::other(message));
     }
 
     Ok(())
@@ -487,6 +555,8 @@ async fn analyze_workspace(
 /// are already present.
 pub async fn document_workspace(config: Config) -> DocResult<()> {
     let workspace_abs_path = absolute(&config.workspace)?.clean();
+    debug!("documenting workspace: {}", workspace_abs_path.display());
+
     let index_page = config.index_page.map(|p| {
         if p.is_absolute() {
             p
@@ -540,6 +610,8 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
 
     for result in results {
         let uri = result.document().uri();
+        debug!("documenting `{uri}`");
+
         let (root_to_wdl, external_wdl) = match uri.to_file_path() {
             Ok(path) => match path.strip_prefix(&workspace_abs_path) {
                 Ok(path) => {
@@ -601,6 +673,8 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
             match item {
                 DocumentItem::Struct(s) => {
                     let name = s.name().text().to_owned();
+                    trace!("documenting struct: {name}");
+
                     let path = cur_dir.join(format!("{name}-struct.html"));
 
                     let r#struct = r#struct::Struct::new(
@@ -621,6 +695,8 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
                 }
                 DocumentItem::Task(t) => {
                     let name = t.name().text().to_owned();
+                    trace!("documenting task: {name}");
+
                     let path = cur_dir.join(format!("{name}-task.html"));
 
                     let task = task::Task::new(
@@ -641,6 +717,8 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
                 }
                 DocumentItem::Workflow(w) => {
                     let name = w.name().text().to_owned();
+                    trace!("documenting workflow: {name}");
+
                     let path = cur_dir.join(format!("{name}-workflow.html"));
 
                     let workflow = workflow::Workflow::new(
@@ -665,6 +743,8 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
                 DocumentItem::Import(_) => {}
                 DocumentItem::Enum(e) => {
                     let name = e.name().text().to_owned();
+                    trace!("documenting enum: {name}");
+
                     let path = cur_dir.join(format!("{name}-enum.html"));
 
                     let r#enum = r#enum::Enum::new(
@@ -711,6 +791,8 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
                 PageType::Index(document),
             )),
         );
+
+        debug!("finished documenting `{uri}`");
     }
 
     docs_tree.render_all().with_context(|| {

@@ -332,20 +332,21 @@ pub async fn get_run_metrics(
 
     // Collect every task of the run, paging through the results.
     let mut tasks: Vec<Task> = Vec::new();
+    let mut after = None;
     loop {
         let response = send_command(&state.run_manager_tx, |rx| RunManagerCmd::ListTasks {
             run_id: Some(id),
             status: None,
             limit: Some(METRICS_PAGE_SIZE),
-            offset: Some(tasks.len() as i64),
+            after: after.take(),
             rx,
         })
         .await?;
 
-        let total = response.total;
         tasks.extend(response.tasks.into_iter().map(Task::from));
-        if tasks.len() as i64 >= total || total == 0 {
-            break;
+        match response.next {
+            Some(next) => after = Some(next),
+            None => break,
         }
     }
 

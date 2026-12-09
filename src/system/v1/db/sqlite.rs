@@ -6,15 +6,20 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::DateTime;
 use chrono::Utc;
+use sqlx::FromRow;
+use sqlx::Row as _;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::sqlite::SqliteJournalMode;
 use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::sqlite::SqliteRow;
 use sqlx::sqlite::SqliteSynchronous;
 use uuid::Uuid;
 
+use super::Cursor;
 use super::Database;
 use super::DatabaseError;
+use super::ListPage;
 use super::NewTask;
 use super::Result;
 use super::RunBackend;
@@ -32,8 +37,50 @@ use super::models::TaskStatus;
 /// Default page size for pagination.
 const DEFAULT_PAGE_SIZE: i64 = 100;
 
-/// Default offset for pagination.
-const DEFAULT_OFFSET: i64 = 0;
+/// Column alias for the cursor's `created_at` text in list queries.
+const CURSOR_CREATED_AT: &str = "cursor_created_at";
+
+/// Column alias for the cursor's row ID in list queries.
+const CURSOR_ID: &str = "cursor_id";
+
+/// Returns the number of rows to fetch for a page of `limit` records.
+///
+/// One extra row is fetched to learn whether another page exists without
+/// counting the remaining rows.
+fn fetch_limit(limit: Option<i64>) -> (i64, i64) {
+    let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE).max(0);
+    (limit, limit.saturating_add(1))
+}
+
+/// Converts rows fetched with [`fetch_limit`] into a page.
+///
+/// Each row must include the [`CURSOR_CREATED_AT`] and [`CURSOR_ID`]
+/// columns. When more than `limit` rows were fetched, the extra row is
+/// dropped and the page's cursor points at the last kept record.
+fn into_page<T>(mut rows: Vec<SqliteRow>, limit: i64) -> Result<ListPage<T>>
+where
+    T: for<'r> FromRow<'r, SqliteRow>,
+{
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let next = if rows.len() > limit {
+        rows.truncate(limit);
+        match rows.last() {
+            Some(row) => Some(Cursor {
+                created_at: row.try_get(CURSOR_CREATED_AT)?,
+                id: row.try_get(CURSOR_ID)?,
+            }),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let records = rows
+        .iter()
+        .map(T::from_row)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(ListPage { records, next })
+}
 
 /// Store temporary tables and indices in memory for faster operations.
 const SQLITE_TEMP_STORE: &str = "memory";
@@ -187,20 +234,29 @@ impl Database for SqliteDatabase {
         Ok(session)
     }
 
-    async fn list_sessions(&self, limit: Option<i64>, offset: Option<i64>) -> Result<Vec<Session>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+    async fn list_sessions(
+        &self,
+        limit: Option<i64>,
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Session>> {
+        let (limit, fetch) = fetch_limit(limit);
 
-        let sessions: Vec<Session> = sqlx::query_as(
-            "select uuid, subcommand, created_by, created_at, heartbeat_at from sessions order by \
-             created_at desc limit ? offset ?",
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
+        let mut query = String::from(
+            "select uuid, subcommand, created_by, created_at, heartbeat_at, cast(created_at as \
+             text) as cursor_created_at, id as cursor_id from sessions",
+        );
+        if after.is_some() {
+            query.push_str(" where (created_at, id) < (?, ?)");
+        }
+        query.push_str(" order by created_at desc, id desc limit ?");
 
-        Ok(sessions)
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
+
+        into_page(rows, limit)
     }
 
     async fn count_sessions(&self) -> Result<i64> {
@@ -453,38 +509,35 @@ impl Database for SqliteDatabase {
         &self,
         status: Option<RunStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<Run>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Run>> {
+        let (limit, fetch) = fetch_limit(limit);
 
-        let runs: Vec<Run> = if let Some(status) = status {
-            sqlx::query_as(
-                "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
-                 r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.backend, \
-                 r.transfer_totals, r.started_at, r.completed_at, r.created_at from runs r join \
-                 sessions s on r.session_id = s.id where r.status = ? order by r.created_at desc \
-                 limit ? offset ?",
-            )
-            .bind(status)
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as(
-                "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
-                 r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.backend, \
-                 r.transfer_totals, r.started_at, r.completed_at, r.created_at from runs r join \
-                 sessions s on r.session_id = s.id order by r.created_at desc limit ? offset ?",
-            )
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.pool)
-            .await?
-        };
+        let mut query = String::from(
+            "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
+             r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.backend, \
+             r.transfer_totals, r.started_at, r.completed_at, r.created_at, cast(r.created_at as \
+             text) as cursor_created_at, r.id as cursor_id from runs r join sessions s on \
+             r.session_id = s.id where 1=1",
+        );
+        if status.is_some() {
+            query.push_str(" and r.status = ?");
+        }
+        if after.is_some() {
+            query.push_str(" and (r.created_at, r.id) < (?, ?)");
+        }
+        query.push_str(" order by r.created_at desc, r.id desc limit ?");
 
-        Ok(runs)
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
+        if let Some(status) = status {
+            q = q.bind(status);
+        }
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
+
+        into_page(rows, limit)
     }
 
     async fn count_runs(&self, status: Option<RunStatus>) -> Result<i64> {
@@ -899,17 +952,18 @@ impl Database for SqliteDatabase {
         run_id: Option<Uuid>,
         status: Option<TaskStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<Task>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Task>> {
+        let (limit, fetch) = fetch_limit(limit);
 
+        // Tasks have a text primary key, so the implicit `rowid` breaks ties.
         let mut query = String::from(
             "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, \
              t.termination_reason, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
              t.submitted_at, t.external_id,
-                    t.created_at, t.started_at, t.completed_at
+                    t.created_at, t.started_at, t.completed_at,
+                    cast(t.created_at as text) as cursor_created_at, t.rowid as cursor_id
              from tasks t join runs r on t.run_id = r.id where 1=1",
         );
 
@@ -919,9 +973,12 @@ impl Database for SqliteDatabase {
         if status.is_some() {
             query.push_str(" and t.status = ?");
         }
-        query.push_str(" order by t.created_at desc limit ? offset ?");
+        if after.is_some() {
+            query.push_str(" and (t.created_at, t.rowid) < (?, ?)");
+        }
+        query.push_str(" order by t.created_at desc, t.rowid desc limit ?");
 
-        let mut q = sqlx::query_as(sqlx::AssertSqlSafe(query));
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
 
         if let Some(run_id) = run_id {
             q = q.bind(run_id.to_string());
@@ -929,10 +986,12 @@ impl Database for SqliteDatabase {
         if let Some(status) = status {
             q = q.bind(status);
         }
-        q = q.bind(limit).bind(offset);
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
 
-        let tasks: Vec<Task> = q.fetch_all(&self.pool).await?;
-        Ok(tasks)
+        into_page(rows, limit)
     }
 
     async fn count_tasks(&self, run_id: Option<Uuid>, status: Option<TaskStatus>) -> Result<i64> {
@@ -997,13 +1056,13 @@ impl Database for SqliteDatabase {
         task_name: &str,
         source: Option<LogSource>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<TaskLog>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<TaskLog>> {
+        let (limit, fetch) = fetch_limit(limit);
 
         let mut query = String::from(
-            "select id, task_name, source, chunk, created_at
+            "select id, task_name, source, chunk, created_at,
+                    cast(created_at as text) as cursor_created_at, id as cursor_id
              from task_logs
              where task_name = ?",
         );
@@ -1011,18 +1070,23 @@ impl Database for SqliteDatabase {
         if source.is_some() {
             query.push_str(" and source = ?");
         }
-        query.push_str(" order by created_at asc limit ? offset ?");
+        if after.is_some() {
+            query.push_str(" and (created_at, id) > (?, ?)");
+        }
+        query.push_str(" order by created_at asc, id asc limit ?");
 
-        let mut q = sqlx::query_as(sqlx::AssertSqlSafe(query));
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
         q = q.bind(task_name);
 
         if let Some(source) = source {
             q = q.bind(source);
         }
-        q = q.bind(limit).bind(offset);
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
 
-        let logs: Vec<TaskLog> = q.fetch_all(&self.pool).await?;
-        Ok(logs)
+        into_page(rows, limit)
     }
 
     async fn count_task_logs(&self, task_name: &str, source: Option<LogSource>) -> Result<i64> {
@@ -1440,21 +1504,29 @@ mod tests {
         let sessions = db
             .list_sessions(None, None)
             .await
-            .expect("failed to list sessions");
+            .expect("failed to list sessions")
+            .records;
         assert_eq!(sessions.len(), 3);
 
         // Test with limit
         let sessions = db
             .list_sessions(Some(2), None)
             .await
-            .expect("failed to list sessions");
+            .expect("failed to list sessions")
+            .records;
         assert_eq!(sessions.len(), 2);
 
-        // Test with offset
-        let sessions = db
-            .list_sessions(Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .list_sessions(Some(1), None)
             .await
             .expect("failed to list sessions");
+        assert_eq!(first.records.len(), 1);
+        let sessions = db
+            .list_sessions(Some(10), first.next.as_ref())
+            .await
+            .expect("failed to list sessions")
+            .records;
         assert_eq!(sessions.len(), 2);
     }
 
@@ -1682,20 +1754,23 @@ mod tests {
         let runs = db
             .list_runs(None, None, None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 3);
 
         // Test filtering by status
         let runs = db
             .list_runs(Some(RunStatus::Queued), None, None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 2);
 
         let runs = db
             .list_runs(Some(RunStatus::Running), None, None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].uuid, run2_id);
 
@@ -1703,14 +1778,21 @@ mod tests {
         let runs = db
             .list_runs(None, Some(2), None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 2);
 
-        // Test with offset
-        let runs = db
-            .list_runs(None, Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .list_runs(None, Some(1), None)
             .await
             .expect("failed to list runs");
+        assert_eq!(first.records.len(), 1);
+        let runs = db
+            .list_runs(None, Some(10), first.next.as_ref())
+            .await
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 2);
     }
 
@@ -2199,7 +2281,8 @@ mod tests {
         let logs = db
             .get_task_logs("t2", None, None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 1);
         assert_eq!(&*logs[0].chunk, b"hello");
     }
@@ -2588,6 +2671,137 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn list_tasks_pages_through_equal_timestamps(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", None, "{}")
+            .await
+            .expect("failed to create run");
+
+        // Every task has the same `created_at`, so only the row ID orders them.
+        let created_at = Utc::now();
+        let names: Vec<String> = (0..5).map(|i| format!("task{i}")).collect();
+        for name in &names {
+            db.create_task(NewTask {
+                created_at,
+                ..NewTask::from_backend_event(name, run_id, TaskStatus::Pending)
+            })
+            .await
+            .expect("failed to create task");
+        }
+
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = db
+                .list_tasks(Some(run_id), None, Some(2), after.as_ref())
+                .await
+                .expect("failed to list tasks");
+            paged.extend(page.records.into_iter().map(|t| t.name));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        // Newest first: the last inserted task has the highest row ID.
+        let expected: Vec<String> = names.into_iter().rev().collect();
+        assert_eq!(paged, expected);
+    }
+
+    #[sqlx::test]
+    async fn list_skips_no_rows_when_new_rows_arrive(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        for _ in 0..3 {
+            db.create_session(Uuid::new_v4(), SprocketCommand::Run, "test-user")
+                .await
+                .expect("failed to create session");
+        }
+
+        let first = db
+            .list_sessions(Some(2), None)
+            .await
+            .expect("failed to list sessions");
+        assert_eq!(first.records.len(), 2);
+
+        // A new session is newer than every listed one, so it must not shift
+        // the next page the way an offset would.
+        db.create_session(Uuid::new_v4(), SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let second = db
+            .list_sessions(Some(2), first.next.as_ref())
+            .await
+            .expect("failed to list sessions");
+        assert_eq!(second.records.len(), 1);
+        assert!(second.next.is_none());
+        assert!(
+            first
+                .records
+                .iter()
+                .all(|s| s.uuid != second.records[0].uuid)
+        );
+    }
+
+    #[sqlx::test]
+    async fn get_task_logs_pages_in_order(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", None, "{}")
+            .await
+            .expect("failed to create run");
+        db.create_task(NewTask::from_backend_event(
+            "my_task",
+            run_id,
+            TaskStatus::Running,
+        ))
+        .await
+        .expect("failed to create task");
+
+        for i in 0..5u8 {
+            db.insert_task_log("my_task", LogSource::Stdout, &[i])
+                .await
+                .expect("failed to insert log");
+        }
+
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = db
+                .get_task_logs("my_task", None, Some(2), after.as_ref())
+                .await
+                .expect("failed to get task logs");
+            paged.extend(page.records.into_iter().map(|l| l.chunk[0]));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        // Oldest first.
+        assert_eq!(paged, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[sqlx::test]
     async fn list_tasks(pool: SqlitePool) {
         let db = SqliteDatabase::from_pool(pool)
             .await
@@ -2655,54 +2869,67 @@ mod tests {
         let tasks = db
             .list_tasks(None, None, None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 3);
 
         // Test filtering by run_id
         let tasks = db
             .list_tasks(Some(run1_id), None, None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
 
         let tasks = db
             .list_tasks(Some(run2_id), None, None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 1);
 
         // Test filtering by status
         let tasks = db
             .list_tasks(None, Some(TaskStatus::Pending), None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
 
         let tasks = db
             .list_tasks(None, Some(TaskStatus::Running), None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 1);
 
         // Test filtering by both run_id and status
         let tasks = db
             .list_tasks(Some(run1_id), Some(TaskStatus::Pending), None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 1);
 
         // Test with limit
         let tasks = db
             .list_tasks(None, None, Some(2), None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
 
-        // Test with offset
-        let tasks = db
-            .list_tasks(None, None, Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .list_tasks(None, None, Some(1), None)
             .await
             .expect("failed to list tasks");
+        assert_eq!(first.records.len(), 1);
+        let tasks = db
+            .list_tasks(None, None, Some(10), first.next.as_ref())
+            .await
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
     }
 
@@ -2820,7 +3047,8 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", None, None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
 
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].task_name, "my_task");
@@ -2875,14 +3103,16 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", None, None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 3);
 
         // Test filtering by source
         let logs = db
             .get_task_logs("my_task", Some(LogSource::Stdout), None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].source, LogSource::Stdout);
         assert_eq!(logs[1].source, LogSource::Stdout);
@@ -2890,7 +3120,8 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", Some(LogSource::Stderr), None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].source, LogSource::Stderr);
 
@@ -2898,14 +3129,21 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", None, Some(2), None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 2);
 
-        // Test with offset
-        let logs = db
-            .get_task_logs("my_task", None, Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .get_task_logs("my_task", None, Some(1), None)
             .await
             .expect("failed to get task logs");
+        assert_eq!(first.records.len(), 1);
+        let logs = db
+            .get_task_logs("my_task", None, Some(10), first.next.as_ref())
+            .await
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 2);
     }
 
@@ -3273,6 +3511,7 @@ mod tests {
             .list_tasks(None, Some(TaskStatus::Running), None, None)
             .await
             .expect("failed to list tasks")
+            .records
             .into_iter()
             .map(|t| t.name)
             .collect();
@@ -3289,7 +3528,8 @@ mod tests {
         let orphaned_tasks = db
             .list_tasks(None, Some(TaskStatus::Orphaned), Some(1000), None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(orphaned_tasks.len(), orphaned_running_count + 1);
 
         // Running it again is a no-op: nothing left to sweep.

@@ -44,6 +44,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* Test names must contain only ASCII letters, digits, hyphens, and underscores, and cannot be empty
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 * Bumped the default severity of `StructOverMap` from `off` to `note`
   ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
 * `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
@@ -78,8 +80,15 @@ Rust library do not; executable compatibility is defined by the
 * LSF and Slurm Apptainer tasks that the scheduler ended are no longer treated as successful when it
   reports exit code 0 or no exit code, such as an LSF job killed before it started or a Slurm job
   that reached its time limit ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* Isolated `sprocket test` execution directories and results for each document and test, fixing
+  collisions between WDL files with the same basename
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 * `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
   member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* Server list endpoints now use cursor-based (keyset) pagination instead of `OFFSET`. Pages stay
+  fast on large databases and no longer skip or repeat rows when new rows arrive between requests.
+  `next_token` is now an opaque string; numeric offset tokens from earlier versions are rejected
+  ([#1486](https://github.com/stjude-rust-labs/sprocket/pull/1486)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its
   recognized fields instead of silently skipping it and exiting successfully
   ([#1461](https://github.com/stjude-rust-labs/sprocket/pull/1461)).

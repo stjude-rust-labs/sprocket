@@ -19,6 +19,7 @@ use super::Pagination;
 use super::RunBackend;
 use super::RunStatus;
 use super::error::Error;
+use super::next_token;
 use super::send_command;
 use crate::system::v1::db;
 use crate::system::v1::exec::svc::RunManagerCmd;
@@ -314,10 +315,10 @@ pub async fn list_runs(
         .read_runs(
             query.status,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListRunsResponse {
         runs: page.records.into_iter().map(Into::into).collect(),

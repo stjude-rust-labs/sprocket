@@ -18,6 +18,7 @@ use super::LogSource;
 use super::Pagination;
 use super::TaskStatus;
 use super::error::Error;
+use super::next_token;
 use crate::system::v1::db;
 use crate::system::v1::exec::svc::run_manager::commands;
 
@@ -355,10 +356,10 @@ pub async fn list_tasks(
             query.run_uuid,
             query.status,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListTasksResponse {
         tasks: page.records.into_iter().map(Into::into).collect(),
@@ -400,10 +401,10 @@ pub async fn list_run_tasks(
             Some(id),
             query.status,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListTasksResponse {
         tasks: page.records.into_iter().map(Into::into).collect(),
@@ -491,10 +492,10 @@ pub async fn get_task_logs(
             &name,
             query.source,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListTaskLogsResponse {
         logs: page.records.into_iter().map(Into::into).collect(),
