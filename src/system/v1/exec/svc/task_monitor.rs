@@ -24,11 +24,11 @@ use wdl::engine::CLEANUP_TASK_NAME_PREFIX;
 use wdl::engine::EngineEvent;
 
 use crate::metrics::TransferAccumulator;
-use crate::metrics::exit_code_and_signal;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::LogSource;
 use crate::system::v1::db::TaskStatus;
 use crate::system::v1::db::TaskWrite;
+use crate::system::v1::db::exit_code_and_signal;
 use crate::system::v1::db::retry_on_lock;
 
 /// Target interval between flushes. Database delays can extend the wait.

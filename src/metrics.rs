@@ -9,7 +9,6 @@
 //! that response to a `metrics.json` file in the run directory.
 
 use std::collections::HashMap;
-use std::process::ExitStatus;
 
 use chrono::DateTime;
 use chrono::Utc;
@@ -30,6 +29,7 @@ use crate::server::Task;
 use crate::server::TransferTotals;
 use crate::server::build_run_metrics;
 use crate::system::v1::db::TaskStatus;
+use crate::system::v1::db::exit_code_and_signal;
 
 /// A single execution attempt observed from the event streams.
 #[derive(Debug, Clone)]
@@ -84,26 +84,6 @@ impl AttemptRecord {
             completed_at: None,
         }
     }
-}
-
-/// Splits a process exit status into its exit code and terminating signal.
-///
-/// The LSF and Slurm backends report a job killed by a signal (for example,
-/// an LSF job killed for exceeding its memory limit) as a signal status,
-/// which has no exit code. Shells report such a process with an exit code of
-/// 128 plus the signal number, so that code is derived here to keep the exit
-/// code the engine saw.
-pub(crate) fn exit_code_and_signal(status: &ExitStatus) -> (Option<i32>, Option<i32>) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt as _;
-
-        if let Some(signal) = status.signal() {
-            return (Some(128 + signal), Some(signal));
-        }
-    }
-
-    (status.code(), None)
 }
 
 /// Returns the rank of a status in the task lifecycle.
@@ -742,27 +722,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn exit_code_and_signal_derives_code_for_signals() {
-        use std::os::unix::process::ExitStatusExt as _;
-
-        assert_eq!(
-            exit_code_and_signal(&ExitStatus::from_raw(2)),
-            (Some(130), Some(2))
-        );
-        assert_eq!(
-            exit_code_and_signal(&ExitStatus::from_raw(130 << 8)),
-            (Some(130), None)
-        );
-        assert_eq!(
-            exit_code_and_signal(&ExitStatus::from_raw(0)),
-            (Some(0), None)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn signal_exits_record_exit_code_and_signal() {
         use std::os::unix::process::ExitStatusExt as _;
+        use std::process::ExitStatus;
 
         let mut collector = MetricsCollector::default();
         collector.handle_crankshaft_event(CrankshaftEvent::TaskCreated {
