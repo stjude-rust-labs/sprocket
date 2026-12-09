@@ -191,6 +191,10 @@ fn attempt_line(attempt: &TaskAttemptMetrics, colorize: bool) -> String {
         }
     }
 
+    if let Some(reason) = &attempt.termination_reason {
+        line.push_str(&format!("  reason: {reason}"));
+    }
+
     if let Some(utilization) = format_utilization(attempt.utilization.as_ref()) {
         line.push_str("  ");
         line.push_str(&utilization);
@@ -344,6 +348,7 @@ mod tests {
                             status: TaskStatus::Completed,
                             exit_status: Some(137),
                             exit_signal: Some(9),
+                            termination_reason: Some("OUT_OF_MEMORY".to_string()),
                             wall_time_ms: Some(45_500),
                             queued_ms: Some(300),
                             pending_ms: Some(120),
@@ -366,6 +371,7 @@ mod tests {
                             status: TaskStatus::Completed,
                             exit_status: Some(0),
                             exit_signal: None,
+                            termination_reason: None,
                             wall_time_ms: Some(37_000),
                             queued_ms: Some(150),
                             pending_ms: Some(80),
@@ -392,6 +398,7 @@ mod tests {
                         status: TaskStatus::Completed,
                         exit_status: Some(0),
                         exit_signal: None,
+                        termination_reason: None,
                         wall_time_ms: Some(10_000),
                         queued_ms: Some(100),
                         pending_ms: Some(50),
@@ -488,7 +495,7 @@ mod tests {
         // A top-level call displays its identifier without a qualifier.
         assert!(report.contains("wf-align (2 attempts)"));
         assert!(report.contains("#0"));
-        assert!(report.contains("exit 137 (signal 9)"));
+        assert!(report.contains("exit 137 (signal 9)  reason: OUT_OF_MEMORY"));
         assert!(report.contains("retried: unacceptable exit code 137"));
         assert!(report.contains("#1"));
         assert!(report.contains("peak 11.2 GiB, cpu 5m24s"));

@@ -348,6 +348,10 @@ impl TaskMonitorSvc {
                 self.pending
                     .push(TaskWrite::ExternalId { name, external_id });
             }
+            EngineEvent::TaskTerminationReason { name, reason } => {
+                self.pending
+                    .push(TaskWrite::TerminationReason { name, reason });
+            }
             EngineEvent::TaskRetrying {
                 prior_name,
                 next_name,
@@ -902,15 +906,21 @@ mod tests {
                 exit_statuses: NonEmpty::new(status),
             });
         }
+        monitor.handle_engine_event(EngineEvent::TaskTerminationReason {
+            name: "signaled".to_string(),
+            reason: "TERM_MEMLIMIT".to_string(),
+        });
         monitor.flush_final().await.expect("failed to flush tasks");
 
         let task = db.get_task("signaled").await.expect("failed to get task");
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(task.exit_status, Some(130));
         assert_eq!(task.exit_signal, Some(2));
+        assert_eq!(task.termination_reason.as_deref(), Some("TERM_MEMLIMIT"));
 
         let task = db.get_task("exited").await.expect("failed to get task");
         assert_eq!(task.exit_status, Some(1));
         assert_eq!(task.exit_signal, None);
+        assert_eq!(task.termination_reason, None);
     }
 }

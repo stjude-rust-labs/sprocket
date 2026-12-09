@@ -233,6 +233,14 @@ pub enum TaskWrite {
         /// The backend's ID for the task.
         external_id: String,
     },
+    /// Record the reason the scheduler gave for ending a task (see
+    /// [`Database::update_task_termination_reason`]).
+    TerminationReason {
+        /// The task's name.
+        name: String,
+        /// The scheduler's reason, such as `TERM_MEMLIMIT`.
+        reason: String,
+    },
     /// Merge newly observed resource-utilization fields (see
     /// [`Database::update_task_utilization`]).
     Utilization {
@@ -517,6 +525,16 @@ pub trait Database: Send + Sync {
     #[must_use = "the return value indicates whether a task was updated"]
     async fn update_task_external_id(&self, name: &str, external_id: &str) -> Result<bool>;
 
+    /// Record the reason the scheduler gave for ending a task.
+    ///
+    /// No status guard applies, since the engine and Crankshaft event
+    /// channels are not ordered relative to one another, so the reason may
+    /// arrive before or after the task's terminal status.
+    ///
+    /// Returns `true` if a task was updated, `false` if it was not found.
+    #[must_use = "the return value indicates whether a task was updated"]
+    async fn update_task_termination_reason(&self, name: &str, reason: &str) -> Result<bool>;
+
     /// Merge newly observed resource utilization fields for a task into
     /// whatever has already been recorded.
     ///
@@ -725,6 +743,9 @@ pub trait Database: Send + Sync {
                 }
                 TaskWrite::ExternalId { name, external_id } => {
                     self.update_task_external_id(&name, &external_id).await?;
+                }
+                TaskWrite::TerminationReason { name, reason } => {
+                    self.update_task_termination_reason(&name, &reason).await?;
                 }
                 TaskWrite::Utilization { name, patch } => {
                     self.update_task_utilization(&name, &patch).await?;

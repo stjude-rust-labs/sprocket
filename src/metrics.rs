@@ -45,6 +45,9 @@ struct AttemptRecord {
     /// The signal that terminated the attempt, when it was terminated by
     /// one.
     exit_signal: Option<i32>,
+    /// The reason the scheduler gave for ending the attempt, when it gave
+    /// one.
+    termination_reason: Option<String>,
     /// The resolved execution constraints, when the attempt reached a backend.
     constraints: Option<serde_json::Value>,
     /// Why the attempt was retried, when it was.
@@ -71,6 +74,7 @@ impl AttemptRecord {
             status,
             exit_status: None,
             exit_signal: None,
+            termination_reason: None,
             constraints: None,
             retry_cause: None,
             utilization: None,
@@ -84,11 +88,11 @@ impl AttemptRecord {
 
 /// Splits a process exit status into its exit code and terminating signal.
 ///
-/// Some backends report a job killed by a signal (for example, an LSF job
-/// killed for exceeding its memory limit) as a signal status, which has no
-/// exit code. Shells report such a process with an exit code of 128 plus the
-/// signal number, so that code is derived here to keep the exit code the
-/// engine saw.
+/// The LSF and Slurm backends report a job killed by a signal (for example,
+/// an LSF job killed for exceeding its memory limit) as a signal status,
+/// which has no exit code. Shells report such a process with an exit code of
+/// 128 plus the signal number, so that code is derived here to keep the exit
+/// code the engine saw.
 pub(crate) fn exit_code_and_signal(status: &ExitStatus) -> (Option<i32>, Option<i32>) {
     #[cfg(unix)]
     {
@@ -271,6 +275,10 @@ impl MetricsCollector {
                 record.status = TaskStatus::Cached;
                 record.completed_at = Some(Utc::now());
             }
+            EngineEvent::TaskTerminationReason { name, reason } => {
+                let record = self.attempt(&name, None, 0, TaskStatus::Initializing);
+                record.termination_reason = Some(reason);
+            }
             EngineEvent::TaskDiskUsage { name, disk_used } => {
                 // Merge the engine-measured disk usage into whatever the
                 // backend may have reported.
@@ -392,6 +400,7 @@ impl MetricsCollector {
                 status: record.status,
                 exit_status: record.exit_status,
                 exit_signal: record.exit_signal,
+                termination_reason: record.termination_reason,
                 error: None,
                 call_id: record.call_id,
                 attempt: record.attempt,
@@ -763,15 +772,20 @@ mod tests {
             token: Default::default(),
         });
         // The LSF and Slurm backends report a job killed by a signal as a
-        // signal status.
+        // signal status, and the scheduler's reason as an engine event.
         collector.handle_crankshaft_event(CrankshaftEvent::TaskCompleted {
             id: 7,
             exit_statuses: nonempty::NonEmpty::new(ExitStatus::from_raw(2)),
+        });
+        collector.handle_engine_event(EngineEvent::TaskTerminationReason {
+            name: "wf-t-x1".to_string(),
+            reason: "TERM_MEMLIMIT".to_string(),
         });
 
         let record = &collector.attempts["wf-t-x1"];
         assert_eq!(record.status, TaskStatus::Completed);
         assert_eq!(record.exit_status, Some(130));
         assert_eq!(record.exit_signal, Some(2));
+        assert_eq!(record.termination_reason.as_deref(), Some("TERM_MEMLIMIT"));
     }
 }

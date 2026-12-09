@@ -50,6 +50,7 @@ use super::ApptainerRuntime;
 use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
 use super::apptainer::record_job_id;
+use super::apptainer::report_termination_reason;
 use super::output_with_timeout;
 use crate::ContainerImageOverrides;
 use crate::EvaluationPath;
@@ -124,6 +125,36 @@ enum JobState {
 }
 
 impl JobState {
+    /// The Slurm name of each job state.
+    ///
+    /// See https://slurm.schedmd.com/job_state_codes.html for base states.
+    const SLURM_NAMES: [(&'static str, Self); 15] = [
+        ("BOOT_FAIL", Self::BootFail),
+        ("CANCELLED", Self::Canceled),
+        ("COMPLETED", Self::Completed),
+        ("DEADLINE", Self::Deadline),
+        ("FAILED", Self::Failed),
+        ("NODE_FAIL", Self::NodeFail),
+        ("OUT_OF_MEMORY", Self::OutOfMemory),
+        ("PENDING", Self::Pending),
+        ("PREEMPTED", Self::Preempted),
+        ("RUNNING", Self::Running),
+        ("REQUEUED", Self::Requeued),
+        ("RESIZING", Self::Resizing),
+        ("REVOKED", Self::Revoked),
+        ("SUSPENDED", Self::Suspended),
+        ("TIMEOUT", Self::Timeout),
+    ];
+
+    /// Gets the Slurm name of the state, such as `OUT_OF_MEMORY`.
+    fn slurm_name(&self) -> &'static str {
+        Self::SLURM_NAMES
+            .iter()
+            .find(|(_, state)| state == self)
+            .map(|(name, _)| *name)
+            .expect("every job state should have a Slurm name")
+    }
+
     /// Determines if the job is in a terminated state.
     fn terminated(&self) -> bool {
         matches!(
@@ -167,28 +198,11 @@ impl FromStr for JobState {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        // See https://slurm.schedmd.com/job_state_codes.html for base states
         // See https://slurm.schedmd.com/sacct.html for state flags recognized by `sacct`
 
         // Job states may have extraneous information that follows them, so
         // match by prefix
-        for (prefix, state) in [
-            ("BOOT_FAIL", Self::BootFail),
-            ("CANCELLED", Self::Canceled),
-            ("COMPLETED", Self::Completed),
-            ("DEADLINE", Self::Deadline),
-            ("FAILED", Self::Failed),
-            ("NODE_FAIL", Self::NodeFail),
-            ("OUT_OF_MEMORY", Self::OutOfMemory),
-            ("PENDING", Self::Pending),
-            ("PREEMPTED", Self::Preempted),
-            ("RUNNING", Self::Running),
-            ("REQUEUED", Self::Requeued),
-            ("RESIZING", Self::Resizing),
-            ("REVOKED", Self::Revoked),
-            ("SUSPENDED", Self::Suspended),
-            ("TIMEOUT", Self::Timeout),
-        ] {
+        for (prefix, state) in Self::SLURM_NAMES {
             if s.starts_with(prefix) {
                 return Ok(state);
             }
@@ -223,24 +237,61 @@ impl JobExitCode {
     }
 
     /// Converts the job exit code into an `ExitStatus`.
+    ///
+    /// Signals 1 to 126 are kept as signals. Any other signal maps to no
+    /// signal `wait(2)` can report (127 reads as a stopped process), so it is
+    /// kept as a normal exit with the unified exit code.
     fn into_exit_status(self) -> ExitStatus {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(windows)]
         use std::os::windows::process::ExitStatusExt as _;
 
-        // See WEXITSTATUS from wait(2) to explain the shift and masks used here
+        // See WEXITSTATUS and WTERMSIG from wait(2) to explain the encoding
+        // here
         #[cfg(unix)]
-        let status = if self.signal > 0 {
-            ExitStatus::from_raw((self.signal as i32) & 0x7F)
+        let status = if (1..=126).contains(&self.signal) {
+            ExitStatus::from_raw(self.signal as i32)
         } else {
-            ExitStatus::from_raw((self.exit_code as i32) << 8)
+            ExitStatus::from_raw((self.code() as i32) << 8)
         };
 
         #[cfg(windows)]
-        let status = ExitStatus::from_raw(self.exit_code as u32);
+        let status = ExitStatus::from_raw(self.code() as u32);
 
         status
+    }
+
+    /// Corrects the exit code `sacct` reported for a terminated job.
+    ///
+    /// `state` is the job's final state, and `step` is the exit code of the
+    /// job's batch step, if known.
+    ///
+    /// - A job that Slurm ended (such as on `TIMEOUT` or `NODE_FAIL`) is often
+    ///   reported as `0:0`, which would read as success. The batch step's exit
+    ///   code is used instead, or exit code 1 if that is also zero.
+    /// - Slurm reports a job killed for running out of memory with "signal"
+    ///   125, which is not a real signal. The kernel's out-of-memory killer
+    ///   sends `SIGKILL`, so signal 9 is reported instead.
+    fn for_terminated_job(self, state: JobState, step: Option<Self>) -> Self {
+        /// The signal number Slurm reports for an out-of-memory job.
+        const SLURM_OUT_OF_MEMORY_SIGNAL: u8 = 125;
+        /// The `SIGKILL` signal number.
+        const SIGKILL: u8 = 9;
+
+        let mut code = self;
+        if state != JobState::Completed && code.code() == 0 {
+            code = step.filter(|step| step.code() != 0).unwrap_or(Self {
+                exit_code: 1,
+                signal: 0,
+            });
+        }
+
+        if state == JobState::OutOfMemory && code.signal == SLURM_OUT_OF_MEMORY_SIGNAL {
+            code.signal = SIGKILL;
+        }
+
+        code
     }
 }
 
@@ -456,6 +507,8 @@ fn parse_slurm_duration(value: &str) -> Option<u64> {
 struct Job {
     /// The Crankshaft identifier for the job.
     crankshaft_id: u64,
+    /// The unique name of the task attempt the job runs.
+    name: String,
     /// The last known state of the job.
     state: JobState,
     /// The events associated with the job.
@@ -487,6 +540,7 @@ impl MonitorState {
         &mut self,
         job_id: u64,
         crankshaft_id: TaskId,
+        name: &str,
         events: &Events,
         completed: oneshot::Sender<Result<JobExitCode>>,
     ) {
@@ -494,6 +548,7 @@ impl MonitorState {
             job_id,
             Job {
                 crankshaft_id,
+                name: name.to_string(),
                 state: JobState::Pending,
                 events: events.clone(),
                 completed,
@@ -513,9 +568,10 @@ impl MonitorState {
     /// This is also responsible for sending "task started" events.
     fn update_jobs(&mut self, output: &str) {
         let mut step_usage = HashMap::<u64, TaskResourceUsage>::new();
+        let mut batch_exit_codes = HashMap::<u64, JobExitCode>::new();
         for line in output.lines() {
             let mut fields = line.split('|');
-            let Some((job_id, _)) = fields.next().and_then(|id| id.split_once('.')) else {
+            let Some((job_id, step)) = fields.next().and_then(|id| id.split_once('.')) else {
                 continue;
             };
             let Ok(job_id) = job_id.parse() else {
@@ -525,6 +581,11 @@ impl MonitorState {
                 continue;
             };
             merge_slurm_usage(step_usage.entry(job_id).or_default(), record.utilization());
+            if step == "batch"
+                && let Some(exit_code) = record.exit_code
+            {
+                batch_exit_codes.insert(job_id, exit_code);
+            }
         }
 
         for line in output.lines() {
@@ -584,7 +645,8 @@ impl MonitorState {
 
                     let exit_code = record
                         .exit_code
-                        .expect("terminated job should have exit code");
+                        .expect("terminated job should have exit code")
+                        .for_terminated_job(record.state, batch_exit_codes.get(&job_id).copied());
 
                     debug!(
                         "Slurm job `{job_id}` has exited with {exit_code}: average virtual memory \
@@ -614,6 +676,18 @@ impl MonitorState {
                                 id: job.crankshaft_id,
                                 usage,
                             },
+                        );
+                    }
+
+                    // A job that Slurm ended (such as `OUT_OF_MEMORY` or
+                    // `TIMEOUT`) reports its state as the reason. `FAILED`
+                    // means only that the command exited with a non-zero
+                    // code, which the exit status already reports.
+                    if !matches!(record.state, JobState::Completed | JobState::Failed) {
+                        report_termination_reason(
+                            &job.events,
+                            &job.name,
+                            record.state.slurm_name(),
                         );
                     }
 
@@ -814,7 +888,13 @@ impl Monitor {
 
         let (tx, rx) = oneshot::channel();
         let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(job_id, crankshaft_id, request.context.events(), tx);
+        state.add_job(
+            job_id,
+            crankshaft_id,
+            &task_name,
+            request.context.events(),
+            tx,
+        );
         drop(state);
 
         Ok(SubmittedJob {
@@ -1295,6 +1375,7 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EngineEvent;
 
     #[test]
     fn slurm_size_measurements_parse_to_bytes() {
@@ -1365,7 +1446,7 @@ mod tests {
             .expect("Crankshaft events should be enabled");
         let (completed, _completion) = oneshot::channel();
         let mut monitor = MonitorState::new();
-        monitor.add_job(42, 7, &events, completed);
+        monitor.add_job(42, 7, "task", &events, completed);
 
         monitor.update_jobs(
             "42|COMPLETED|0:0|||||||\n42.batch|COMPLETED|0:0|01:00:00|00:10:00|00:50:\
@@ -1381,5 +1462,105 @@ mod tests {
         assert_eq!(usage.max_memory, Some(123456 * 1024));
         assert_eq!(usage.avg_memory, Some(100000 * 1024));
         assert_eq!(usage.cpu_time_ms, Some(3_600_000));
+    }
+
+    #[test]
+    fn job_monitor_reports_abnormal_states_as_reasons() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.engine().expect("engine events").subscribe();
+        let mut monitor = MonitorState::new();
+        let (completed, _completion) = oneshot::channel();
+        monitor.add_job(42, 7, "wf-t-x1", &events, completed);
+        let (completed, _completion) = oneshot::channel();
+        monitor.add_job(43, 8, "wf-u-x1", &events, completed);
+        let (completed, _completion) = oneshot::channel();
+        monitor.add_job(44, 9, "wf-v-x1", &events, completed);
+
+        monitor.update_jobs(
+            "42|OUT_OF_MEMORY|0:125|||||||\n43|COMPLETED|0:0|||||||\n44|FAILED|1:0|||||||",
+        );
+
+        let EngineEvent::TaskTerminationReason { name, reason } = receiver.try_recv().unwrap()
+        else {
+            panic!("expected a `TaskTerminationReason` event");
+        };
+        assert_eq!(name, "wf-t-x1");
+        assert_eq!(reason, "OUT_OF_MEMORY");
+        // The jobs that completed or exited non-zero report no reason.
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn job_states_round_trip_through_slurm_names() {
+        for (name, state) in JobState::SLURM_NAMES {
+            assert_eq!(state.slurm_name(), name);
+            assert_eq!(name.parse::<JobState>().unwrap(), state);
+        }
+    }
+
+    /// Parses a `sacct` exit code.
+    fn exit_code(s: &str) -> JobExitCode {
+        s.parse().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_exit_codes_convert_to_exit_statuses() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        for (code, expected_code, expected_signal) in [
+            ("0:0", Some(0), None),
+            ("3:0", Some(3), None),
+            ("0:9", None, Some(9)),
+            ("0:126", None, Some(126)),
+            // Signal 127 would read as a stopped process.
+            ("0:127", Some(255), None),
+            ("0:128", Some(128), None),
+        ] {
+            let status = exit_code(code).into_exit_status();
+            assert_eq!(status.code(), expected_code, "{code}");
+            assert_eq!(status.signal(), expected_signal, "{code}");
+        }
+    }
+
+    #[test]
+    fn terminated_job_exit_codes_are_corrected() {
+        let corrected = |code, state, step: Option<&str>| {
+            let code = exit_code(code).for_terminated_job(state, step.map(exit_code));
+            (code.exit_code, code.signal)
+        };
+
+        // Normal ends are kept.
+        assert_eq!(corrected("0:0", JobState::Completed, None), (0, 0));
+        assert_eq!(corrected("3:0", JobState::Failed, None), (3, 0));
+        assert_eq!(corrected("0:15", JobState::Canceled, Some("0:0")), (0, 15));
+
+        // A job Slurm ended with `0:0` uses its batch step, or exit code 1.
+        assert_eq!(corrected("0:0", JobState::Timeout, Some("0:15")), (0, 15));
+        assert_eq!(corrected("0:0", JobState::NodeFail, Some("0:0")), (1, 0));
+        assert_eq!(corrected("0:0", JobState::Canceled, None), (1, 0));
+
+        // Slurm's out-of-memory "signal" is reported as `SIGKILL`.
+        assert_eq!(corrected("0:125", JobState::OutOfMemory, None), (0, 9));
+        assert_eq!(
+            corrected("0:0", JobState::OutOfMemory, Some("0:125")),
+            (0, 9)
+        );
+        // Signal 125 is kept for other states.
+        assert_eq!(corrected("0:125", JobState::Canceled, None), (0, 125));
+    }
+
+    #[test]
+    fn job_monitor_corrects_exit_codes_from_batch_steps() {
+        let events = Events::default().with_crankshaft(10);
+        let (completed, mut completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task", &events, completed);
+
+        monitor.update_jobs("42|TIMEOUT|0:0|||||||\n42.batch|CANCELLED|0:15|||||||");
+
+        let code = completion.try_recv().unwrap().unwrap();
+        assert_eq!((code.exit_code, code.signal), (0, 15));
+        assert_eq!(code.code(), 143);
     }
 }

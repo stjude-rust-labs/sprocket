@@ -316,6 +316,8 @@ pub struct Task {
     pub exit_status: Option<i32>,
     /// The signal that terminated the task, if it was terminated by one.
     pub exit_signal: Option<i32>,
+    /// The reason the scheduler gave for ending the task, if any.
+    pub termination_reason: Option<String>,
     /// Error message if task failed.
     pub error: Option<String>,
     /// The stable WDL call path shared by every attempt of the same call.

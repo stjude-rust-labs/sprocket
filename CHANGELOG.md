@@ -12,6 +12,10 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added the `exit_signal` and `termination_reason` fields to metrics and the task API. They report
+  the signal that ended a task attempt and the scheduler's reason for ending it, such as LSF's
+  `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * Added `sprocket dev flowchart` to render WDL workflows as diagrams; Mermaid is the default and
   only `--type` ([#1069](https://github.com/stjude-rust-labs/sprocket/pull/1069)).
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
@@ -68,9 +72,12 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
-* Fixed `exit_status` being `null` in metrics and the task API when an LSF or Slurm Apptainer job
-  was terminated by a signal; it now holds 128 plus the signal number, and a new `exit_signal` field
-  reports the signal ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* Fixed `exit_status` being `null` in metrics and the task API when an LSF Apptainer job exited
+  with code 255 or a Slurm Apptainer job was ended by a signal; it now holds the exit code the
+  engine saw ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* LSF and Slurm Apptainer tasks that the scheduler ended are no longer treated as successful when it
+  reports exit code 0 or no exit code, such as an LSF job killed before it started or a Slurm job
+  that reached its time limit ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
   member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * `sprocket test` warns about unknown fields in test YAML and runs the affected test with its

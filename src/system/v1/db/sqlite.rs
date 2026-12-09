@@ -640,9 +640,9 @@ impl Database for SqliteDatabase {
              r.id, ?, ?, ?, ? from runs r where r.uuid = ? on conflict(\"name\") do update set \
              call_id = coalesce(tasks.call_id, excluded.call_id), attempt = max(tasks.attempt, \
              excluded.attempt) returning name, (select uuid from runs where id = run_id) as \
-             run_uuid, status, exit_status, exit_signal, error, call_id, attempt, \
-             \"constraints\", retry_cause, utilization, submitted_at, external_id, created_at, \
-             started_at, completed_at",
+             run_uuid, status, exit_status, exit_signal, termination_reason, error, call_id, \
+             attempt, \"constraints\", retry_cause, utilization, submitted_at, external_id, \
+             created_at, started_at, completed_at",
         )
         .bind(task.name)
         .bind(task.status)
@@ -693,6 +693,20 @@ impl Database for SqliteDatabase {
              where name = ?",
         )
         .bind(external_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn update_task_termination_reason(&self, name: &str, reason: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "update tasks
+             set termination_reason = ?
+             where name = ?",
+        )
+        .bind(reason)
         .bind(name)
         .execute(&self.pool)
         .await?;
@@ -865,7 +879,8 @@ impl Database for SqliteDatabase {
 
     async fn get_task(&self, name: &str) -> Result<Task> {
         let task: Option<Task> = sqlx::query_as(
-            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, t.error,
+            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, \
+             t.termination_reason, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
              t.submitted_at, t.external_id,
                     t.created_at, t.started_at, t.completed_at
@@ -890,7 +905,8 @@ impl Database for SqliteDatabase {
         let offset = offset.unwrap_or(DEFAULT_OFFSET);
 
         let mut query = String::from(
-            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, t.error,
+            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, \
+             t.termination_reason, t.error,
                     t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
              t.submitted_at, t.external_id,
                     t.created_at, t.started_at, t.completed_at
@@ -1127,6 +1143,17 @@ where
                  where name = ?",
             )
             .bind(external_id)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::TerminationReason { name, reason } => {
+            sqlx::query(
+                "update tasks
+                 set termination_reason = ?
+                 where name = ?",
+            )
+            .bind(reason)
             .bind(name)
             .execute(executor)
             .await?;
