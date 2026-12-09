@@ -21,10 +21,10 @@ Rust library do not; executable compatibility is defined by the
   [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
   ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
 * Added the Sprocket 1.x compatibility and deprecation policy
-  ([#1071](https://github.com/stjude-rust-labs/sprocket/issues/1071)).
+  ([#1165](https://github.com/stjude-rust-labs/sprocket/pull/1165)).
 * Added contextual input help to `sprocket run`: passing `--help` (or `-h`) with a WDL source now
   appends the selected task's or workflow's required inputs and their types to the help output
-  ([#1086](https://github.com/stjude-rust-labs/sprocket/issues/1086)).
+  ([#1441](https://github.com/stjude-rust-labs/sprocket/pull/1441)).
 * Added the WDL 1.4 `exists` function from
   [`openwdl/wdl#780`](https://github.com/openwdl/wdl/pull/780)
   ([#1386](https://github.com/stjude-rust-labs/sprocket/pull/1386)).
@@ -39,6 +39,10 @@ Rust library do not; executable compatibility is defined by the
   [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778). `sprocket dev server` metrics report
   the new `output_validation_failed` retry cause as "retried: output validation failed"
   ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+* `sprocket server` shuts down gracefully on SIGINT or SIGTERM. It stops taking runs and cancels the
+  ones in progress in two stages, following `failure_mode`, so they end `canceled`. Set
+  `server.shutdown_timeout_minutes` to cancel running tasks after a deadline. `GET /api/v1/info`
+  reports the shutdown `state` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Changed
 
@@ -75,7 +79,7 @@ Rust library do not; executable compatibility is defined by the
 * Fixed symbolic module path parsing in WDL 1.4 imports to lex paths as a single contiguous token
   with a dedicated sub-lexer, rejecting internal whitespace, comments, empty/trailing slashes,
   reserved keywords, and invalid identifier characters per the WDL 1.4 specification
-  ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
+  ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
 * Isolated `sprocket test` execution directories and results for each document and test, fixing
   collisions between WDL files with the same basename
   ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
@@ -102,22 +106,24 @@ Rust library do not; executable compatibility is defined by the
   pulled to a temporary file and atomically moved into the cache, file lock acquisition no longer
   blocks async runtime threads, `sacct`, `scancel`, `bjobs`, and `bkill` time out after five
   minutes, and warnings are emitted for slow lock acquisition and job submission
-  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+  ([#1394](https://github.com/stjude-rust-labs/sprocket/pull/1394)).
 * Fixed call cache lookups and updates stalling on network file systems (e.g., CephFS) when many
   runs share a call cache: call cache entries are now written to a temporary file and atomically
   renamed into place, and are read without taking a file lock
-  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+  ([#1394](https://github.com/stjude-rust-labs/sprocket/pull/1394)).
 * The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
-  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+  image cache at startup ([#1394](https://github.com/stjude-rust-labs/sprocket/pull/1394)).
 * Concurrent runs that share an output directory no longer fail with `database is locked` while
   creating session, run, and index records; these writes now retry
-  ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
+  ([#1449](https://github.com/stjude-rust-labs/sprocket/pull/1449)).
 * Concurrent runs that index to the same name no longer fail while replacing index symlinks or leave
   a symlink that disagrees with the database; runs now take turns updating the index, and each
   symlink is created under a temporary name and renamed into place
-  ([#1448](https://github.com/stjude-rust-labs/sprocket/issues/1448)).
+  ([#1449](https://github.com/stjude-rust-labs/sprocket/pull/1449)).
 * `check` will no longer report stale entries for baselines generated with `lint` or excepted rules
   ([#1458](https://github.com/stjude-rust-labs/sprocket/pull/1458)).
+* The server opens its database at paths that contain `?` or `#`, such as canonical Windows paths
+  that start with `\\?\` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ## 0.34.1 - 2026-11-18
 
@@ -162,10 +168,6 @@ Rust library do not; executable compatibility is defined by the
   `backends.<name>.resource_usage_metadata = true`. It reads supported `TaskLog.metadata` keys,
   including Planetary's sampled Kubernetes working-set memory and cumulative CPU time
   ([#1263](https://github.com/stjude-rust-labs/sprocket/pull/1263)).
-* `sprocket server` shuts down gracefully on SIGINT or SIGTERM. It stops taking runs and cancels the
-  ones in progress in two stages, following `failure_mode`, so they end `canceled`. Set
-  `server.shutdown_timeout_minutes` to cancel running tasks after a deadline. `GET /api/v1/info`
-  reports the shutdown `state` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Changed
 
@@ -192,8 +194,6 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
-* The server opens its database at paths that contain `?` or `#`, such as canonical Windows paths
-  that start with `\\?\` ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 * `test.enable_custom_assertions` is assigned a proper `false` default instead of being a required
   config entry ([#1343](https://github.com/stjude-rust-labs/sprocket/pull/1343)).
 * `read_json` now rejects files with trailing content after the JSON value
