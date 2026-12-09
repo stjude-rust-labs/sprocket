@@ -11,6 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * Added support for the `textDocument/prepareRename` request
   ([#1388](https://github.com/stjude-rust-labs/sprocket/pull/1388)).
+* Added support for `textDocument/willRenameFiles` requests, to automatically update WDL import
+  paths and refresh test YAMLs ([#1346](https://github.com/stjude-rust-labs/sprocket/pull/1346)).
 * `textDocument/hover` requests on call aliases will now render the documentation of the source
   task/workflow ([#1421](https://github.com/stjude-rust-labs/sprocket/pull/1421)).
 * Completion and definition requests support WDL 1.4 input and output `validation` blocks from
