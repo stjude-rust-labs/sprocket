@@ -588,7 +588,7 @@ define_rules_config! {
             severity = RuleSeverity::Note;
         }
         "StructOverMap" => struct_over_map: StructOverMapConfig {
-            severity = RuleSeverity::Off;
+            severity = RuleSeverity::Note;
         }
     }
 }
