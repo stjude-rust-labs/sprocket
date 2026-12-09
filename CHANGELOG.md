@@ -40,6 +40,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
+* Test names must contain only ASCII letters, digits, hyphens, and underscores, and cannot be empty
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 * Bumped the default severity of `StructOverMap` from `off` to `note`
   ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
 * `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
@@ -71,6 +73,9 @@ Rust library do not; executable compatibility is defined by the
 * Fixed symbolic module path parsing in WDL 1.4 imports to reject internal whitespace, comments,
   empty/trailing slashes, reserved keywords, and invalid identifier characters per the WDL 1.4
   specification ([#1476](https://github.com/stjude-rust-labs/sprocket/issues/1476)).
+* Isolated `sprocket test` execution directories and results for each document and test, fixing
+  collisions between WDL files with the same basename
+  ([#1445](https://github.com/stjude-rust-labs/sprocket/pull/1445)).
 * `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
   member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
 * Server list endpoints now use cursor-based (keyset) pagination instead of `OFFSET`. Pages stay
