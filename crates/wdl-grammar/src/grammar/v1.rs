@@ -814,6 +814,253 @@ fn symbolic_path_trivia_error(source: &str, span: Span) -> ParseDiagnostic {
         .into()
 }
 
+/// Creates a diagnostic for an invalid symbolic module path component.
+fn invalid_symbolic_path_component(text: &str, span: Span) -> ParseDiagnostic {
+    // Escape control characters (e.g. NUL bytes) so diagnostic output stays
+    // readable.
+    let display: Cow<'_, str> = if text.chars().any(char::is_control) {
+        Cow::Owned(text.escape_debug().to_string())
+    } else {
+        Cow::Borrowed(text)
+    };
+
+    Diagnostic::error(format!(
+        "invalid symbolic module path component `{display}`: must be a valid WDL identifier"
+    ))
+    .with_label("not a valid WDL identifier", span)
+    .into()
+}
+
+/// Classification of a raw [`SymbolicModulePathToken::Component`] slice.
+enum SymbolicPathComponentKind {
+    /// A valid WDL identifier (or a keyword permitted in this WDL version).
+    Valid,
+    /// A keyword reserved in this WDL version (emits a soft diagnostic).
+    ReservedKeyword(Token),
+    /// Not a single WDL identifier token (e.g. `csv-kit`, `..`, `_foo`, `\0`).
+    Invalid,
+}
+
+/// Classifies a contiguous non-trivia, non-`/` path component against the WDL
+/// identifier rules for `version`.
+fn classify_symbolic_path_component(
+    text: &str,
+    version: SupportedVersion,
+) -> SymbolicPathComponentKind {
+    // Re-lexing with `Token` ensures we accept a component only when the entire
+    // run is a single identifier or keyword token, staying consistent with
+    // `ident()`.
+    let mut lex = Token::lexer(text);
+    if let Some(Ok(tok)) = lex.next()
+        && lex.next().is_none()
+        && ANY_IDENT.contains(tok.into_raw())
+    {
+        if is_reserved_keyword(tok, version) {
+            SymbolicPathComponentKind::ReservedKeyword(tok)
+        } else {
+            SymbolicPathComponentKind::Valid
+        }
+    } else {
+        SymbolicPathComponentKind::Invalid
+    }
+}
+
+/// Result of parsing a single component inside
+/// [`interpolate_symbolic_module_path`].
+enum ComponentStep {
+    /// A component was emitted; holds its byte end offset.
+    Parsed(usize),
+    /// Whitespace or a comment appeared next (left unconsumed in the lexer).
+    Trivia,
+    /// End of input was reached.
+    Eof,
+    /// A hard error occurred while parsing the component.
+    Error(ParseDiagnostic),
+}
+
+/// Parses a single component from the symbolic module path sub-lexer.
+fn parse_symbolic_path_component(
+    interpolator: &mut Interpolator<'_, SymbolicModulePathToken>,
+    name: &str,
+) -> ComponentStep {
+    match interpolator.peek() {
+        Some((Ok(SymbolicModulePathToken::Component), span)) => {
+            interpolator.next();
+            let text = interpolator.source(span);
+            match classify_symbolic_path_component(text, interpolator.version()) {
+                SymbolicPathComponentKind::Valid => {
+                    interpolator.event(Event::Token {
+                        kind: SyntaxKind::Ident,
+                        span,
+                    });
+                    ComponentStep::Parsed(span.end())
+                }
+                // Reserved keywords emit a soft diagnostic (matching `ident()`)
+                // while still emitting `SyntaxKind::Ident` so the rest of the
+                // path and statement can continue parsing.
+                SymbolicPathComponentKind::ReservedKeyword(tok) => {
+                    interpolator.diagnostic(
+                        Diagnostic::error(format!("expected {name}, but found {}", tok.describe()))
+                            .with_label(format!("unexpected {}", tok.describe()), span)
+                            .into(),
+                    );
+                    interpolator.event(Event::Token {
+                        kind: SyntaxKind::Ident,
+                        span,
+                    });
+                    ComponentStep::Parsed(span.end())
+                }
+                // Consume the invalid run into `SyntaxKind::Unknown` to keep
+                // CST source coverage lossless and prevent `recover()` from
+                // emitting a duplicate unknown-token diagnostic.
+                SymbolicPathComponentKind::Invalid => {
+                    interpolator.event(Event::Token {
+                        kind: SyntaxKind::Unknown,
+                        span,
+                    });
+                    ComponentStep::Error(invalid_symbolic_path_component(text, span))
+                }
+            }
+        }
+        // Empty component (e.g. `openwdl//csvkit`): leave the second `/`
+        // unconsumed so top-level recovery handles the rest of the line.
+        Some((Ok(SymbolicModulePathToken::Slash), span)) => ComponentStep::Error(
+            Diagnostic::error(format!("expected {name}, but found `/`"))
+                .with_label("unexpected `/`", span)
+                .into(),
+        ),
+        // Leave trivia unconsumed so `Whitespace`/`Comment` tokens never enter
+        // `SymbolicModulePathNode`.
+        Some((Ok(SymbolicModulePathToken::Whitespace | SymbolicModulePathToken::Comment), _)) => {
+            ComponentStep::Trivia
+        }
+        None => ComponentStep::Eof,
+        Some((Err(()), _)) => unreachable!("SymbolicModulePathToken is exhaustive"),
+    }
+}
+
+/// Outcome of lexing a symbolic module path via [`SymbolicModulePathToken`].
+enum SymbolicPathOutcome {
+    /// One or more components parsed; holds the byte end offset of the last
+    /// component.
+    Complete(usize),
+    /// A `/` was consumed and immediately followed by whitespace or a comment
+    /// (left unconsumed in the lexer).
+    TrailingSlashBeforeTrivia(Span),
+    /// A `/` was consumed at the end of input.
+    TrailingSlashAtEof,
+    /// A hard error occurred while parsing a component.
+    Error(ParseDiagnostic),
+}
+
+/// Interpolates a contiguous symbolic module path using
+/// [`SymbolicModulePathToken`].
+fn interpolate_symbolic_module_path(
+    mut interpolator: Interpolator<'_, SymbolicModulePathToken>,
+) -> (Parser<'_>, SymbolicPathOutcome) {
+    let mut last_end =
+        match parse_symbolic_path_component(&mut interpolator, "symbolic module path") {
+            ComponentStep::Parsed(end) => end,
+            ComponentStep::Error(diag) => {
+                return (interpolator.into_parser(), SymbolicPathOutcome::Error(diag));
+            }
+            ComponentStep::Trivia | ComponentStep::Eof => {
+                unreachable!("import_statement verifies a non-trivia source before parsing path")
+            }
+        };
+
+    while let Some((Ok(SymbolicModulePathToken::Slash), slash_span)) = interpolator.peek() {
+        interpolator.next();
+        interpolator.event(Event::Token {
+            kind: SyntaxKind::Slash,
+            span: slash_span,
+        });
+
+        match parse_symbolic_path_component(&mut interpolator, "symbolic module path component") {
+            ComponentStep::Parsed(end) => last_end = end,
+            ComponentStep::Trivia => {
+                return (
+                    interpolator.into_parser(),
+                    SymbolicPathOutcome::TrailingSlashBeforeTrivia(slash_span),
+                );
+            }
+            ComponentStep::Eof => {
+                return (
+                    interpolator.into_parser(),
+                    SymbolicPathOutcome::TrailingSlashAtEof,
+                );
+            }
+            ComponentStep::Error(diag) => {
+                return (interpolator.into_parser(), SymbolicPathOutcome::Error(diag));
+            }
+        }
+    }
+
+    (
+        interpolator.into_parser(),
+        SymbolicPathOutcome::Complete(last_end),
+    )
+}
+
+/// Produces the diagnostic for a `/` immediately followed by trivia in a
+/// symbolic module path, distinguishing a genuine trailing `/` before the next
+/// clause or declaration from disallowed whitespace/comments inside the path.
+fn trailing_slash_error(parser: &mut Parser<'_>, slash_span: Span) -> ParseDiagnostic {
+    match parser.peek_non_trivia() {
+        None => parser.unexpected("symbolic module path component", None),
+        Some((Ok(tok @ (Token::AsKeyword | Token::AliasKeyword)), span)) => {
+            parser.unexpected("symbolic module path component", Some((tok, span)))
+        }
+        Some((Ok(tok), next_span)) if TOP_RECOVERY_SET.contains(tok.into_raw()) => {
+            let gap = Span::new(slash_span.end(), next_span.start() - slash_span.end());
+            let is_new_line = parser.source(gap).contains(['\n', '\r']);
+            let is_same_line_decl = !is_new_line && starts_same_line_top_item(parser, tok);
+
+            if is_new_line || is_same_line_decl {
+                parser.unexpected("symbolic module path component", Some((tok, next_span)))
+            } else {
+                // Same-line dangling keyword (e.g. `import openwdl/
+                // task\nworkflow ok {}`): consume it so top-level recovery
+                // stops at the next real declaration.
+                let _ = parser.next();
+                symbolic_path_trivia_error(parser.source(gap), gap)
+            }
+        }
+        Some((_, next_span)) => {
+            let gap = Span::new(slash_span.end(), next_span.start() - slash_span.end());
+            symbolic_path_trivia_error(parser.source(gap), gap)
+        }
+    }
+}
+
+/// Returns whether a peeked top-level keyword is followed on the same line by
+/// the start of a real declaration (e.g. `task ok` or `import "foo.wdl"`).
+fn starts_same_line_top_item(parser: &mut Parser<'_>, tok: Token) -> bool {
+    let Some(Peek2 {
+        first: (_, first_span),
+        second: (second_tok, second_span),
+    }) = parser.peek2()
+    else {
+        return false;
+    };
+
+    let between = Span::new(first_span.end(), second_span.start() - first_span.end());
+    if parser.source(between).contains(['\n', '\r']) {
+        return false;
+    }
+
+    second_tok == Token::Ident
+        || (tok == Token::ImportKeyword
+            && matches!(
+                second_tok,
+                Token::SingleQuote
+                    | Token::DoubleQuote
+                    | Token::OpenHeredoc
+                    | Token::Asterisk
+                    | Token::OpenBrace
+            ))
+}
+
 /// Parses the module path of a symbolic import.
 ///
 /// Per WDL 1.4, a symbolic module path is a contiguous sequence of one or more
@@ -823,117 +1070,13 @@ fn symbolic_module_path(
     parser: &mut Parser<'_>,
     marker: Marker,
 ) -> Result<(), (Marker, ParseDiagnostic)> {
-    enum Outcome {
-        /// One or more components parsed; holds the byte end offset of the
-        /// last component.
-        Complete(usize),
-        /// A `/` was consumed and immediately followed by whitespace or a
-        /// comment (left unconsumed in the lexer).
-        TrailingSlashBeforeTrivia(Span),
-        /// A `/` was consumed at the end of input.
-        TrailingSlashAtEof,
-        /// A hard error occurred while parsing a component.
-        Error(ParseDiagnostic),
-    }
-
-    fn parse_component(
-        interpolator: &mut Interpolator<'_, SymbolicModulePathToken>,
-        name: &str,
-        slash_span: Option<Span>,
-    ) -> Result<usize, Outcome> {
-        match interpolator.peek() {
-            Some((Ok(SymbolicModulePathToken::Component), span)) => {
-                interpolator.next();
-                let text = interpolator.source(span);
-                let mut lex = Token::lexer(text);
-                if let Some(Ok(tok)) = lex.next()
-                    && lex.next().is_none()
-                    && ANY_IDENT.contains(tok.into_raw())
-                {
-                    if is_reserved_keyword(tok, interpolator.version()) {
-                        interpolator.diagnostic(
-                            Diagnostic::error(format!(
-                                "expected {name}, but found {}",
-                                tok.describe()
-                            ))
-                            .with_label(format!("unexpected {}", tok.describe()), span)
-                            .into(),
-                        );
-                    }
-
-                    interpolator.event(Event::Token {
-                        kind: SyntaxKind::Ident,
-                        span,
-                    });
-                    Ok(span.end())
-                } else {
-                    interpolator.event(Event::Token {
-                        kind: SyntaxKind::Unknown,
-                        span,
-                    });
-                    let display: Cow<'_, str> = if text.chars().any(char::is_control) {
-                        Cow::Owned(text.escape_debug().to_string())
-                    } else {
-                        Cow::Borrowed(text)
-                    };
-                    Err(Outcome::Error(
-                        Diagnostic::error(format!(
-                            "invalid symbolic module path component `{display}`: must be a valid \
-                             WDL identifier"
-                        ))
-                        .with_label("not a valid WDL identifier", span)
-                        .into(),
-                    ))
-                }
-            }
-            Some((Ok(SymbolicModulePathToken::Slash), span)) => Err(Outcome::Error(
-                Diagnostic::error(format!("expected {name}, but found `/`"))
-                    .with_label("unexpected `/`", span)
-                    .into(),
-            )),
-            Some((
-                Ok(SymbolicModulePathToken::Whitespace | SymbolicModulePathToken::Comment),
-                _,
-            )) => {
-                let slash_span =
-                    slash_span.expect("leading trivia should be skipped before module path");
-                Err(Outcome::TrailingSlashBeforeTrivia(slash_span))
-            }
-            None => Err(Outcome::TrailingSlashAtEof),
-            Some((Err(()), _)) => {
-                unreachable!("SymbolicModulePathToken is exhaustive")
-            }
-        }
-    }
-
-    let outcome = parser.interpolate::<SymbolicModulePathToken, _, _>(|mut interpolator| {
-        let mut last_end = match parse_component(&mut interpolator, "symbolic module path", None) {
-            Ok(end) => end,
-            Err(outcome) => return (interpolator.into_parser(), outcome),
-        };
-
-        while let Some((Ok(SymbolicModulePathToken::Slash), slash_span)) = interpolator.peek() {
-            interpolator.next();
-            interpolator.event(Event::Token {
-                kind: SyntaxKind::Slash,
-                span: slash_span,
-            });
-
-            match parse_component(
-                &mut interpolator,
-                "symbolic module path component",
-                Some(slash_span),
-            ) {
-                Ok(end) => last_end = end,
-                Err(outcome) => return (interpolator.into_parser(), outcome),
-            }
-        }
-
-        (interpolator.into_parser(), Outcome::Complete(last_end))
-    });
-
-    match outcome {
-        Outcome::Complete(last_end) => {
+    match parser.interpolate(interpolate_symbolic_module_path) {
+        SymbolicPathOutcome::Complete(last_end) => {
+            // Check for a spaced `/` (e.g. `import openwdl / csvkit`) before
+            // completing the node. `peek_non_trivia()` buffers trailing trivia
+            // without writing to `events`, so completing after this check keeps
+            // trailing trivia outside `SymbolicModulePathNode`, while returning
+            // `Err` abandons the path marker cleanly with no orphaned node.
             if let Some((Ok(Token::Slash), slash_span)) = parser.peek_non_trivia() {
                 let gap = Span::new(last_end, slash_span.start() - last_end);
                 let diagnostic = symbolic_path_trivia_error(parser.source(gap), gap);
@@ -943,67 +1086,14 @@ fn symbolic_module_path(
             marker.complete(parser, SyntaxKind::SymbolicModulePathNode);
             Ok(())
         }
-        Outcome::TrailingSlashBeforeTrivia(slash_span) => match parser.peek_non_trivia() {
-            None => Err((
-                marker,
-                parser.unexpected("symbolic module path component", None),
-            )),
-            Some((Ok(tok @ (Token::AsKeyword | Token::AliasKeyword)), span)) => Err((
-                marker,
-                parser.unexpected("symbolic module path component", Some((tok, span))),
-            )),
-            Some((Ok(tok), next_span)) if TOP_RECOVERY_SET.contains(tok.into_raw()) => {
-                let gap = Span::new(slash_span.end(), next_span.start() - slash_span.end());
-                let is_new_line = parser.source(gap).contains(['\n', '\r']);
-                let is_same_line_decl = if is_new_line {
-                    false
-                } else if let Some(Peek2 {
-                    first: (_, first_span),
-                    second: (second_tok, second_span),
-                }) = parser.peek2()
-                {
-                    let between =
-                        Span::new(first_span.end(), second_span.start() - first_span.end());
-                    !parser.source(between).contains(['\n', '\r'])
-                        && (second_tok == Token::Ident
-                            || (tok == Token::ImportKeyword
-                                && matches!(
-                                    second_tok,
-                                    Token::SingleQuote
-                                        | Token::DoubleQuote
-                                        | Token::OpenHeredoc
-                                        | Token::Asterisk
-                                        | Token::OpenBrace
-                                )))
-                } else {
-                    false
-                };
-
-                if is_new_line || is_same_line_decl {
-                    Err((
-                        marker,
-                        parser.unexpected("symbolic module path component", Some((tok, next_span))),
-                    ))
-                } else {
-                    // Same-line dangling keyword (e.g. `import openwdl/
-                    // task\nworkflow ok {}`): consume it so top-level recovery
-                    // stops at the next real declaration.
-                    let _ = parser.next();
-                    let diagnostic = symbolic_path_trivia_error(parser.source(gap), gap);
-                    Err((marker, diagnostic))
-                }
-            }
-            Some((_, next_span)) => {
-                let gap = Span::new(slash_span.end(), next_span.start() - slash_span.end());
-                let diagnostic = symbolic_path_trivia_error(parser.source(gap), gap);
-                Err((marker, diagnostic))
-            }
-        },
-        Outcome::TrailingSlashAtEof => Err((
+        SymbolicPathOutcome::TrailingSlashBeforeTrivia(slash_span) => {
+            Err((marker, trailing_slash_error(parser, slash_span)))
+        }
+        SymbolicPathOutcome::TrailingSlashAtEof => Err((
             marker,
             parser.unexpected("symbolic module path component", None),
         )),
-        Outcome::Error(diagnostic) => Err((marker, diagnostic)),
+        SymbolicPathOutcome::Error(diagnostic) => Err((marker, diagnostic)),
     }
 }
 
