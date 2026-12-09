@@ -36,6 +36,7 @@ use super::value::id_value_ids;
 use super::value::is_remote;
 use super::value::sanitize_component;
 use super::value::value_to_entities;
+use crate::server::RunStatus;
 use crate::system::v1::exec::Target;
 
 /// Builds the `CreativeWork` contextual entity that a `conformsTo` profile URI
@@ -57,6 +58,18 @@ fn profile_entity(id: &str) -> GraphVector {
         type_: DataType::Term("CreativeWork".to_string()),
         dynamic_entity: bag(props),
     })
+}
+
+/// Maps a [`RunStatus`] to a `schema.org` `ActionStatusType`.
+fn run_action_status(status: RunStatus) -> &'static str {
+    match status {
+        RunStatus::Queued | RunStatus::Analyzing => "http://schema.org/PotentialActionStatus",
+        RunStatus::Running => "http://schema.org/ActiveActionStatus",
+        RunStatus::Completed => "http://schema.org/CompletedActionStatus",
+        RunStatus::Failed | RunStatus::Canceling | RunStatus::Canceled | RunStatus::Orphaned => {
+            "http://schema.org/FailedActionStatus"
+        }
+    }
 }
 
 /// Builds the full Workflow Run RO-Crate graph for a completed run.
@@ -350,10 +363,7 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
         ("name", ev_str(&ctx.run.name)),
         ("description", ev_str(&run_description)),
         ("instrument", ev_id(WORKFLOW_ID)),
-        (
-            "actionStatus",
-            ev_id("http://schema.org/CompletedActionStatus"),
-        ),
+        ("actionStatus", ev_id(run_action_status(ctx.run.status))),
     ];
     // Omit empty `object`/`result` rather than emitting empty arrays.
     if !input_ids.is_empty() {

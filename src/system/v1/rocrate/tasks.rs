@@ -16,14 +16,15 @@ use chrono::SecondsFormat;
 use chrono::Utc;
 use rocraters::ro_crate::constraints::DataType;
 use rocraters::ro_crate::constraints::EntityValue;
-use rocraters::ro_crate::constraints::Id;
 use rocraters::ro_crate::contextual_entity::ContextualEntity;
 use rocraters::ro_crate::data_entity::DataEntity;
 use rocraters::ro_crate::graph_vector::GraphVector;
-use rocraters::ro_crate::schema::Map;
 
 use super::RoCrateOptions;
 use super::context::ScrubbedLog;
+use super::value::bag;
+use super::value::ev_id;
+use super::value::ev_str;
 use super::value::sanitize_component;
 use crate::system::v1::db::models::Task;
 use crate::system::v1::db::models::TaskStatus;
@@ -40,21 +41,6 @@ pub struct TaskEntityIds {
     pub action: String,
     /// The `ControlAction` tying the step to the execution.
     pub control: String,
-}
-
-/// Builds a `dynamic_entity` map from `(key, value)` pairs.
-fn bag(pairs: Vec<(&str, EntityValue)>) -> Option<Map<String, EntityValue>> {
-    Some(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-}
-
-/// Wraps an `@id` reference as an `EntityValue`.
-fn ev_id(s: &str) -> EntityValue {
-    EntityValue::EntityId(Id::Id(s.to_string()))
-}
-
-/// Wraps a string as an `EntityValue`.
-fn ev_str(s: &str) -> EntityValue {
-    EntityValue::EntityString(s.to_string())
 }
 
 /// Canonical `xsd:dateTime` form (`...Z`, no fractional seconds).
