@@ -22,6 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `textDocument/definition` now resolves struct members and enum choices for structs and enums
   brought into scope under an alias by a wildcard import, including when a local struct or enum
   shadows the original name ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
+* `textDocument/completion` requests within `call` statements will now only produce valid call
+  targets ([#1423](https://github.com/stjude-rust-labs/sprocket/pull/1423)).
 
 ## 0.25.2 - 2026-11-18
 
