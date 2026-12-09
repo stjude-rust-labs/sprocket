@@ -233,6 +233,8 @@ impl JobRecord {
 /// de-duplicated plain hostnames.
 ///
 /// Slot-count prefixes are dropped; empty and `-` values yield no hosts.
+/// Entries that still contain `*` once any slot count is dropped are kept
+/// as-is, with a warning.
 fn parse_lsf_exec_host(value: &str) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for token in value.split(|c: char| c == ':' || c.is_whitespace()) {
@@ -242,6 +244,9 @@ fn parse_lsf_exec_host(value: &str) -> Vec<String> {
         };
         if host.is_empty() || host == "-" || hosts.iter().any(|h| h == host) {
             continue;
+        }
+        if host.contains('*') {
+            warn!("keeping unrecognized LSF execution host `{host}`");
         }
         hosts.push(host.to_string());
     }
@@ -292,6 +297,9 @@ struct Job {
     events: Events,
     /// The unique name of the task attempt the job executes.
     name: String,
+    /// The `exec_host` value LSF last reported for the job, so an unchanged
+    /// value is not parsed (or warned about) again.
+    exec_host: String,
     /// The execution hosts last reported for the job; empty until reported.
     ///
     /// A requeued job keeps its job ID, so hosts are reported again whenever
@@ -328,6 +336,7 @@ impl MonitorState {
                 state: JobState::Pending,
                 events: events.clone(),
                 name: name.to_string(),
+                exec_host: String::new(),
                 hosts: Vec::new(),
                 completed,
             },
@@ -370,11 +379,15 @@ impl MonitorState {
 
             // Report the execution hosts when LSF first reports them, and again
             // if a requeue moves the job; this must precede the removal of a
-            // terminated job below
-            let hosts = parse_lsf_exec_host(&record.exec_host);
-            if !hosts.is_empty() && hosts != job.hosts {
-                job.hosts = hosts.clone();
-                record_hosts(&job.events, &job.name, hosts);
+            // terminated job below. Only a changed value is parsed, so an
+            // unrecognized entry is warned about once
+            if record.exec_host != job.exec_host {
+                job.exec_host = record.exec_host.clone();
+                let hosts = parse_lsf_exec_host(&record.exec_host);
+                if !hosts.is_empty() && hosts != job.hosts {
+                    job.hosts = hosts.clone();
+                    record_hosts(&job.events, &job.name, hosts);
+                }
             }
 
             match record.state.parse::<JobState>() {
@@ -1228,6 +1241,35 @@ mod tests {
                 ("task-0".to_string(), vec!["node11".to_string()]),
             ]
         );
+    }
+
+    #[test]
+    #[traced_test]
+    fn unrecognized_exec_hosts_are_kept_and_warned_about_once() {
+        assert_eq!(parse_lsf_exec_host("-*nodeA:2*nodeB"), ["-*nodeA", "nodeB"]);
+
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("RUN", "x*nodeC")]);
+        state.update_jobs(vec![host_record("RUN", "x*nodeC")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["x*nodeC".to_string()])]
+        );
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("unrecognized LSF execution host `x*nodeC`"))
+                .count()
+            {
+                1 => Ok(()),
+                n => Err(format!("expected one warning, found {n}")),
+            }
+        });
     }
 
     #[test]

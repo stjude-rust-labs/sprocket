@@ -2210,6 +2210,66 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn hosts_are_recorded_on_terminal_rows(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        db.create_task(NewTask::from_backend_event(
+            "t",
+            run_id,
+            TaskStatus::Initializing,
+        ))
+        .await
+        .expect("failed to create task");
+
+        // Hosts may arrive after the task has already reached a terminal
+        // status.
+        assert!(
+            db.update_task_completed("t", Some(0), Utc::now())
+                .await
+                .expect("failed to complete task")
+        );
+        assert!(
+            db.update_task_hosts("t", r#"["node03"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+
+        // A later report, such as after a requeue, replaces the earlier one.
+        assert!(
+            db.update_task_hosts("t", r#"["node11","node12"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+        assert_eq!(
+            db.get_task("t")
+                .await
+                .expect("failed to get task")
+                .hosts
+                .as_deref(),
+            Some(r#"["node11","node12"]"#)
+        );
+
+        // An unknown task is reported as not updated.
+        assert!(
+            !db.update_task_hosts("missing", r#"["node03"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+    }
+
+    #[sqlx::test]
     async fn apply_task_writes_applies_a_batch(pool: SqlitePool) {
         let db = SqliteDatabase::from_pool(pool)
             .await

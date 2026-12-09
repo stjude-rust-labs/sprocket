@@ -425,9 +425,12 @@ fn parse_slurm_node_list(value: &str) -> Option<Vec<String>> {
 /// Expands a non-empty Slurm node list, returning `None` if it is malformed
 /// or too large.
 ///
-/// Only a single bracket group per hostname is supported.
+/// A hostname may hold any number of bracket groups (e.g.
+/// `rack[1-2]-n[01-04]`), which expand left to right with the leftmost group
+/// varying slowest, as Slurm orders them.
 fn expand_slurm_node_list(value: &str) -> Option<Vec<String>> {
-    // Split on commas outside of brackets
+    // Split on commas outside of brackets, rejecting nested or unbalanced
+    // brackets
     let mut tokens = Vec::new();
     let mut in_brackets = false;
     let mut start = 0;
@@ -449,51 +452,82 @@ fn expand_slurm_node_list(value: &str) -> Option<Vec<String>> {
     tokens.push(&value[start..]);
 
     let mut hosts: Vec<String> = Vec::new();
-    let push = |hosts: &mut Vec<String>, host: String| {
-        if !hosts.contains(&host) {
-            hosts.push(host);
-        }
-    };
-
+    let mut seen = std::collections::HashSet::new();
     for token in tokens {
         if token.is_empty() {
             return None;
         }
 
-        let Some((prefix, rest)) = token.split_once('[') else {
-            push(&mut hosts, token.to_string());
-            if hosts.len() > MAX_NODE_LIST_HOSTS {
+        let remaining = MAX_NODE_LIST_HOSTS - hosts.len();
+        let mut expanded = vec![String::new()];
+        let mut rest = token;
+        while !rest.is_empty() {
+            let (literal, group) = match rest.split_once('[') {
+                Some((literal, after)) => {
+                    let (spec, after) = after.split_once(']')?;
+                    rest = after;
+                    (literal, Some(spec))
+                }
+                None => (std::mem::take(&mut rest), None),
+            };
+
+            for host in &mut expanded {
+                host.push_str(literal);
+            }
+
+            let Some(spec) = group else {
+                continue;
+            };
+
+            let numbers = expand_slurm_range_spec(spec, remaining)?;
+            if expanded.len().saturating_mul(numbers.len()) > remaining {
                 return None;
             }
-            continue;
-        };
 
-        let (spec, suffix) = rest.split_once(']')?;
-        if suffix.contains(['[', ']']) {
-            return None;
+            expanded = expanded
+                .iter()
+                .flat_map(|host| numbers.iter().map(move |n| format!("{host}{n}")))
+                .collect();
         }
 
-        for part in spec.split(',') {
-            let (first, last) = part.split_once('-').unwrap_or((part, part));
-            let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-            if !is_number(first) || !is_number(last) {
-                return None;
+        for host in expanded {
+            if seen.insert(host.clone()) {
+                hosts.push(host);
             }
+        }
 
-            let width = first.len();
-            let first: u64 = first.parse().ok()?;
-            let last: u64 = last.parse().ok()?;
-            if first > last || last - first >= (MAX_NODE_LIST_HOSTS - hosts.len()) as u64 {
-                return None;
-            }
-
-            for n in first..=last {
-                push(&mut hosts, format!("{prefix}{n:0width$}{suffix}"));
-            }
+        if hosts.len() > MAX_NODE_LIST_HOSTS {
+            return None;
         }
     }
 
     Some(hosts)
+}
+
+/// Expands the contents of one Slurm bracket group (e.g. `01-03,07`) into
+/// zero-padded numbers, returning `None` if it is malformed or holds more than
+/// `limit` numbers.
+fn expand_slurm_range_spec(spec: &str, limit: usize) -> Option<Vec<String>> {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+
+    let mut numbers = Vec::new();
+    for part in spec.split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        if !is_number(first) || !is_number(last) {
+            return None;
+        }
+
+        let width = first.len();
+        let first: u64 = first.parse().ok()?;
+        let last: u64 = last.parse().ok()?;
+        if first > last || last - first >= (limit - numbers.len().min(limit)) as u64 {
+            return None;
+        }
+
+        numbers.extend((first..=last).map(|n| format!("{n:0width$}")));
+    }
+
+    Some(numbers)
 }
 
 /// Parses a `sacct` size measurement (e.g. `123456K`, `1.5M`, or a bare
@@ -665,9 +699,10 @@ impl MonitorState {
             let record = match JobRecord::new(job_id, fields) {
                 Ok(record) => record,
                 Err(e) => {
-                    // Fail the job and continue
-                    let job = self.jobs.remove(&job_id).unwrap();
-                    let _ = job.completed.send(Err(e));
+                    // Fail the job, if it is being monitored, and continue
+                    if let Some(job) = self.jobs.remove(&job_id) {
+                        let _ = job.completed.send(Err(e));
+                    }
                     continue;
                 }
             };
@@ -1469,7 +1504,23 @@ mod tests {
         assert!(parse_slurm_node_list("node[1-").is_none());
         assert!(parse_slurm_node_list("node[a-b]").is_none());
         assert!(parse_slurm_node_list("node[1-999999999]").is_none());
-        assert!(parse_slurm_node_list("r[1-2]n[1-2]").is_none());
+        assert_eq!(
+            parse_slurm_node_list("rack[1-2]-n[01-02]").unwrap(),
+            ["rack1-n01", "rack1-n02", "rack2-n01", "rack2-n02"]
+        );
+        assert_eq!(
+            parse_slurm_node_list("r[1-2]n[3,5]-ib,gpu1").unwrap(),
+            ["r1n3-ib", "r1n5-ib", "r2n3-ib", "r2n5-ib", "gpu1"]
+        );
+        assert!(parse_slurm_node_list("a[1-100]b[1-100]").is_none());
+        assert!(parse_slurm_node_list("r[1-2][").is_none());
+    }
+
+    #[test]
+    fn job_monitor_ignores_malformed_rows_for_unknown_jobs() {
+        let mut monitor = MonitorState::new();
+        monitor.update_jobs("99|RUNNING");
+        assert!(monitor.jobs.is_empty());
     }
 
     #[test]
@@ -1506,8 +1557,8 @@ mod tests {
 
         // The same unrecognized node list on later polls is not warned about
         // again
-        monitor.update_jobs("42|RUNNING|0:0||||||||r[1-2]n[1-2]");
-        monitor.update_jobs("42|RUNNING|0:0||||||||r[1-2]n[1-2]");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[1-");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[1-");
         assert!(reported_hosts(&mut receiver).is_empty());
         logs_assert(|lines: &[&str]| {
             match lines

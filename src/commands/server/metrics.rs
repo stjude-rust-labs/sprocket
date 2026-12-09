@@ -165,6 +165,19 @@ fn format_utilization(utilization: Option<&serde_json::Value>) -> Option<String>
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
+/// The most hosts listed for an attempt before the rest are counted.
+const MAX_LISTED_HOSTS: usize = 4;
+
+/// Formats an attempt's hosts as a comma-separated list, naming at most
+/// [`MAX_LISTED_HOSTS`] and counting the rest.
+fn format_hosts(hosts: &[String]) -> String {
+    let listed = hosts[..hosts.len().min(MAX_LISTED_HOSTS)].join(",");
+    match hosts.len().saturating_sub(MAX_LISTED_HOSTS) {
+        0 => listed,
+        more => format!("{listed} (+{more} more)"),
+    }
+}
+
 /// Renders one attempt line.
 fn attempt_line(attempt: &TaskAttemptMetrics, colorize: bool) -> String {
     let status = attempt.status.to_string();
@@ -194,7 +207,7 @@ fn attempt_line(attempt: &TaskAttemptMetrics, colorize: bool) -> String {
     }
 
     if let Some(hosts) = attempt.hosts.as_ref().filter(|hosts| !hosts.is_empty()) {
-        line.push_str(&format!("  host {}", hosts.join(",")));
+        line.push_str(&format!("  host {}", format_hosts(hosts)));
     }
 
     if let Some(cause) = &attempt.retry_cause {
@@ -413,6 +426,16 @@ mod tests {
                 preemption_wasted_ms: 0,
             },
         }
+    }
+
+    #[test]
+    fn long_host_lists_are_truncated() {
+        let hosts: Vec<String> = (1..=6).map(|n| format!("node{n:02}")).collect();
+        assert_eq!(
+            format_hosts(&hosts),
+            "node01,node02,node03,node04 (+2 more)"
+        );
+        assert_eq!(format_hosts(&hosts[..4]), "node01,node02,node03,node04");
     }
 
     #[test]
