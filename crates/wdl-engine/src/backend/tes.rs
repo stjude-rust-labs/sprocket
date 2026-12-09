@@ -37,6 +37,7 @@ use tracing::error;
 use tracing::info;
 use tracing::warn;
 use tracing_indicatif::indicatif_eprintln;
+use url::Url;
 
 use super::ExecuteTaskRequest;
 use super::TaskExecutionBackend;
@@ -80,7 +81,11 @@ const GUEST_STDOUT_PATH: &str = "/mnt/task/stdout";
 /// The path to the container's stderr.
 const GUEST_STDERR_PATH: &str = "/mnt/task/stderr";
 
-/// A separate writable volume for the fallback recording.
+/// A separate directory output for the fallback recording.
+///
+/// This must not also be requested as a volume: some TES servers (e.g.
+/// Planetary) mount volumes and outputs separately, and duplicate mount paths
+/// stop the task from starting.
 const GUEST_USAGE_DIR: &str = "/mnt/task/usage";
 
 /// The path to the fallback recording outside the exported work directory.
@@ -111,6 +116,58 @@ fn record_outputs_url(attempt_dir: &std::path::Path, url: &url::Url) {
 /// name.
 fn execution_name_override(requested: &str, actual: String) -> Option<String> {
     (actual != requested).then_some(actual)
+}
+
+/// The outputs of a TES task and where they are stored.
+struct TaskOutputs {
+    /// The outputs to request from TES.
+    outputs: Vec<Output>,
+    /// The URL where the working directory is stored.
+    work_dir_url: Url,
+    /// The URL where stdout is stored.
+    stdout_url: Url,
+    /// The URL where stderr is stored.
+    stderr_url: Url,
+}
+
+/// Gets the outputs of a TES task that are stored under `outputs_url`.
+///
+/// The TES backend outputs three things: the working directory contents,
+/// stdout, and stderr.
+///
+/// The working directory is stored as a single directory rather than as
+/// individual files. This keeps task `File` outputs that share a parent
+/// directory in the same storage directory, as WDL requires
+/// ([openwdl/wdl#796](https://github.com/openwdl/wdl/pull/796)).
+fn task_outputs(outputs_url: &Url) -> TaskOutputs {
+    let work_dir_url = outputs_url.join(WORK_DIR_NAME).expect("should join");
+    let stdout_url = outputs_url.join(STDOUT_FILE_NAME).expect("should join");
+    let stderr_url = outputs_url.join(STDERR_FILE_NAME).expect("should join");
+
+    let outputs = vec![
+        Output::builder()
+            .path(GUEST_WORK_DIR)
+            .url(work_dir_url.clone())
+            .ty(OutputType::Directory)
+            .build(),
+        Output::builder()
+            .path(GUEST_STDOUT_PATH)
+            .url(stdout_url.clone())
+            .ty(OutputType::File)
+            .build(),
+        Output::builder()
+            .path(GUEST_STDERR_PATH)
+            .url(stderr_url.clone())
+            .ty(OutputType::File)
+            .build(),
+    ];
+
+    TaskOutputs {
+        outputs,
+        work_dir_url,
+        stdout_url,
+        stderr_url,
+    }
 }
 
 /// Represents the Task Execution Service (TES) backend.
@@ -437,28 +494,14 @@ impl TaskExecutionBackend for TesBackend {
                 .expect("should join");
             record_outputs_url(request.attempt_dir, &outputs_url);
 
-            let mut work_dir_url = outputs_url.join(WORK_DIR_NAME).expect("should join");
-            let stdout_url = outputs_url.join(STDOUT_FILE_NAME).expect("should join");
-            let stderr_url = outputs_url.join(STDERR_FILE_NAME).expect("should join");
+            let TaskOutputs {
+                outputs,
+                mut work_dir_url,
+                stdout_url,
+                stderr_url,
+            } = task_outputs(&outputs_url);
             let container_usage =
                 backend_config.cgroup_usage && request.context.events().crankshaft().is_some();
-            let outputs = vec![
-                Output::builder()
-                    .path(GUEST_WORK_DIR)
-                    .url(work_dir_url.clone())
-                    .ty(OutputType::Directory)
-                    .build(),
-                Output::builder()
-                    .path(GUEST_STDOUT_PATH)
-                    .url(stdout_url.clone())
-                    .ty(OutputType::File)
-                    .build(),
-                Output::builder()
-                    .path(GUEST_STDERR_PATH)
-                    .url(stderr_url.clone())
-                    .ty(OutputType::File)
-                    .build(),
-            ];
 
             // Calculate the total size required for all disks as TES does not
             // have a way of specifying volume sizes; a single disk
@@ -476,7 +519,7 @@ impl TaskExecutionBackend for TesBackend {
                 }
             };
 
-            let mut volumes = request
+            let volumes = request
                 .constraints
                 .disks
                 .keys()
@@ -498,14 +541,18 @@ impl TaskExecutionBackend for TesBackend {
                      will be created but sizes will not be limited"
                 );
             }
-            if container_usage {
-                volumes.push(GUEST_USAGE_DIR.to_string());
-            }
 
-            let mut preemptible = preemptible;
+            // Track cumulative preemptions across evaluator retries so that the
+            // `preemptible` hint limit is honored across the entire task.
+            //
+            // Note that per the GA4GH TES specification, individual TES servers
+            // may ignore `resources.preemptible` or handle preemptions
+            // internally.
+            let mut total_preemptions = request.preemptions;
             let mut name = request.name.to_string();
             let mut resubmission: u64 = 0;
             loop {
+                let use_preemptible = total_preemptions < preemptible as u64;
                 let mut outputs = outputs.clone();
                 let usage_url = container_usage.then(|| {
                     outputs_url
@@ -513,10 +560,12 @@ impl TaskExecutionBackend for TesBackend {
                         .expect("should join")
                 });
                 if let Some(url) = &usage_url {
+                    let mut output_url = url.clone();
+                    output_url.path_segments_mut().unwrap().pop_if_empty();
                     outputs.push(
                         Output::builder()
                             .path(GUEST_USAGE_DIR)
-                            .url(url.clone())
+                            .url(output_url)
                             .ty(OutputType::Directory)
                             .build(),
                     );
@@ -558,7 +607,7 @@ impl TaskExecutionBackend for TesBackend {
                             .ram(request.constraints.memory as f64 / ONE_GIBIBYTE)
                             .disk(disk)
                             .maybe_ram_limit(max_memory)
-                            .preemptible(preemptible > 0)
+                            .preemptible(use_preemptible)
                             .build(),
                     )
                     .volumes(volumes.clone())
@@ -577,12 +626,11 @@ impl TaskExecutionBackend for TesBackend {
                     execution.await
                 } {
                     Ok(results) => results,
-                    Err(TaskRunError::Preempted) if preemptible > 0 => {
-                        // Decrement the preemptible count and resubmit under a
-                        // derived name so that consumers can attribute each
-                        // resubmission distinctly; see
+                    Err(TaskRunError::Preempted) if use_preemptible => {
+                        total_preemptions += 1;
+                        // Resubmit under a derived name so that consumers can
+                        // attribute each resubmission distinctly; see
                         // `RESUBMIT_NAME_SEPARATOR`.
-                        preemptible -= 1;
                         resubmission += 1;
                         let next_name = resubmit_task_name(&name, resubmission);
                         if let Some(sender) = request.context.events().engine() {
@@ -635,6 +683,7 @@ impl TaskExecutionBackend for TesBackend {
                     work_dir: EvaluationPath::try_from(work_dir_url)?,
                     stdout: PrimitiveValue::new_file(stdout_url).into(),
                     stderr: PrimitiveValue::new_file(stderr_url).into(),
+                    preemptions: resubmission,
                 }));
             }
         }
@@ -653,11 +702,7 @@ mod tests {
         use std::time::Duration;
 
         use crankshaft::events::Event;
-        use tokio::io::AsyncBufReadExt;
-        use tokio::io::AsyncReadExt;
-        use tokio::io::AsyncWriteExt;
-        use tokio::io::BufReader;
-        use tokio::net::TcpListener;
+        use mockito::Matcher;
 
         use crate::CancellationContext;
         use crate::Events;
@@ -667,6 +712,13 @@ mod tests {
             (
                 true,
                 Some("usage_usec 1000\nuser_usec 1000\nsystem_usec 0\nmemory_peak_bytes 32\n"),
+                false,
+                false,
+                false,
+            ),
+            (
+                true,
+                Some("usage_usec 1000\nuser_usec 1000\nsystem_usec 0\n"),
                 false,
                 false,
                 false,
@@ -696,101 +748,153 @@ mod tests {
                 true,
             ),
         ] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
+            let mut server = mockito::Server::new_async().await;
+            let address = server.url();
             let fetched = Arc::new(Mutex::new(Vec::new()));
-            let fetched_by_server = fetched.clone();
             let polls = Arc::new(Mutex::new(Vec::new()));
-            let polls_by_server = polls.clone();
-            let server = tokio::spawn(async move {
-                let mut task = None;
-                let mut submissions = 0;
-                loop {
-                    let (stream, _) = listener.accept().await.unwrap();
-                    let mut stream = BufReader::new(stream);
-                    let mut line = String::new();
-                    stream.read_line(&mut line).await.unwrap();
-                    let request_line = line.clone();
-                    let mut length = 0;
-                    loop {
-                        line.clear();
-                        assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                        if line == "\r\n" {
-                            break;
-                        }
-                        if let Some((key, value)) = line.split_once(':')
-                            && key.eq_ignore_ascii_case("content-length")
-                        {
-                            length = value.trim().parse().unwrap();
+            let task = Arc::new(Mutex::new(None));
+            let submissions = Arc::new(Mutex::new(0));
+            let uploaded_recordings = Arc::new(Mutex::new(Vec::new()));
+
+            let task_for_post = task.clone();
+            let submissions_for_post = submissions.clone();
+            let uploaded_recordings_for_post = uploaded_recordings.clone();
+            let post = server
+                .mock("POST", "/tasks")
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |request| {
+                    let mut created: serde_json::Value =
+                        serde_json::from_slice(request.body().unwrap()).unwrap();
+                    let mut submissions = submissions_for_post.lock().unwrap();
+                    *submissions += 1;
+                    let id = format!("tes-test-{}", *submissions);
+                    created["id"] = id.clone().into();
+                    created["state"] = if preempted && *submissions == 1 {
+                        "PREEMPTED"
+                    } else {
+                        "COMPLETE"
+                    }
+                    .into();
+                    created["logs"] = serde_json::json!([{
+                        "logs": [{"exit_code": 0}],
+                        "outputs": [],
+                        "metadata": if native { serde_json::json!({"cpu_time_ms": 0}) } else { serde_json::json!({}) },
+                    }]);
+                    for output in created["outputs"].as_array().unwrap() {
+                        if output["path"] == GUEST_USAGE_DIR {
+                            let mut url = Url::parse(output["url"].as_str().unwrap()).unwrap();
+                            // Match uploaders that append directory entries
+                            // as URL segments.
+                            url.path_segments_mut().unwrap().push("recording");
+                            uploaded_recordings_for_post
+                                .lock()
+                                .unwrap()
+                                .push(url.path().to_string());
                         }
                     }
-                    let mut body = vec![0; length];
-                    stream.read_exact(&mut body).await.unwrap();
-                    let path = request_line.split_whitespace().nth(1).unwrap();
-                    let (status, response) = if request_line.starts_with("POST ") {
-                        let mut created: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                        submissions += 1;
-                        let id = format!("tes-test-{submissions}");
-                        created["id"] = id.clone().into();
-                        created["state"] = if preempted && submissions == 1 {
-                            "PREEMPTED"
-                        } else {
-                            "COMPLETE"
-                        }
-                        .into();
-                        created["logs"] = serde_json::json!([{
-                            "logs": [{"exit_code": 0}],
-                            "outputs": [],
-                            "metadata": if native { serde_json::json!({"cpu_time_ms": 0}) } else { serde_json::json!({}) },
-                        }]);
-                        task = Some(created);
-                        ("200 OK", serde_json::json!({"id": id}).to_string())
-                    } else if path.starts_with("/tasks?") {
-                        polls_by_server.lock().unwrap().push(path.to_string());
-                        let tasks: Vec<_> = task
+                    *task_for_post.lock().unwrap() = Some(created);
+                    serde_json::json!({"id": id}).to_string().into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let task_for_list = task.clone();
+            let polls_for_list = polls.clone();
+            let list = server
+                .mock("GET", "/tasks")
+                .match_query(Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |request| {
+                    let path = request.path_and_query();
+                    polls_for_list.lock().unwrap().push(path.to_string());
+                    let tasks = task_for_list
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|task| {
+                            if path.contains("BASIC") {
+                                task.clone()
+                            } else {
+                                serde_json::json!({"id": task["id"], "state": task["state"]})
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    serde_json::json!({"tasks": tasks}).to_string().into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let task_for_detail = task.clone();
+            let detail = server
+                .mock(
+                    "GET",
+                    Matcher::Regex(r"^/tasks/tes-test-[0-9]+$".to_string()),
+                )
+                .match_query(Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |_| {
+                    task_for_detail
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .to_string()
+                        .into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            for method in ["HEAD", "GET"] {
+                let uploaded_recordings_for_status = uploaded_recordings.clone();
+                let uploaded_recordings_for_body = uploaded_recordings.clone();
+                let fetched_for_output = fetched.clone();
+                server
+                    .mock(method, Matcher::Regex(r"^/outputs/.*$".to_string()))
+                    .with_status_code_from_request(move |request| {
+                        fetched_for_output
+                            .lock()
+                            .unwrap()
+                            .push(request.path().to_string());
+                        let uploaded = uploaded_recordings_for_status
+                            .lock()
+                            .unwrap()
                             .iter()
-                            .map(|task| {
-                                if path.contains("BASIC") {
-                                    task.clone()
-                                } else {
-                                    serde_json::json!({"id": task["id"], "state": task["state"]})
-                                }
-                            })
-                            .collect();
-                        ("200 OK", serde_json::json!({"tasks": tasks}).to_string())
-                    } else if path.starts_with("/tasks/") {
-                        ("200 OK", task.as_ref().unwrap().to_string())
-                    } else {
-                        assert!(path.starts_with("/outputs/"), "{request_line}");
-                        fetched_by_server.lock().unwrap().push(path.to_string());
-                        match recording {
-                            Some(contents) => ("200 OK", contents.to_string()),
-                            None => ("404 Not Found", String::new()),
+                            .any(|path| path == request.path());
+                        if recording.is_some() && uploaded {
+                            200
+                        } else {
+                            404
                         }
-                    };
-                    stream
-                        .get_mut()
-                        .write_all(
-                            format!(
-                                "HTTP/1.1 {status}\r\nContent-Type: \
-                                 application/json\r\nContent-Length: {}\r\nConnection: \
-                                 close\r\n\r\n{response}",
-                                response.len(),
-                            )
-                            .as_bytes(),
-                        )
-                        .await
-                        .unwrap();
-                }
-            });
+                    })
+                    .with_body_from_request(move |request| {
+                        let uploaded = uploaded_recordings_for_body
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|path| path == request.path());
+                        match recording {
+                            Some(contents) if uploaded => contents.as_bytes().to_vec(),
+                            _ => Vec::new(),
+                        }
+                    })
+                    .create_async()
+                    .await;
+            }
+
             let config = toml_spanner::from_str::<Config>(&format!(
                 r#"
 backend = "tes"
 [backends.tes]
 type = "tes"
-service = "http://{address}"
-inputs = "http://{address}/inputs/"
-outputs = "http://{address}/outputs/"
+service = "{address}"
+inputs = "{address}/inputs/"
+outputs = "{address}/outputs/"
 insecure = true
 interval = 1
 cgroup_usage = {enabled}
@@ -854,14 +958,16 @@ cgroup_usage = {enabled}
                 base_dir: &EvaluationPath::from(root.path()),
                 attempt_dir: root.path(),
                 temp_dir: root.path(),
+                preemptions: 0,
             };
             let result = tokio::time::timeout(Duration::from_secs(10), backend.execute(&request))
                 .await
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            server.abort();
-            let _ = server.await;
+            post.assert_async().await;
+            list.assert_async().await;
+            detail.assert_async().await;
             assert_eq!(result.exit_code, 0);
             assert_eq!(
                 result.execution_name_override,
@@ -919,12 +1025,6 @@ cgroup_usage = {enabled}
     async fn fallback_recording_has_separate_storage_only_when_observed() {
         use std::time::Duration;
 
-        use tokio::io::AsyncBufReadExt;
-        use tokio::io::AsyncReadExt;
-        use tokio::io::AsyncWriteExt;
-        use tokio::io::BufReader;
-        use tokio::net::TcpListener;
-
         use crate::CancellationContext;
         use crate::Events;
         use crate::backend::tests::EvalContext;
@@ -938,46 +1038,30 @@ cgroup_usage = {enabled}
             let cgroup_setting = setting
                 .map(|value| format!("cgroup_usage = {value}"))
                 .unwrap_or_default();
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let mut line = String::new();
-                stream.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with("POST "));
-                let mut length = None;
-                loop {
-                    line.clear();
-                    assert!(stream.read_line(&mut line).await.unwrap() > 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some((key, value)) = line.split_once(':')
-                        && key.eq_ignore_ascii_case("content-length")
-                    {
-                        length = Some(value.trim().parse::<usize>().unwrap());
-                    }
-                }
-                let mut body = vec![0; length.expect("request must have content length")];
-                stream.read_exact(&mut body).await.unwrap();
-                stream
-                    .get_mut()
-                    .write_all(
-                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .await
-                    .unwrap();
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
-            });
+            let mut server = mockito::Server::new_async().await;
+            let address = server.url();
+            let task = Arc::new(Mutex::new(None));
+            let task_for_post = task.clone();
+            let post = server
+                .mock("POST", "/tasks")
+                .with_status(400)
+                .with_body_from_request(move |request| {
+                    let task = serde_json::from_slice::<serde_json::Value>(request.body().unwrap())
+                        .unwrap();
+                    *task_for_post.lock().unwrap() = Some(task);
+                    Vec::new()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
             let config = toml_spanner::from_str::<Config>(&format!(
                 r#"
 backend = "tes"
 [backends.tes]
 type = "tes"
-service = "http://{address}"
-inputs = "http://{address}/inputs/"
-outputs = "http://{address}/outputs/"
+service = "{address}"
+inputs = "{address}/inputs/"
+outputs = "{address}/outputs/"
 insecure = true
 {cgroup_setting}
 "#
@@ -1011,6 +1095,7 @@ insecure = true
                 base_dir: &EvaluationPath::from(root.path()),
                 attempt_dir: root.path(),
                 temp_dir: root.path(),
+                preemptions: 0,
             };
             assert!(
                 tokio::time::timeout(Duration::from_secs(10), backend.execute(&request))
@@ -1019,10 +1104,8 @@ insecure = true
                     .is_err(),
                 "the capture server rejects execution after recording the request"
             );
-            let task = tokio::time::timeout(Duration::from_secs(10), server)
-                .await
-                .unwrap()
-                .unwrap();
+            post.assert_async().await;
+            let task = task.lock().unwrap().as_ref().unwrap().clone();
             let outputs = task["outputs"].as_array().unwrap();
             if enabled {
                 let recording = outputs
@@ -1038,11 +1121,14 @@ insecure = true
                 let path = recording["path"].as_str().unwrap();
                 assert_eq!(recording["type"], "DIRECTORY");
                 assert_eq!(path, GUEST_USAGE_DIR);
+                // Some TES servers (e.g. Planetary) mount volumes and outputs
+                // separately, so a volume at the output path creates a pod with
+                // duplicate mount paths that fails to start.
                 assert!(
-                    task["volumes"]
+                    !task["volumes"]
                         .as_array()
                         .is_some_and(|volumes| volumes.iter().any(|volume| volume == path)),
-                    "recording needs a provisioned volume: {task}"
+                    "recording output must not also be a volume: {task}"
                 );
                 assert!(!path.starts_with(GUEST_WORK_DIR));
                 assert_eq!(
@@ -1115,5 +1201,264 @@ insecure = true
             std::fs::read_to_string(root.path().join(OUTPUTS_URL_FILE_NAME)).unwrap(),
             "s3://bucket/outputs/task-0-20260101-000000/\n"
         );
+    }
+
+    /// Tests that task outputs keep their guest layout in storage, so outputs
+    /// that share a parent directory remain colocated (openwdl/wdl#796).
+    #[test]
+    fn task_outputs_preserve_guest_layout() {
+        let outputs_url: Url = "s3://bucket/outputs/task-20260101-000000/".parse().unwrap();
+        let TaskOutputs {
+            outputs,
+            work_dir_url,
+            stdout_url,
+            stderr_url,
+        } = task_outputs(&outputs_url);
+
+        assert_eq!(outputs.len(), 3);
+        for output in &outputs {
+            let relative = output
+                .path()
+                .strip_prefix("/mnt/task/")
+                .expect("output should be under the task directory");
+            assert_eq!(
+                output.url(),
+                outputs_url.join(relative).unwrap().as_str(),
+                "output `{path}` was not stored at its guest-relative location",
+                path = output.path()
+            );
+        }
+
+        // The work directory must be stored as a whole rather than file by file
+        let work_dir = outputs
+            .iter()
+            .find(|o| o.path() == GUEST_WORK_DIR)
+            .expect("should output the work directory");
+        assert!(matches!(work_dir.ty(), OutputType::Directory));
+        assert_eq!(work_dir.url(), work_dir_url.as_str());
+
+        for (path, url) in [
+            (GUEST_STDOUT_PATH, &stdout_url),
+            (GUEST_STDERR_PATH, &stderr_url),
+        ] {
+            let output = outputs
+                .iter()
+                .find(|o| o.path() == path)
+                .expect("should have output");
+            assert!(matches!(output.ty(), OutputType::File));
+            assert_eq!(output.url(), url.as_str());
+        }
+    }
+
+    /// Tests TES preemption retry policies for combinations of the
+    /// `preemptible` hint and prior `request.preemptions`.
+    #[tokio::test]
+    async fn preemptible_retry_policies() {
+        use std::time::Duration;
+
+        use mockito::Matcher;
+
+        use crate::CancellationContext;
+        use crate::Events;
+        use crate::backend::tests::EvalContext;
+
+        struct Case {
+            label: &'static str,
+            preemptible_hint: Option<i64>,
+            prior_preemptions: u64,
+            // States returned by the mock TES server for each submission in
+            // order.
+            states: &'static [&'static str],
+            // Expected `resources.preemptible` flag on each TES submission.
+            expected_preemptible_flags: &'static [bool],
+            // Expected number of preemptions incurred by this execution.
+            expected_preemptions: u64,
+        }
+
+        let cases = [
+            Case {
+                label: "falls back to non-preemptible after reaching limit",
+                preemptible_hint: Some(2),
+                prior_preemptions: 0,
+                states: &["PREEMPTED", "PREEMPTED", "COMPLETE"],
+                expected_preemptible_flags: &[true, true, false],
+                expected_preemptions: 2,
+            },
+            Case {
+                label: "prior preemptions count toward fallback limit",
+                preemptible_hint: Some(2),
+                prior_preemptions: 1,
+                states: &["PREEMPTED", "COMPLETE"],
+                expected_preemptible_flags: &[true, false],
+                expected_preemptions: 1,
+            },
+            Case {
+                label: "already-exhausted preemption limit runs immediately on non-preemptible",
+                preemptible_hint: Some(2),
+                prior_preemptions: 2,
+                states: &["COMPLETE"],
+                expected_preemptible_flags: &[false],
+                expected_preemptions: 0,
+            },
+            Case {
+                label: "absent hint defaults to non-preemptible",
+                preemptible_hint: None,
+                prior_preemptions: 0,
+                states: &["COMPLETE"],
+                expected_preemptible_flags: &[false],
+                expected_preemptions: 0,
+            },
+        ];
+
+        futures::future::join_all(cases.into_iter().map(|case| async move {
+            let mut server = mockito::Server::new_async().await;
+            let address = server.url();
+            let observed_flags = Arc::new(Mutex::new(Vec::<bool>::new()));
+            let observed_flags_for_post = observed_flags.clone();
+            let task = Arc::new(Mutex::new(None));
+            let submissions = Arc::new(Mutex::new(0usize));
+            let states = case.states;
+
+            let task_for_post = task.clone();
+            let submissions_for_post = submissions.clone();
+            let post = server
+                .mock("POST", "/tasks")
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |request| {
+                    let mut created: serde_json::Value =
+                        serde_json::from_slice(request.body().unwrap()).unwrap();
+                    let flag = created["resources"]["preemptible"]
+                        .as_bool()
+                        .unwrap_or(false);
+                    observed_flags_for_post.lock().unwrap().push(flag);
+                    let mut submissions = submissions_for_post.lock().unwrap();
+                    let state = states.get(*submissions).copied().unwrap_or("COMPLETE");
+                    *submissions += 1;
+                    let id = format!("tes-preempt-{}", *submissions);
+                    created["id"] = id.clone().into();
+                    created["state"] = state.into();
+                    created["logs"] = serde_json::json!([{
+                        "logs": [{"exit_code": 0}],
+                        "outputs": [],
+                        "metadata": {},
+                    }]);
+                    *task_for_post.lock().unwrap() = Some(created);
+                    serde_json::json!({"id": id}).to_string().into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let task_for_list = task.clone();
+            let list = server
+                .mock("GET", "/tasks")
+                .match_query(Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |_| {
+                    let tasks: Vec<_> = task_for_list
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|task| serde_json::json!({"id": task["id"], "state": task["state"]}))
+                        .collect();
+                    serde_json::json!({"tasks": tasks}).to_string().into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let task_for_detail = task.clone();
+            let detail = server
+                .mock(
+                    "GET",
+                    Matcher::Regex(r"^/tasks/tes-preempt-[0-9]+$".to_string()),
+                )
+                .match_query(Matcher::Any)
+                .with_status(200)
+                .with_header("content-type", "application/json")
+                .with_body_from_request(move |_| {
+                    task_for_detail
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .to_string()
+                        .into_bytes()
+                })
+                .expect_at_least(1)
+                .create_async()
+                .await;
+
+            let config = toml_spanner::from_str::<Config>(&format!(
+                r#"
+backend = "tes"
+[backends.tes]
+type = "tes"
+service = "{address}"
+inputs = "{address}/inputs/"
+outputs = "{address}/outputs/"
+insecure = true
+interval = 1
+cgroup_usage = false
+"#
+            ))
+            .unwrap();
+            let backend = TesBackend::new(Arc::new(config)).await.unwrap();
+            let events = Events::default().with_engine(32);
+            let context = EvalContext::new(events, CancellationContext::default()).await;
+            let root = tempfile::tempdir().unwrap();
+            let hints = match case.preemptible_hint {
+                Some(limit) => Object::new([("preemptible".to_string(), limit.into())].into()),
+                None => Object::empty(),
+            };
+            let request = ExecuteTaskRequest {
+                context: &context,
+                name: "preempt-test",
+                command: "exit 0",
+                inputs: &TaskInputs::default(),
+                backend_inputs: &[],
+                requirements: &Object::empty(),
+                hints: &hints,
+                env: &Default::default(),
+                constraints: &TaskExecutionConstraints {
+                    sources: vec![ImageSource::Docker("test:latest".into())],
+                    cpu: 1.0,
+                    memory: 1024 * 1024 * 1024,
+                    gpu: Vec::new(),
+                    fpga: Vec::new(),
+                    disks: Default::default(),
+                },
+                base_dir: &EvaluationPath::from(root.path()),
+                attempt_dir: root.path(),
+                temp_dir: root.path(),
+                preemptions: case.prior_preemptions,
+            };
+
+            let outcome = tokio::time::timeout(Duration::from_secs(15), backend.execute(&request))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                *observed_flags.lock().unwrap(),
+                case.expected_preemptible_flags,
+                "case `{}` submitted unexpected `preemptible` flags",
+                case.label
+            );
+
+            let result = outcome
+                .unwrap_or_else(|e| panic!("case `{}` should succeed: {e:#}", case.label))
+                .expect("should not be canceled");
+            assert_eq!(
+                result.preemptions, case.expected_preemptions,
+                "{}",
+                case.label
+            );
+            post.assert_async().await;
+            list.assert_async().await;
+            detail.assert_async().await;
+        }))
+        .await;
     }
 }

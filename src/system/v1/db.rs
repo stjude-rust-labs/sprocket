@@ -4,6 +4,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::DateTime;
 use chrono::Utc;
 use serde_json::Value;
@@ -69,6 +71,56 @@ pub enum DatabaseError {
 /// Result type for database operations.
 pub type Result<T> = std::result::Result<T, DatabaseError>;
 
+/// A keyset pagination cursor.
+///
+/// A cursor marks the last record of a page. The next page starts with the
+/// first record that sorts after it. Records sort by `created_at`, then by
+/// the integer row ID to break ties between records created at the same time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    /// The `created_at` value of the last record, as the text stored in the
+    /// database.
+    ///
+    /// The cursor keeps the stored text instead of a parsed timestamp so
+    /// that comparisons in the database match its sort order exactly.
+    pub created_at: String,
+    /// The integer row ID of the last record.
+    pub id: i64,
+}
+
+impl Cursor {
+    /// Encodes the cursor as an opaque, URL-safe token.
+    pub fn encode(&self) -> String {
+        URL_SAFE_NO_PAD.encode(format!("{}:{}", self.id, self.created_at))
+    }
+
+    /// Decodes a token created by [`Cursor::encode`].
+    ///
+    /// Returns `None` if the token is not a valid cursor.
+    pub fn decode(token: &str) -> Option<Self> {
+        let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
+        let (id, created_at) = text.split_once(':')?;
+        if created_at.is_empty() {
+            return None;
+        }
+
+        Some(Self {
+            created_at: created_at.to_string(),
+            id: id.parse().ok()?,
+        })
+    }
+}
+
+/// A page of database records.
+#[derive(Debug)]
+pub struct ListPage<T> {
+    /// The records in the page.
+    pub records: Vec<T>,
+    /// The cursor for the next page, if there are more records.
+    pub next: Option<Cursor>,
+}
+
 /// A page of database records and the total number of matching records.
 #[derive(Debug)]
 pub struct ReadPage<T> {
@@ -76,13 +128,19 @@ pub struct ReadPage<T> {
     pub records: Vec<T>,
     /// The total number of matching records before pagination.
     pub total: i64,
+    /// The cursor for the next page, if there are more records.
+    pub next: Option<Cursor>,
 }
 
-/// Returns a total that is no smaller than the end of the returned page.
-fn page_total<T>(records: &[T], total: i64, offset: Option<i64>) -> i64 {
-    let record_count = i64::try_from(records.len()).unwrap_or(i64::MAX);
-    let page_end = offset.unwrap_or_default().saturating_add(record_count);
-    total.max(page_end)
+impl<T> ReadPage<T> {
+    /// Creates a page from a list page and a total count.
+    fn new(page: ListPage<T>, total: i64) -> Self {
+        Self {
+            records: page.records,
+            total,
+            next: page.next,
+        }
+    }
 }
 
 /// Retry limit for transient SQLite lock errors.
@@ -329,7 +387,11 @@ pub trait Database: Send + Sync {
     }
 
     /// List sessions.
-    async fn list_sessions(&self, limit: Option<i64>, offset: Option<i64>) -> Result<Vec<Session>>;
+    async fn list_sessions(
+        &self,
+        limit: Option<i64>,
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Session>>;
 
     /// Count total sessions.
     async fn count_sessions(&self) -> Result<i64>;
@@ -338,12 +400,11 @@ pub trait Database: Send + Sync {
     async fn read_sessions(
         &self,
         limit: Option<i64>,
-        offset: Option<i64>,
+        after: Option<&Cursor>,
     ) -> Result<ReadPage<Session>> {
-        let (records, total) =
-            tokio::try_join!(self.list_sessions(limit, offset), self.count_sessions())?;
-        let total = page_total(&records, total, offset);
-        Ok(ReadPage { records, total })
+        let (page, total) =
+            tokio::try_join!(self.list_sessions(limit, after), self.count_sessions())?;
+        Ok(ReadPage::new(page, total))
     }
 
     /// Create a new run.
@@ -442,8 +503,8 @@ pub trait Database: Send + Sync {
         &self,
         status: Option<RunStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<Run>>;
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Run>>;
 
     /// Count runs with optional filtering.
     async fn count_runs(&self, status: Option<RunStatus>) -> Result<i64>;
@@ -453,14 +514,13 @@ pub trait Database: Send + Sync {
         &self,
         status: Option<RunStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
+        after: Option<&Cursor>,
     ) -> Result<ReadPage<Run>> {
-        let (records, total) = tokio::try_join!(
-            self.list_runs(status, limit, offset),
+        let (page, total) = tokio::try_join!(
+            self.list_runs(status, limit, after),
             self.count_runs(status)
         )?;
-        let total = page_total(&records, total, offset);
-        Ok(ReadPage { records, total })
+        Ok(ReadPage::new(page, total))
     }
 
     /// List runs by session ID.
@@ -620,8 +680,8 @@ pub trait Database: Send + Sync {
         run_id: Option<Uuid>,
         status: Option<TaskStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<Task>>;
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Task>>;
 
     /// Count total tasks with optional filters.
     async fn count_tasks(&self, run_id: Option<Uuid>, status: Option<TaskStatus>) -> Result<i64>;
@@ -632,14 +692,13 @@ pub trait Database: Send + Sync {
         run_id: Option<Uuid>,
         status: Option<TaskStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
+        after: Option<&Cursor>,
     ) -> Result<ReadPage<Task>> {
-        let (records, total) = tokio::try_join!(
-            self.list_tasks(run_id, status, limit, offset),
+        let (page, total) = tokio::try_join!(
+            self.list_tasks(run_id, status, limit, after),
             self.count_tasks(run_id, status)
         )?;
-        let total = page_total(&records, total, offset);
-        Ok(ReadPage { records, total })
+        Ok(ReadPage::new(page, total))
     }
 
     /// Count the tasks of a run grouped by status.
@@ -657,13 +716,15 @@ pub trait Database: Send + Sync {
     -> Result<()>;
 
     /// Get task logs with pagination and optional source filter.
+    ///
+    /// Logs are returned oldest first.
     async fn get_task_logs(
         &self,
         task_name: &str,
         source: Option<LogSource>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<TaskLog>>;
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<TaskLog>>;
 
     /// Count task logs with optional source filter.
     async fn count_task_logs(&self, task_name: &str, source: Option<LogSource>) -> Result<i64>;
@@ -674,15 +735,14 @@ pub trait Database: Send + Sync {
         task_name: &str,
         source: Option<LogSource>,
         limit: Option<i64>,
-        offset: Option<i64>,
+        after: Option<&Cursor>,
     ) -> Result<ReadPage<TaskLog>> {
         self.read_task(task_name).await?;
-        let (records, total) = tokio::try_join!(
-            self.get_task_logs(task_name, source, limit, offset),
+        let (page, total) = tokio::try_join!(
+            self.get_task_logs(task_name, source, limit, after),
             self.count_task_logs(task_name, source)
         )?;
-        let total = page_total(&records, total, offset);
-        Ok(ReadPage { records, total })
+        Ok(ReadPage::new(page, total))
     }
 
     /// Applies buffered task writes in order.
@@ -862,4 +922,39 @@ pub trait Database: Send + Sync {
     /// would appear to be canceling forever.
     #[must_use = "the return value indicates whether a run was updated"]
     async fn mark_run_canceling(&self, id: Uuid) -> Result<bool>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_round_trips() {
+        let cursor = Cursor {
+            created_at: "2026-12-07T10:00:00.123456+00:00".to_string(),
+            id: 42,
+        };
+        let token = cursor.encode();
+        assert!(
+            token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        );
+        assert_eq!(Cursor::decode(&token), Some(cursor));
+    }
+
+    #[test]
+    fn cursor_rejects_invalid_tokens() {
+        // Not base64.
+        assert_eq!(Cursor::decode("not a token!"), None);
+        // No separator.
+        assert_eq!(Cursor::decode(&URL_SAFE_NO_PAD.encode("42")), None);
+        // Non-integer ID.
+        assert_eq!(
+            Cursor::decode(&URL_SAFE_NO_PAD.encode("x:2026-12-07 10:00:00")),
+            None
+        );
+        // Empty timestamp.
+        assert_eq!(Cursor::decode(&URL_SAFE_NO_PAD.encode("42:")), None);
+    }
 }

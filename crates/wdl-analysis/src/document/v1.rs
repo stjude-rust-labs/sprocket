@@ -42,6 +42,7 @@ use wdl_ast::v1::StringPart;
 use wdl_ast::v1::StructDefinition;
 use wdl_ast::v1::TaskDefinition;
 use wdl_ast::v1::TypeRef;
+use wdl_ast::v1::ValidationBlock;
 use wdl_ast::v1::WorkflowDefinition;
 use wdl_ast::version::V1;
 use wdl_grammar::SyntaxKind;
@@ -118,6 +119,8 @@ use crate::diagnostics::unused_call;
 use crate::diagnostics::unused_declaration;
 use crate::diagnostics::unused_import;
 use crate::diagnostics::unused_input;
+use crate::diagnostics::validation_condition_mismatch;
+use crate::diagnostics::validation_message_mismatch;
 use crate::diagnostics::wildcard_import_conflict;
 use crate::document::EnumRef;
 use crate::document::Name;
@@ -229,12 +232,19 @@ pub(crate) fn populate_document(
             document
                 .analysis_diagnostics
                 .extend(existing_cache.diagnostics());
-            document.cache = existing_cache;
+            if existing_cache.has_stale_import_documents(graph) {
+                let mut cache = Arc::unwrap_or_clone(existing_cache);
+                cache.refresh_import_documents(graph);
+                document.cache = Arc::new(cache);
+            } else {
+                document.cache = existing_cache;
+            }
             return;
         }
 
         cache = Arc::unwrap_or_clone(existing_cache);
         cache.invalidate(&ast_items, edits, to_remove);
+        cache.refresh_import_documents(graph);
     }
 
     let dirty_items: Vec<_> = cache.dirty(&ast_items).collect();
@@ -549,7 +559,10 @@ fn add_namespace(
                     offset: s.offset(),
                     node: s.node().clone(),
                     span,
-                    document: imported_doc.clone(),
+                    document: match s {
+                        StructRef::Local(_) => imported_doc.clone(),
+                        StructRef::Imported(s) => s.document().clone(),
+                    },
                     ty: s.ty().cloned(),
                 });
             }
@@ -611,7 +624,10 @@ fn add_namespace(
                     local_name: aliased_name.to_string(),
                     span,
                     node: e.node().clone(),
-                    document: imported_doc.clone(),
+                    document: match e {
+                        EnumRef::Local(_) => imported_doc.clone(),
+                        EnumRef::Imported(e) => e.document().clone(),
+                    },
                     ty: e.ty().cloned(),
                     offset: e.offset(),
                 });
@@ -703,7 +719,7 @@ fn add_wildcard_import(
     let span = import_statement.source().span();
 
     let mut diagnostics = document.analysis_diagnostics.child();
-    let mut import = MergingImport::default();
+    let mut import = MergingImport::new(imported_doc.clone());
 
     import_structs(
         cache,
@@ -720,7 +736,21 @@ fn add_wildcard_import(
                 span,
                 document: imported_doc.clone(),
                 ty: s.ty().cloned(),
-            }),
+            })
+            .chain(
+                imported_doc
+                    .data
+                    .cache
+                    .imported_structs()
+                    .map(|(_, s)| ImportedStruct {
+                        local_name: s.local_name.clone(),
+                        offset: s.offset,
+                        node: s.node.clone(),
+                        span,
+                        document: s.document.clone(),
+                        ty: s.ty().cloned(),
+                    }),
+            ),
         span,
         wildcard_import_conflict,
     );
@@ -740,7 +770,21 @@ fn add_wildcard_import(
                 span,
                 document: imported_doc.clone(),
                 ty: e.ty().cloned(),
-            }),
+            })
+            .chain(
+                imported_doc
+                    .data
+                    .cache
+                    .imported_enums()
+                    .map(|(_, e)| ImportedEnum {
+                        local_name: e.local_name.clone(),
+                        offset: e.offset,
+                        node: e.node.clone(),
+                        span,
+                        document: e.document.clone(),
+                        ty: e.ty().cloned(),
+                    }),
+            ),
         span,
         wildcard_import_conflict,
     );
@@ -767,7 +811,7 @@ fn add_wildcard_import(
                     .cache
                     .imported_tasks()
                     .map(|(_, task)| ImportedTask {
-                        local_name: task.name.clone(),
+                        local_name: task.local_name.clone(),
                         name: task.name.clone(),
                         span,
                         document: task.document.clone(),
@@ -779,25 +823,35 @@ fn add_wildcard_import(
         wildcard_import_conflict,
     );
 
-    for (name, source_doc, inputs, outputs) in imported_doc
+    for (local_name, name, source_doc, inputs, outputs) in imported_doc
         .data
         .cache
         .local_workflows()
-        .map(|(_idx, _hash, w)| (w.name.as_str(), imported_doc.clone(), &w.inputs, &w.outputs))
-        .chain(
-            imported_doc
-                .data
-                .cache
-                .imported_workflows()
-                .map(|(_, w)| (w.name.as_str(), w.document.clone(), &w.inputs, &w.outputs)),
-        )
+        .map(|(_idx, _hash, w)| {
+            (
+                w.name.as_str(),
+                w.name.as_str(),
+                imported_doc.clone(),
+                &w.inputs,
+                &w.outputs,
+            )
+        })
+        .chain(imported_doc.data.cache.imported_workflows().map(|(_, w)| {
+            (
+                w.local_name.as_str(),
+                w.name.as_str(),
+                w.document.clone(),
+                &w.inputs,
+                &w.outputs,
+            )
+        }))
     {
         insert_imported_workflow(
             cache,
             &mut diagnostics,
             &mut import.imported_workflows,
             ImportedWorkflow {
-                local_name: name.to_string(),
+                local_name: local_name.to_string(),
                 name: name.to_string(),
                 span,
                 document: source_doc,
@@ -851,7 +905,7 @@ fn add_selected_import(
     };
 
     let mut diagnostics = document.analysis_diagnostics.child();
-    let mut import = MergingImport::default();
+    let mut import = MergingImport::new(imported_doc.clone());
 
     for member in members.members() {
         let member_name = member.name();
@@ -1349,41 +1403,29 @@ fn convert_ast_type(
 
     impl TypeNameResolver for Resolver<'_> {
         fn resolve(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
-            if let Some((ty, dependency, uri)) = self.cache.struct_by_name(name).map(|(hash, s)| {
-                (
-                    s.ty().cloned().unwrap_or(Type::Union),
-                    hash,
-                    s.source().clone(),
-                )
-            }) {
+            if let Some((ty, dependency)) = self
+                .cache
+                .struct_by_name(name)
+                .map(|(hash, s)| (s.ty().cloned().unwrap_or(Type::Union), hash))
+            {
                 if let Some(dependent) = self.dependent {
                     self.cache.add_dependency(dependent, dependency);
                 }
 
-                if let Some(uri) = uri
-                    && let Some(resolved) = self.cache.namespaces_mut().find(|n| n.source() == uri)
-                {
-                    resolved.used = true;
-                }
+                self.cache.mark_namespace_used(&dependency);
                 return Ok(ty);
             }
 
-            if let Some((ty, dependency, uri)) = self.cache.enum_by_name(name).map(|(hash, e)| {
-                (
-                    e.ty().cloned().unwrap_or(Type::Union),
-                    hash,
-                    e.source().clone(),
-                )
-            }) {
+            if let Some((ty, dependency)) = self
+                .cache
+                .enum_by_name(name)
+                .map(|(hash, e)| (e.ty().cloned().unwrap_or(Type::Union), hash))
+            {
                 if let Some(dependent) = self.dependent {
                     self.cache.add_dependency(dependent, dependency);
                 }
 
-                if let Some(uri) = uri
-                    && let Some(resolved) = self.cache.namespaces_mut().find(|n| n.source() == uri)
-                {
-                    resolved.used = true;
-                }
+                self.cache.mark_namespace_used(&dependency);
                 return Ok(ty);
             }
 
@@ -1802,6 +1844,39 @@ fn add_task(
                     evaluator.evaluate_hints_item(&item.name(), &item.expr())
                 }
             }
+            TaskGraphNode::InputValidation(block) => {
+                type_check_validation_block(
+                    cache,
+                    &mut diagnostics,
+                    config,
+                    document,
+                    ScopeRef::new(&task.scopes, ScopeIndex(0)),
+                    &block,
+                );
+            }
+            TaskGraphNode::OutputValidation(block) => {
+                let scope_index = *output_scope.get_or_insert_with(|| {
+                    create_section_scope(
+                        document.version,
+                        &mut task.scopes,
+                        &name,
+                        definition
+                            .output()
+                            .expect("should have output section")
+                            .braced_scope_span(false)
+                            .expect("should have braced scope span"),
+                        HiddenType::TaskPostEvaluation,
+                    )
+                });
+                type_check_validation_block(
+                    cache,
+                    &mut diagnostics,
+                    config,
+                    document,
+                    ScopeRef::new(&task.scopes, scope_index),
+                    &block,
+                );
+            }
         }
     }
 
@@ -1818,6 +1893,50 @@ fn add_task(
         },
         diagnostics,
     ));
+}
+
+/// Type checks the clauses of a validation block.
+///
+/// Each clause's condition must be coercible to `Boolean` and each clause's
+/// message must be coercible to `String`.
+fn type_check_validation_block(
+    cache: &mut AnalysisCache,
+    diagnostics: &mut Diagnostics,
+    config: &Config,
+    document: &mut DocumentData,
+    scope: ScopeRef<'_>,
+    block: &ValidationBlock,
+) {
+    for clause in block.clauses() {
+        // Note: a clause that failed to parse may be missing expressions
+        let mut exprs = Expr::children(clause.inner());
+        let condition = exprs.next();
+        let message = exprs.next();
+
+        let mut context =
+            EvaluationContext::new(cache, diagnostics, document, scope, config.clone());
+        let mut evaluator = ExprTypeEvaluator::new(&mut context);
+        let condition = condition.map(|expr| {
+            let ty = evaluator.evaluate_expr(&expr).unwrap_or(Type::Union);
+            (ty, expr.span())
+        });
+        let message = message.map(|expr| {
+            let ty = evaluator.evaluate_expr(&expr).unwrap_or(Type::Union);
+            (ty, expr.span())
+        });
+
+        if let Some((ty, span)) = condition
+            && !ty.is_coercible_to(&PrimitiveType::Boolean.into())
+        {
+            diagnostics.add(validation_condition_mismatch(&ty, span));
+        }
+
+        if let Some((ty, span)) = message
+            && !ty.is_coercible_to(&PrimitiveType::String.into())
+        {
+            diagnostics.add(validation_message_mismatch(&ty, span));
+        }
+    }
 }
 
 /// Adds a declaration to a scope.
@@ -2236,6 +2355,39 @@ fn populate_workflow(
                         visibility: *visibility,
                     });
                 }
+            }
+            WorkflowGraphNode::InputValidation(block) => {
+                type_check_validation_block(
+                    cache,
+                    &mut diagnostics,
+                    config,
+                    document,
+                    ScopeRef::new(&scopes, ScopeIndex(0)),
+                    &block,
+                );
+            }
+            WorkflowGraphNode::OutputValidation(block) => {
+                let scope_index = *output_scope.get_or_insert_with(|| {
+                    add_scope(
+                        &mut scopes,
+                        Scope::new(
+                            Some(ScopeIndex(0)),
+                            workflow_def
+                                .output()
+                                .expect("should have output section")
+                                .braced_scope_span(false)
+                                .expect("should have braced scope span"),
+                        ),
+                    )
+                });
+                type_check_validation_block(
+                    cache,
+                    &mut diagnostics,
+                    config,
+                    document,
+                    ScopeRef::new(&scopes, scope_index),
+                    &block,
+                );
             }
         }
     }
@@ -2694,10 +2846,7 @@ fn resolve_import<'a>(
             // A symbolic import in a pre-1.4 document is already rejected
             // during validation (see `validation::version`), so when the
             // feature is not enabled here the import is silently skipped.
-            if !importer_node
-                .parse_state()
-                .symbolic_imports_enabled(graph.config())
-            {
+            if !importer_node.parse_state().symbolic_imports_enabled() {
                 return Err(None);
             }
 
@@ -2808,41 +2957,29 @@ fn populate_types(cache: &mut AnalysisCache, document: &mut DocumentData) {
 
     impl TypeNameResolver for Resolver<'_> {
         fn resolve(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
-            if let Some((ty, dependency, uri)) = self.cache.struct_by_name(name).map(|(hash, s)| {
-                (
-                    s.ty().cloned().unwrap_or(Type::Union),
-                    hash,
-                    s.source().clone(),
-                )
-            }) {
+            if let Some((ty, dependency)) = self
+                .cache
+                .struct_by_name(name)
+                .map(|(hash, s)| (s.ty().cloned().unwrap_or(Type::Union), hash))
+            {
                 if let Some(dependent) = self.dependent {
                     self.cache.add_dependency(dependent, dependency);
                 }
 
-                if let Some(uri) = uri
-                    && let Some(resolved) = self.cache.namespaces_mut().find(|n| n.source() == uri)
-                {
-                    resolved.used = true;
-                }
+                self.cache.mark_namespace_used(&dependency);
                 return Ok(ty);
             }
 
-            if let Some((ty, dependency, uri)) = self.cache.enum_by_name(name).map(|(hash, e)| {
-                (
-                    e.ty().cloned().unwrap_or(Type::Union),
-                    hash,
-                    e.source().clone(),
-                )
-            }) {
+            if let Some((ty, dependency)) = self
+                .cache
+                .enum_by_name(name)
+                .map(|(hash, e)| (e.ty().cloned().unwrap_or(Type::Union), hash))
+            {
                 if let Some(dependent) = self.dependent {
                     self.cache.add_dependency(dependent, dependency);
                 }
 
-                if let Some(uri) = uri
-                    && let Some(resolved) = self.cache.namespaces_mut().find(|n| n.source() == uri)
-                {
-                    resolved.used = true;
-                }
+                self.cache.mark_namespace_used(&dependency);
                 return Ok(ty);
             }
 
@@ -3278,11 +3415,12 @@ impl crate::types::v1::EvaluationContext for EvaluationContext<'_> {
 
         // If the name is a reference to a struct, return it as a
         // [`Type::TypeNameRef`].
-        if let Some(s) = self
+        if let Some((hash, s)) = self
             .cache
             .struct_by_name(name)
-            .and_then(|(_hash, s)| s.ty().cloned())
+            .and_then(|(hash, s)| Some((hash, s.ty().cloned()?)))
         {
+            self.cache.mark_namespace_used(&hash);
             return Some(
                 TypeNameRef::new(
                     name,
@@ -3297,11 +3435,12 @@ impl crate::types::v1::EvaluationContext for EvaluationContext<'_> {
 
         // If the name is a reference to an enum, return it as a
         // [`Type::TypeNameRef`].
-        if let Some(e) = self
+        if let Some((hash, e)) = self
             .cache
             .enum_by_name(name)
-            .and_then(|(_hash, e)| e.ty().cloned())
+            .and_then(|(hash, e)| Some((hash, e.ty().cloned()?)))
         {
+            self.cache.mark_namespace_used(&hash);
             return Some(
                 TypeNameRef::new(
                     name,
@@ -3315,31 +3454,21 @@ impl crate::types::v1::EvaluationContext for EvaluationContext<'_> {
     }
 
     fn resolve_type_name(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
-        if let Some((ty, uri)) = self
+        if let Some((ty, dependency)) = self
             .cache
             .struct_by_name(name)
-            .map(|(_hash, s)| (s.ty().expect("struct should have type").clone(), s.source()))
+            .map(|(hash, s)| (s.ty().cloned().unwrap_or(Type::Union), hash))
         {
-            if let Some(uri) = uri
-                && let Some(resolved) = self.cache.namespaces_mut().find(|n| n.source() == uri)
-            {
-                resolved.used = true;
-            }
-
+            self.cache.mark_namespace_used(&dependency);
             return Ok(ty);
         }
 
-        if let Some((ty, uri)) = self
+        if let Some((ty, dependency)) = self
             .cache
             .enum_by_name(name)
-            .map(|(_hash, e)| (e.ty().expect("enum should have type").clone(), e.source()))
+            .map(|(hash, e)| (e.ty().cloned().unwrap_or(Type::Union), hash))
         {
-            if let Some(uri) = uri
-                && let Some(resolved) = self.cache.namespaces_mut().find(|n| n.source() == uri)
-            {
-                resolved.used = true;
-            }
-
+            self.cache.mark_namespace_used(&dependency);
             return Ok(ty);
         }
 
@@ -3504,17 +3633,20 @@ mod tests {
         // if (...) {
         //   Int bad = 1
         // } else {
-        //   String bad = "baz"
+        //   Boolean bad = true
         // }
         //
         // `bad` will return an error, as there is no common type between a
-        // `String` and an `Int`.
+        // `Boolean` and an `Int`.
         let bad_scopes = vec![
             example_scope(vec![(
                 "bad",
                 Type::Primitive(PrimitiveType::Integer, false),
             )]),
-            example_scope(vec![("bad", Type::Primitive(PrimitiveType::String, false))]),
+            example_scope(vec![(
+                "bad",
+                Type::Primitive(PrimitiveType::Boolean, false),
+            )]),
         ];
 
         let mut scope_union = ScopeUnion::new();
