@@ -287,13 +287,10 @@ pub fn completion(
                     SyntaxKind::InputSectionNode | SyntaxKind::OutputSectionNode => {
                         // Only suggest a `validation` block when directly
                         // within the section (e.g. not within a declaration)
-                        if node == parent
+                        if is_directly_within_section(&parent, &node)
                             && document.version() >= Some(SupportedVersion::V1(V1::Four))
                         {
-                            add_keyword_completions(
-                                &TokenSet::new(&[Token::ValidationKeyword as u8]),
-                                &mut items,
-                            );
+                            add_validation_block_completion(&mut items);
                         }
 
                         current = node.parent();
@@ -360,6 +357,44 @@ fn add_keyword_completions(token_set: &TokenSet, items: &mut Vec<CompletionItem>
             ..Default::default()
         }
     }))
+}
+
+/// Returns whether the cursor sits directly within `section` rather than inside
+/// one of its declarations.
+///
+/// `parent` is the node holding the token at the cursor. On whitespace that is
+/// the section itself, but a partially typed identifier parses as a type
+/// reference, so `input { valida }` gives a `TypeRefNode` whose parent is the
+/// section:
+///
+/// ```text
+/// InputSectionNode
+///   InputKeyword "input"
+///   OpenBrace "{"
+///   TypeRefNode
+///     Ident "valida"
+/// ```
+///
+/// A declaration such as `Int a` nests deeper than that, so it is still
+/// excluded.
+fn is_directly_within_section(parent: &SyntaxNode, section: &SyntaxNode) -> bool {
+    parent == section
+        || (parent.kind() == SyntaxKind::TypeRefNode && parent.parent().as_ref() == Some(section))
+}
+
+/// Adds a snippet completion for an empty `validation` block.
+///
+/// The caller is responsible for checking that the cursor is directly within
+/// an `input` or `output` section of a WDL 1.4 document.
+fn add_validation_block_completion(items: &mut Vec<CompletionItem>) {
+    items.push(CompletionItem {
+        label: "validation".to_string(),
+        kind: Some(CompletionItemKind::SNIPPET),
+        detail: Some("Create a new `validation` block".to_string()),
+        insert_text_format: Some(InsertTextFormat::SNIPPET),
+        insert_text: Some(snippets::VALIDATION_BLOCK_SNIPPET.to_string()),
+        ..Default::default()
+    });
 }
 
 /// Adds completions for member access expressions.

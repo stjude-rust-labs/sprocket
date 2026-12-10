@@ -45,6 +45,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+* Completing `validation` in a WDL 1.4 `input` or `output` section now inserts a block snippet with
+  condition and message placeholders instead of just the keyword
+  ([#1480](https://github.com/stjude-rust-labs/sprocket/pull/1480)).
 * WDL v1.4 is now enabled by default; the `wdl_1_4` feature flag is deprecated and will emit a
   warning if explicitly set to `false`
   ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
