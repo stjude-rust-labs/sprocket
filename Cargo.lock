@@ -5541,6 +5541,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "serde_yaml_ng",
+ "tokio",
  "wdl-analysis",
  "wdl-ast",
  "wdl-engine",
