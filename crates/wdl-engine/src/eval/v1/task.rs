@@ -2736,7 +2736,6 @@ mod tests {
     use crate::config::FailureMode;
     use crate::config::LocalBackendConfig;
     use crate::config::RetryConfig;
-    use crate::config::TaskConfig;
     use crate::eval::EvaluatedTask;
     use crate::http::tests::NotImplementedHttpClient;
     use crate::resubmit_task_name;
@@ -2829,9 +2828,9 @@ mod tests {
         }
     }
 
-    /// Creates a configuration for testing with the given mode and root test
-    /// directory.
-    fn create_config(mode: CallCachingMode, root_dir: &Path) -> EvaluationConfig {
+    /// Creates a docker configuration for testing with the given mode and root
+    /// test directory.
+    fn docker_config(root_dir: &Path, mode: CallCachingMode) -> EvaluationConfig {
         EvaluationConfig {
             engine: EngineConfig {
                 task: crate::config::TaskConfig {
@@ -2965,16 +2964,8 @@ task test {{
 "#
             );
             let root_dir = tempdir().expect("failed to create temporary directory");
-            let config = EvaluationConfig {
-                engine: EngineConfig {
-                    task: TaskConfig {
-                        retries,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let mut config = docker_config(root_dir.path(), CallCachingMode::default());
+            config.engine.task.retries = retries;
 
             let (evaluated, events) =
                 evaluate_task_with_events(config, root_dir.path(), &source).await;
@@ -3849,7 +3840,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::Off, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::Off);
         let evaluated = evaluate_task(config, root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -3890,7 +3881,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -3959,7 +3950,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -4020,7 +4011,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::Explicit, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::Explicit);
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -4087,7 +4078,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::Explicit, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::Explicit);
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -4154,7 +4145,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -4220,7 +4211,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -4297,7 +4288,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
@@ -4375,8 +4366,6 @@ task test {
     }
 
     command <<<
-        >&2 pwd
-        >&2 ls -l
         cat '~{excluded}'
     >>>
 
@@ -4410,21 +4399,11 @@ task test {
         fs::write(root_dir.path().join("foo.txt"), "hello world!").unwrap();
         fs::write(root_dir.path().join("bar.txt"), "different!").unwrap();
 
-        let config = EvaluationConfig {
-            engine: EngineConfig {
-                task: crate::config::TaskConfig {
-                    cache: CallCachingMode::On,
-                    cache_dir: root_dir.path().join("cache"),
-                    excluded_cache_inputs: vec!["excluded".into()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            backend: LocalBackendConfig::default().into(),
-        };
+        let mut config = docker_config(root_dir.path(), CallCachingMode::On);
+        config.engine.task.excluded_cache_inputs = vec!["excluded".into()];
 
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
-        // dbg!(&evaluated);
+        dbg!(&evaluated);
         assert!(!evaluated.cached());
         assert_eq!(evaluated.exit_code(), 0);
         assert_eq!(
@@ -4534,23 +4513,13 @@ task test {
         let root_dir = tempdir().expect("failed to create temporary directory");
         fs::write(root_dir.path().join("foo.txt"), "hello world!").unwrap();
 
-        let config = EvaluationConfig {
-            engine: EngineConfig {
-                task: crate::config::TaskConfig {
-                    cache: CallCachingMode::On,
-                    cache_dir: root_dir.path().join("cache"),
-                    excluded_cache_inputs: vec!["excluded".into()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            backend: LocalBackendConfig::default().into(),
-        };
+        let mut config = docker_config(root_dir.path(), CallCachingMode::On);
+        config.engine.task.excluded_cache_inputs = vec!["excluded".into()];
 
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
         assert!(!evaluated.cached());
-        // dbg!(&evaluated);
         assert_eq!(evaluated.exit_code(), 0);
+        // dbg!(&evaluated);
         assert_eq!(
             fs::read_to_string(evaluated.stdout().as_file().unwrap().as_str())
                 .unwrap()
@@ -4638,7 +4607,7 @@ task test {
 "#;
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
 
         // Evaluate the task; it should succeed due to the retry logic
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
@@ -4958,7 +4927,7 @@ task test {
                 .to_string(),
         ] {
             let root_dir = tempdir().expect("failed to create temporary directory");
-            let config = create_config(CallCachingMode::On, root_dir.path());
+            let config = docker_config(root_dir.path(), CallCachingMode::On);
             let source = SOURCE.replace("DIRECTORY", &directory);
             let evaluated = evaluate_task(config, root_dir.path(), &source).await;
             assert_eq!(evaluated.exit_code(), 0);
@@ -5034,7 +5003,7 @@ task test {
         std::os::unix::fs::symlink("missing", data_dir.path().join("broken")).unwrap();
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
         let source = SOURCE.replace("DIRECTORY", data_dir.path().to_str().unwrap());
         let evaluated = evaluate_task(config, root_dir.path(), &source).await;
         assert_eq!(evaluated.exit_code(), 0);
@@ -5130,7 +5099,7 @@ task test {
         fs::write(data_dir.path().join("b.txt"), "input b").unwrap();
 
         let root_dir = tempdir().expect("failed to create temporary directory");
-        let config = create_config(CallCachingMode::On, root_dir.path());
+        let config = docker_config(root_dir.path(), CallCachingMode::On);
         let source = SOURCE.replace("DATA", data_dir.path().to_str().unwrap());
 
         for cached in [false, true] {

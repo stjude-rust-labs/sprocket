@@ -1,0 +1,5 @@
+warning: unknown configuration field `run.backends`
+  ┌─ sprocket.toml:1:6
+  │
+1 │ [run.backends.default]
+  │      ^^^^^^^^ unexpected key

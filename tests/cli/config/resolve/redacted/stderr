@@ -1,0 +1,5 @@
+error: failed to deserialize configuration file `sprocket.toml`
+   ┌─ sprocket.toml:50:9
+   │
+50 │ [server.engine.backends.first]
+   │         ^^^^^^ expected a string

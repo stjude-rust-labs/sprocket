@@ -148,7 +148,7 @@ pub fn base_configs() -> Result<HashMap<String, String>, anyhow::Error> {
     let mut configs = HashMap::from([(
         "local".to_string(),
         r#"
-[backends.default]
+[backend]
 type = "local"
 "#
         .into(),
@@ -161,7 +161,7 @@ type = "local"
     configs.insert(
         "docker".to_string(),
         r#"
-[backends.default]
+[backend]
 type = "docker"
 "#
         .into(),

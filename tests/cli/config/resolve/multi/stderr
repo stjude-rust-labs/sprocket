@@ -1,0 +1,17 @@
+warning: unknown configuration field `run.backends`
+  ┌─ first.toml:4:6
+  │
+4 │ [run.backends.first]
+  │      ^^^^^^^^ unexpected key
+
+warning: unknown configuration field `run.backends`
+  ┌─ second.toml:4:6
+  │
+4 │ [run.backends.second]
+  │      ^^^^^^^^ unexpected key
+
+warning: unknown configuration field `run.backends`
+  ┌─ third.toml:4:6
+  │
+4 │ [run.backends.default]
+  │      ^^^^^^^^ unexpected key

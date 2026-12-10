@@ -2094,7 +2094,6 @@ type = "snake_case"
             table: &mut Table<'a>,
             arena: &'a Arena,
             skip: bool,
-            is_backend_table: bool,
             count: &mut usize,
         ) {
             if !skip {
@@ -2104,8 +2103,8 @@ type = "snake_case"
 
             for entry in table.entries_mut() {
                 // Special case since values in
-                // `run.backends`/`server.engine.backends` are tagged
-                if is_backend_table {
+                // `backends` are tagged
+                if entry.0.name == "backends" {
                     for variant in ["local", "docker", "tes", "lsf_apptainer", "slurm_apptainer"] {
                         // Update the list above when extending this
                         match BackendConfig::default() {
@@ -2115,11 +2114,9 @@ type = "snake_case"
                             | BackendConfig::LsfApptainer { .. }
                             | BackendConfig::SlurmApptainer { .. } => {}
                         }
-
                         let ValueMut::Table(table) = entry.1.value_mut() else {
                             panic!("should be a table");
                         };
-
                         let mut backend_config = Table::new();
                         backend_config.insert(Key::new("type"), Item::string(variant), arena);
 
@@ -2143,11 +2140,18 @@ type = "snake_case"
                             );
                         }
 
-                        populate_table(&mut backend_config, arena, false, false, count);
+                        populate_table(&mut backend_config, arena, false, count);
 
                         table.insert(Key::new(variant), backend_config.into_item(), arena);
                     }
-
+                    continue;
+                } else if entry.0.name == "engines" {
+                    let ValueMut::Table(table) = entry.1.value_mut() else {
+                        panic!("should be a table");
+                    };
+                    let mut engine_config = Table::new();
+                    populate_table(&mut engine_config, arena, false, count);
+                    table.insert(Key::new("my-engine"), engine_config.into_item(), arena);
                     continue;
                 }
 
@@ -2155,7 +2159,7 @@ type = "snake_case"
                     continue;
                 };
 
-                populate_table(table, arena, false, entry.0.name == "backends", count);
+                populate_table(table, arena, false, count);
             }
         }
 
@@ -2171,7 +2175,7 @@ type = "snake_case"
         };
 
         let mut unknown_entry_count = 0;
-        populate_table(table, &arena, true, false, &mut unknown_entry_count);
+        populate_table(table, &arena, true, &mut unknown_entry_count);
 
         let new_config_str = toml_spanner::to_string(&toml_item)?;
         std::fs::write(&config_path, &new_config_str)?;

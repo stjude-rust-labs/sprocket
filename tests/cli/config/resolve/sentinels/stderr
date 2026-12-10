@@ -1,0 +1,11 @@
+warning: unknown configuration field `run.http`
+  ┌─ sentinels.toml:8:6
+  │
+8 │ [run.http]
+  │      ^^^^ unexpected key
+
+warning: unknown configuration field `run.task`
+   ┌─ sentinels.toml:12:6
+   │
+12 │ [run.task]
+   │      ^^^^ unexpected key
