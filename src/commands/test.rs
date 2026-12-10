@@ -750,6 +750,7 @@ impl StatusBar {
 
 struct Runner {
     root: PathBuf,
+    workspace: PathBuf,
     fixtures: Arc<EvaluationPath>,
     executables: Option<HashMap<String, PathBuf>>,
     engine: Engine,
@@ -848,12 +849,7 @@ impl Runner {
     ) -> Result<()> {
         let wdl_document = analysis.document();
         let doc_id = wdl_document.id().clone();
-        let doc_name: Arc<str> = Path::new(&*wdl_document.path())
-            .with_extension("")
-            .file_name()
-            .expect("basename")
-            .to_string_lossy()
-            .into();
+        let doc_name = document_name(&self.workspace, Path::new(&*wdl_document.path()));
 
         let mut document_results = IndexMap::new();
 
@@ -1496,6 +1492,7 @@ pub async fn test(
     let cancellation = CancellationContext::new(FailureMode::Fast);
     let runner = Runner {
         root: run_dir,
+        workspace: workspace.clone(),
         fixtures: fixture_origins.into(),
         executables,
         engine,
@@ -1592,9 +1589,32 @@ pub async fn test(
     Ok(())
 }
 
+fn document_name(workspace: &Path, document_path: &Path) -> Arc<str> {
+    document_path
+        .strip_prefix(workspace)
+        .expect("document is within workspace")
+        .with_extension("")
+        .to_string_lossy()
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_name_preserves_relative_parent_directories() {
+        let workspace = Path::new("/workspace");
+
+        assert_eq!(
+            &*document_name(workspace, Path::new("/workspace/modules/a/index.wdl")),
+            "modules/a/index"
+        );
+        assert_eq!(
+            &*document_name(workspace, Path::new("/workspace/modules/b/index.wdl")),
+            "modules/b/index"
+        );
+    }
 
     #[tokio::test]
     async fn summary_cleanup_uses_allocated_directories() -> Result<()> {
