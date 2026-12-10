@@ -112,28 +112,36 @@ async fn create_server_app(
     report_mode: Mode,
     output: CommandOutput,
 ) -> anyhow::Result<ServerApp> {
+    let eval_config = config
+        .create_evaluation_config(&config.server.engine, &config.server.backend)
+        .await?;
     let lock_file = LockFile::locate(&Source::default(), report_mode, output)?.unwrap_or_default();
 
     let db_path = config
         .server
         .database
-        .resolve_url(&config.server.engine.output_dir);
+        .resolve_url(&eval_config.engine.output_dir);
 
     let db = open_database(&db_path).await?;
-    let failure_mode = ServerFailureMode::from(config.server.engine.failure_mode);
+    let failure_mode = ServerFailureMode::from(eval_config.engine.failure_mode);
     // Resolve the output directory to an absolute path so clients (e.g. `dev
     // server inspect`) can join it with a run-relative path to produce a
     // usable, copy-pasteable filesystem path, regardless of the server
     // process's working directory or whether the configured path was
     // relative (e.g. `./out`).
-    let output_dir = std::path::absolute(&config.server.engine.output_dir)
-        .unwrap_or_else(|_| config.server.engine.output_dir.clone())
+    let output_dir = std::path::absolute(&eval_config.engine.output_dir)
+        .unwrap_or_else(|_| eval_config.engine.output_dir.clone())
         .display()
         .to_string();
-    let shutdown = ShutdownController::new(config.server.engine.failure_mode);
+    let shutdown = ShutdownController::new(eval_config.engine.failure_mode);
     let (run_manager, run_manager_tx) = RunManagerSvc::spawn(
         DEFAULT_CHANNEL_BUFFER_SIZE,
-        config.clone(),
+        config.server.clone(),
+        eval_config,
+        config.modules,
+        config.common.wdl.fallback_version,
+        config.common.wdl.feature_flags,
+        config.common.no_ignore,
         report_mode,
         output.colorize(),
         db.clone(),
@@ -333,6 +341,7 @@ mod tests {
     use axum::http::StatusCode;
     use serde_json::Value;
     use tower::ServiceExt;
+    use wdl::engine::EngineConfig;
     use wdl::engine::config::BackendConfig;
     use wdl::engine::config::FailureMode;
 
@@ -386,16 +395,17 @@ mod tests {
     /// canonicalizes only the allowed paths.
     fn local_config(dir: &std::path::Path) -> anyhow::Result<Config> {
         let mut config = Config::default();
-        config.server.engine.output_dir = dir.join("runs");
-        config.server.engine.failure_mode = FailureMode::Slow;
+        let engine_config = EngineConfig {
+            output_dir: dir.join("runs"),
+            failure_mode: FailureMode::Slow,
+            ..Default::default()
+        };
+        let backend_config = BackendConfig::Local {
+            config: Default::default(),
+        };
+        config.engines.insert("default".into(), engine_config);
+        config.backends.insert("default".into(), backend_config);
         config.server.allowed_file_paths = vec![dir.to_path_buf()];
-        config.server.engine.backend = "local".to_string();
-        config.server.engine.backends.insert(
-            "local".to_string(),
-            BackendConfig::Local {
-                config: Default::default(),
-            },
-        );
         config.server.validate()?;
         Ok(config)
     }
@@ -430,10 +440,13 @@ mod tests {
         )?;
 
         let config = local_config(temp.path())?;
+        let eval_config = config
+            .create_evaluation_config("default", "default")
+            .await?;
         let db_url = config
             .server
             .database
-            .resolve_url(&config.server.engine.output_dir);
+            .resolve_url(&eval_config.engine.output_dir);
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);

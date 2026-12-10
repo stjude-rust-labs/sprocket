@@ -66,6 +66,7 @@ pub use config::ConfigError;
 pub use config::ConfigResult;
 pub use names::generate_run_name;
 pub use source::validate as validate_source;
+pub use svc::run_manager::local_configs;
 use wdl::diagnostics::Mode;
 
 /// Represents a JSON object.
@@ -992,13 +993,12 @@ pub async fn execute_target(
         .map_err(anyhow::Error::from)?;
     // Record the execution backend for the run's environment tracking. This
     // is best-effort.
-    if let Ok(backend) = engine.config().backend()
-        && let Err(e) = db
-            .update_run_backend(
-                ctx.run_id,
-                &RunBackend::new(&engine.config().backend, &backend),
-            )
-            .await
+    // TODO: name of the backend is not passed through to here. Is "unknown" the
+    // right thing to log?
+    let backend = &engine.config().backend;
+    if let Err(e) = db
+        .update_run_backend(ctx.run_id, &RunBackend::new("unknown", backend))
+        .await
     {
         tracing::warn!("failed to record run backend: {e:#}");
     }

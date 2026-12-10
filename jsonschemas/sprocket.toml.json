@@ -16,6 +16,20 @@
       "description": "Configuration for the `analyzer` command.",
       "$ref": "#/$defs/AnalyzerConfig"
     },
+    "engines": {
+      "description": "Task execution engines configuration.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/EngineConfig"
+      }
+    },
+    "backends": {
+      "description": "Task execution backends configuration.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/BackendConfig"
+      }
+    },
     "run": {
       "description": "Configuration for the `run` command.",
       "$ref": "#/$defs/RunConfig"
@@ -1635,8 +1649,8 @@
       },
       "additionalProperties": false
     },
-    "RunConfig": {
-      "description": "Represents the configuration for the Sprocket `run` command.",
+    "EngineConfig": {
+      "description": "Represents WDL engine configuration.",
       "type": "object",
       "properties": {
         "output_dir": {
@@ -1655,18 +1669,6 @@
         "task": {
           "description": "Task evaluation configuration.",
           "$ref": "#/$defs/TaskConfig"
-        },
-        "backend": {
-          "description": "The name of the backend to use.",
-          "type": "string",
-          "default": "default"
-        },
-        "backends": {
-          "description": "Task execution backends configuration.\n\nIf the collection is empty and `backend` has the default value, the\nengine default backend is used.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/BackendConfig"
-          }
         },
         "storage": {
           "description": "Storage configuration.",
@@ -1706,13 +1708,6 @@
           "format": "uint32",
           "minimum": 1,
           "default": 1000
-        },
-        "events_capacity": {
-          "description": "The capacity of the events channel used to display progress statistics.\n\nIf the number of progress events being generated outpaces Sprocket's\nability to read the events for displaying the progress statistics and\nthe channel reaches its capacity, Sprocket will stop displaying progress\nstatistics. This is most likely to occur when Sprocket has concurrently\nqueued up a large number of tasks.\n\nIncreasing the capacity will increase the size of the memory allocation\nmade by the events channel.\n\nThe default is `5000`.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "default": 5000
         }
       },
       "additionalProperties": false
@@ -1926,6 +1921,170 @@
           "description": "Use a weak digest for file content.\n\nA weak digest is based solely off of file metadata, such as size and\nlast modified time.\n\nThis setting cannot guarantee the detection of modified files and may\nresult in a modified file not causing a call cache entry to be\ninvalidated.\n\nHowever, it is substantially faster than using a strong digest.",
           "type": "string",
           "const": "weak"
+        }
+      ]
+    },
+    "StorageConfig": {
+      "description": "Represents storage configuration.",
+      "type": "object",
+      "properties": {
+        "azure": {
+          "description": "Azure Blob Storage configuration.",
+          "$ref": "#/$defs/AzureStorageConfig"
+        },
+        "s3": {
+          "description": "AWS S3 configuration.",
+          "$ref": "#/$defs/S3StorageConfig"
+        },
+        "google": {
+          "description": "Google Cloud Storage configuration.",
+          "$ref": "#/$defs/GoogleStorageConfig"
+        }
+      },
+      "additionalProperties": false
+    },
+    "AzureStorageConfig": {
+      "description": "Represents configuration for Azure Blob Storage.",
+      "type": "object",
+      "properties": {
+        "auth": {
+          "description": "The Azure Blob Storage authentication configuration.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AzureStorageAuthConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AzureStorageAuthConfig": {
+      "description": "Represents authentication information for Azure Blob Storage.",
+      "type": "object",
+      "properties": {
+        "account_name": {
+          "description": "The Azure Storage account name to use.",
+          "type": "string"
+        },
+        "access_key": {
+          "description": "The Azure Storage access key to use.",
+          "$ref": "#/$defs/SecretString"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "account_name",
+        "access_key"
+      ]
+    },
+    "SecretString": {
+      "description": "Represents a secret string that is, by default, redacted for serialization.\n\nThis type is a wrapper around [`secrecy::SecretString`].",
+      "type": "string"
+    },
+    "S3StorageConfig": {
+      "description": "Represents configuration for AWS S3 storage.",
+      "type": "object",
+      "properties": {
+        "region": {
+          "description": "The default region to use for S3-schemed URLs (e.g.\n`s3://<bucket>/<blob>`).\n\nDefaults to `us-east-1`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endpoint": {
+          "description": "The custom endpoint URL to use for S3.\n\nUses the default AWS endpoints when `None`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uri"
+        },
+        "auth": {
+          "description": "The AWS S3 storage authentication configuration.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/S3StorageAuthConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "S3StorageAuthConfig": {
+      "description": "Represents authentication information for AWS S3 storage.",
+      "type": "object",
+      "properties": {
+        "access_key_id": {
+          "description": "The AWS Access Key ID to use.",
+          "type": "string"
+        },
+        "secret_access_key": {
+          "description": "The AWS Secret Access Key to use.",
+          "$ref": "#/$defs/SecretString"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "access_key_id",
+        "secret_access_key"
+      ]
+    },
+    "GoogleStorageConfig": {
+      "description": "Represents configuration for Google Cloud Storage.",
+      "type": "object",
+      "properties": {
+        "auth": {
+          "description": "The Google Cloud Storage authentication configuration.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoogleStorageAuthConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GoogleStorageAuthConfig": {
+      "description": "Represents authentication information for Google Cloud Storage.",
+      "type": "object",
+      "properties": {
+        "access_key": {
+          "description": "The HMAC Access Key to use.",
+          "type": "string"
+        },
+        "secret": {
+          "description": "The HMAC Secret to use.",
+          "$ref": "#/$defs/SecretString"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "access_key",
+        "secret"
+      ]
+    },
+    "FailureMode": {
+      "description": "Represents how an evaluation error or cancellation should be handled by the\nengine.",
+      "oneOf": [
+        {
+          "description": "When an error is encountered or evaluation is canceled, evaluation waits\nfor any outstanding tasks to complete.",
+          "type": "string",
+          "const": "slow"
+        },
+        {
+          "description": "When an error is encountered or evaluation is canceled, any outstanding\ntasks that are executing are immediately canceled and evaluation waits\nfor cancellation to complete.",
+          "type": "string",
+          "const": "fast"
         }
       ]
     },
@@ -2373,10 +2532,6 @@
         }
       ]
     },
-    "SecretString": {
-      "description": "Represents a secret string that is, by default, redacted for serialization.\n\nThis type is a wrapper around [`secrecy::SecretString`].",
-      "type": "string"
-    },
     "LsfQueueConfig": {
       "description": "Configuration for an LSF queue.\n\nEach queue can optionally have per-task CPU and memory limits set so that\ntasks which are too large to be scheduled on that queue will fail\nimmediately instead of pending indefinitely. In the future, these limits may\nbe populated or validated by live information from the cluster, but\nfor now they must be manually based on the user's understanding of the\ncluster configuration.",
       "type": "object",
@@ -2514,165 +2669,29 @@
         "name"
       ]
     },
-    "StorageConfig": {
-      "description": "Represents storage configuration.",
+    "RunConfig": {
+      "description": "Represents the configuration for the Sprocket `run` command.",
       "type": "object",
       "properties": {
-        "azure": {
-          "description": "Azure Blob Storage configuration.",
-          "$ref": "#/$defs/AzureStorageConfig"
-        },
-        "s3": {
-          "description": "AWS S3 configuration.",
-          "$ref": "#/$defs/S3StorageConfig"
-        },
-        "google": {
-          "description": "Google Cloud Storage configuration.",
-          "$ref": "#/$defs/GoogleStorageConfig"
-        }
-      },
-      "additionalProperties": false
-    },
-    "AzureStorageConfig": {
-      "description": "Represents configuration for Azure Blob Storage.",
-      "type": "object",
-      "properties": {
-        "auth": {
-          "description": "The Azure Blob Storage authentication configuration.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AzureStorageAuthConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "AzureStorageAuthConfig": {
-      "description": "Represents authentication information for Azure Blob Storage.",
-      "type": "object",
-      "properties": {
-        "account_name": {
-          "description": "The Azure Storage account name to use.",
-          "type": "string"
-        },
-        "access_key": {
-          "description": "The Azure Storage access key to use.",
-          "$ref": "#/$defs/SecretString"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "account_name",
-        "access_key"
-      ]
-    },
-    "S3StorageConfig": {
-      "description": "Represents configuration for AWS S3 storage.",
-      "type": "object",
-      "properties": {
-        "region": {
-          "description": "The default region to use for S3-schemed URLs (e.g.\n`s3://<bucket>/<blob>`).\n\nDefaults to `us-east-1`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "endpoint": {
-          "description": "The custom endpoint URL to use for S3.\n\nUses the default AWS endpoints when `None`.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "format": "uri"
-        },
-        "auth": {
-          "description": "The AWS S3 storage authentication configuration.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/S3StorageAuthConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "S3StorageAuthConfig": {
-      "description": "Represents authentication information for AWS S3 storage.",
-      "type": "object",
-      "properties": {
-        "access_key_id": {
-          "description": "The AWS Access Key ID to use.",
-          "type": "string"
-        },
-        "secret_access_key": {
-          "description": "The AWS Secret Access Key to use.",
-          "$ref": "#/$defs/SecretString"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "access_key_id",
-        "secret_access_key"
-      ]
-    },
-    "GoogleStorageConfig": {
-      "description": "Represents configuration for Google Cloud Storage.",
-      "type": "object",
-      "properties": {
-        "auth": {
-          "description": "The Google Cloud Storage authentication configuration.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GoogleStorageAuthConfig"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "GoogleStorageAuthConfig": {
-      "description": "Represents authentication information for Google Cloud Storage.",
-      "type": "object",
-      "properties": {
-        "access_key": {
-          "description": "The HMAC Access Key to use.",
-          "type": "string"
-        },
-        "secret": {
-          "description": "The HMAC Secret to use.",
-          "$ref": "#/$defs/SecretString"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "access_key",
-        "secret"
-      ]
-    },
-    "FailureMode": {
-      "description": "Represents how an evaluation error or cancellation should be handled by the\nengine.",
-      "oneOf": [
-        {
-          "description": "When an error is encountered or evaluation is canceled, evaluation waits\nfor any outstanding tasks to complete.",
+        "engine": {
+          "description": "The name of the engine to use.",
           "type": "string",
-          "const": "slow"
+          "default": "default"
         },
-        {
-          "description": "When an error is encountered or evaluation is canceled, any outstanding\ntasks that are executing are immediately canceled and evaluation waits\nfor cancellation to complete.",
+        "backend": {
+          "description": "The name of the backend to use.",
           "type": "string",
-          "const": "fast"
+          "default": "default"
+        },
+        "events_capacity": {
+          "description": "The capacity of the events channel used to display progress statistics.\n\nIf the number of progress events being generated outpaces Sprocket's\nability to read the events for displaying the progress statistics and\nthe channel reaches its capacity, Sprocket will stop displaying progress\nstatistics. This is most likely to occur when Sprocket has concurrently\nqueued up a large number of tasks.\n\nIncreasing the capacity will increase the size of the memory allocation\nmade by the events channel.\n\nThe default is `5000`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 5000
         }
-      ]
+      },
+      "additionalProperties": false
     },
     "ServerConfig": {
       "description": "Server configuration.",
@@ -2725,8 +2744,14 @@
           "$ref": "#/$defs/MaxConcurrentRuns"
         },
         "engine": {
-          "description": "The engine configuration to use during execution.",
-          "$ref": "#/$defs/WdlEngineConfig"
+          "description": "The name of the engine to use.",
+          "type": "string",
+          "default": "default"
+        },
+        "backend": {
+          "description": "The name of the backend to use.",
+          "type": "string",
+          "default": "default"
         },
         "orphan_timeout_minutes": {
           "description": "How many minutes a session may go without recording a heartbeat before\nthe runs it owns are marked `orphaned`. Applies to `sprocket run`\ninvocations as well as servers.",
@@ -2774,81 +2799,6 @@
           "minimum": 0
         }
       ]
-    },
-    "WdlEngineConfig": {
-      "description": "Represents WDL evaluation configuration.\n\n<div class=\"warning\">\n\nBy default, serialization of [`Config`] will not redact the values of\nsecrets.\n\nUse the [`Config::redact`] method prior to serialization to redact secrets.\n\n</div>",
-      "type": "object",
-      "properties": {
-        "output_dir": {
-          "description": "The output directory (default: `./out`).\n\nIndividual runs are stored at `<output_dir>/runs/<target>/<timestamp>/`.",
-          "type": "string",
-          "default": "./out"
-        },
-        "http": {
-          "description": "HTTP configuration.",
-          "$ref": "#/$defs/HttpConfig"
-        },
-        "workflow": {
-          "description": "Workflow evaluation configuration.",
-          "$ref": "#/$defs/WorkflowConfig"
-        },
-        "task": {
-          "description": "Task evaluation configuration.",
-          "$ref": "#/$defs/TaskConfig"
-        },
-        "backend": {
-          "description": "The name of the backend to use.",
-          "type": "string",
-          "default": "default"
-        },
-        "backends": {
-          "description": "Task execution backends configuration.\n\nIf the collection is empty and `backend` has the default value, the\nengine default backend is used.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/BackendConfig"
-          }
-        },
-        "storage": {
-          "description": "Storage configuration.",
-          "$ref": "#/$defs/StorageConfig"
-        },
-        "suppress_env_specific_output": {
-          "description": "(Experimental) Avoid environment-specific output; default is `false`.\n\nIf this option is `true`, selected error messages and log output will\navoid emitting environment-specific output such as absolute paths\nand system resource counts.\n\nThis is largely meant to support \"golden testing\" where a test's success\ndepends on matching an expected set of outputs exactly. Cues that\nhelp users overcome errors, such as the path to a temporary\ndirectory or the number of CPUs available to the system, confound this\nstyle of testing. This flag is a best-effort experimental attempt to\nreduce the impact of these differences in order to allow a wider\nrange of golden tests to be written.",
-          "type": "boolean",
-          "default": false
-        },
-        "experimental_features_enabled": {
-          "description": "(Experimental) Whether experimental features are enabled; default is\n`false`.\n\nExperimental features are provided to users with heavy caveats about\ntheir stability and rough edges. Use at your own risk, but feedback\nis quite welcome.",
-          "type": "boolean",
-          "default": false
-        },
-        "fail": {
-          "description": "The failure mode for workflow or task evaluation.\n\nA value of [`FailureMode::Slow`] will result in evaluation waiting for\nexecuting tasks to complete upon error or interruption.\n\nA value of [`FailureMode::Fast`] will immediately attempt to cancel\nexecuting tasks upon error or interruption.",
-          "$ref": "#/$defs/FailureMode"
-        },
-        "digest_cache_capacity": {
-          "description": "The capacity for runtime digest caches.\n\nThe file and directory digests calculated during evaluation are stored\nin LRU caches with this capacity.\n\nThe capacity cannot be zero.\n\nDefaults to `1000`.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 1,
-          "default": 1000
-        },
-        "choice_cache_capacity": {
-          "description": "The capacity for the runtime enum choice cache.\n\nThe values created for enums during evaluation are stored in an LRU\ncache with this capacity.\n\nThe capacity cannot be zero.\n\nDefaults to `1000`.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 1,
-          "default": 1000
-        },
-        "regex_cache_capacity": {
-          "description": "The capacity for the runtime compiled regular expression cache.\n\nWhen a WDL stdlib function that takes a regular expression is called, a\nnewly seen regular expression is compiled and stored in an LRU cache\nwith this capacity.\n\nThe capacity cannot be zero.\n\nDefaults to `1000`.",
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 1,
-          "default": 1000
-        }
-      },
-      "additionalProperties": false
     },
     "TestConfig": {
       "description": "`test` command configuration.",

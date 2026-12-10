@@ -7,7 +7,7 @@ use axum::http::Request;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
 use serde_json::json;
-use sprocket::Config;
+use sprocket::FallbackVersion;
 use sprocket::ServerConfig;
 use sprocket::server::AppState;
 use sprocket::server::ServerFailureMode;
@@ -19,6 +19,7 @@ use sprocket::system::v1::db::RunStatus;
 use sprocket::system::v1::db::SprocketCommand;
 use sprocket::system::v1::db::SqliteDatabase;
 use sprocket::system::v1::db::TaskStatus;
+use sprocket::system::v1::exec::local_configs;
 use sprocket::system::v1::exec::svc::RunManagerCmd;
 use sprocket::system::v1::exec::svc::RunManagerSvc;
 use tempfile::TempDir;
@@ -26,46 +27,49 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use url::Url;
+use wdl::analysis::FeatureFlags;
 use wdl::diagnostics::Mode;
 use wdl::engine::CancellationContext;
 use wdl::engine::ContainerImageOverrides;
+use wdl::engine::config::FailureMode;
+use wdl_modules::resolver::ModulesConfig;
 
 /// Create a test server with real database and filesystem.
 #[bon::builder]
 async fn create_test_server(
     pool: sqlx::SqlitePool,
+    dir: &TempDir,
     max_concurrent_runs: Option<usize>,
-    engine: Option<wdl::engine::Config>,
+    eval_config: Option<wdl::engine::EvaluationConfig>,
     allowed_urls: Option<Vec<Url>>,
-) -> (axum::Router, Arc<dyn Database>, TempDir) {
-    let temp = TempDir::new().unwrap();
-
+) -> (axum::Router, Arc<dyn Database>) {
     // Create a directory for WDL files and allow it
-    let wdl_dir = temp.path().join("wdl");
+    let wdl_dir = dir.path().join("wdl");
     std::fs::create_dir(&wdl_dir).unwrap();
 
-    let mut engine = engine.unwrap_or_default();
-    engine.output_dir = temp.path().into();
+    let mut eval_config = eval_config.unwrap_or_default();
+    eval_config.engine.output_dir = dir.path().into();
 
     let mut server_config = ServerConfig {
         allowed_file_paths: vec![wdl_dir],
         allowed_urls: allowed_urls.unwrap_or_default(),
         max_concurrent_runs: max_concurrent_runs.into(),
-        engine,
         ..Default::default()
     };
     server_config.validate().unwrap();
-    let output_dir = server_config.engine.output_dir.display().to_string();
+    let output_dir = eval_config.engine.output_dir.display().to_string();
 
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
 
     let (_, run_manager_tx) = RunManagerSvc::spawn(
         1000,
-        Config {
-            server: server_config,
-            ..Default::default()
-        },
+        server_config,
+        eval_config,
+        ModulesConfig::default(),
+        FallbackVersion::default(),
+        FeatureFlags::default(),
+        false,
         Mode::default(),
         true,
         db.clone(),
@@ -94,7 +98,7 @@ async fn create_test_server(
         .cors_layer(CorsLayer::new())
         .call();
 
-    (router, db, temp)
+    (router, db)
 }
 
 /// Poll database until run matches a predicate or timeout.
@@ -223,7 +227,8 @@ workflow test {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn submit_run_and_verify_completion(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Write WDL to a file in the allowed directory
     let wdl_file = temp.path().join("wdl").join("test.wdl");
@@ -336,7 +341,8 @@ async fn submit_run_and_verify_completion(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn latest_symlink_updates_with_subsequent_runs(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let wdl_file = temp.path().join("wdl").join("test.wdl");
     std::fs::write(&wdl_file, SIMPLE_WORKFLOW).unwrap();
@@ -446,7 +452,8 @@ async fn latest_symlink_updates_with_subsequent_runs(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_running_run_lazy(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Write a WDL workflow whose single task sleeps briefly, produces output,
     // then completes. The sleep must be long enough for us to issue a cancel
@@ -554,7 +561,8 @@ task sleep_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_running_run_force(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Write a WDL workflow whose task sleeps long enough for us to issue two
     // cancel requests (lazy then force) while it is still running.
@@ -672,7 +680,8 @@ task sleep_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_running_run_lazy_prevents_new_tasks(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Write a workflow with three sequential tasks. The first completes
     // immediately, the second sleeps (giving us time to cancel), and the third
@@ -886,15 +895,14 @@ task final_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_running_run_fast_mode(pool: sqlx::SqlitePool) {
-    // Create execution config with fast failure mode
-    let engine_config = wdl::engine::Config {
-        failure_mode: wdl::engine::config::FailureMode::Fast,
-        ..Default::default()
-    };
+    // Create evaluation config with fast failure mode
+    let temp = TempDir::new().unwrap();
+    let (_server_config, eval_config) = local_configs(temp.path(), FailureMode::Fast).await;
 
-    let (app, db, temp) = create_test_server()
+    let (app, db) = create_test_server()
         .pool(pool)
-        .engine(engine_config)
+        .dir(&temp)
+        .eval_config(eval_config)
         .call()
         .await;
 
@@ -982,7 +990,8 @@ task sleep_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_task_target_lazy(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let wdl_content = r#"
 version 1.2
@@ -1075,7 +1084,8 @@ task sleep_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_task_target_force(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let wdl_content = r#"
 version 1.2
@@ -1180,14 +1190,13 @@ task sleep_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_task_target_fast_mode(pool: sqlx::SqlitePool) {
-    let engine_config = wdl::engine::Config {
-        failure_mode: wdl::engine::config::FailureMode::Fast,
-        ..Default::default()
-    };
+    let temp = TempDir::new().unwrap();
+    let (_server_config, eval_config) = local_configs(temp.path(), FailureMode::Fast).await;
 
-    let (app, db, temp) = create_test_server()
+    let (app, db) = create_test_server()
         .pool(pool)
-        .engine(engine_config)
+        .dir(&temp)
+        .eval_config(eval_config)
         .call()
         .await;
 
@@ -1266,7 +1275,8 @@ task sleep_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn submit_run_with_invalid_wdl(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Write invalid WDL to a file
     let wdl_content = r#"
@@ -1316,7 +1326,8 @@ this is not valid WDL syntax
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn submit_run_with_forbidden_file_path(pool: sqlx::SqlitePool) {
-    let (app, _, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, _) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Write WDL to a file outside the allowed directory
     let forbidden_dir = temp.path().join("forbidden");
@@ -1349,7 +1360,8 @@ async fn submit_run_with_forbidden_file_path(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn submit_run_with_invalid_index_path(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let wdl_file = temp.path().join("test.wdl");
     std::fs::write(&wdl_file, SIMPLE_WORKFLOW).unwrap();
@@ -1387,7 +1399,8 @@ async fn submit_run_with_invalid_index_path(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn get_run_not_found(pool: sqlx::SqlitePool) {
-    let (app, ..) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, ..) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let fake_id = uuid::Uuid::new_v4();
 
@@ -1408,7 +1421,8 @@ async fn get_run_not_found(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn list_runs_with_filtering(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Submit multiple workflows
     let wdl_file = temp.path().join("wdl").join("test.wdl");
@@ -1577,7 +1591,8 @@ async fn list_runs_with_filtering(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn cancel_already_completed_run(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Submit and wait for completion
     let wdl_file = temp.path().join("wdl").join("test.wdl");
@@ -1659,7 +1674,8 @@ async fn cancel_already_completed_run(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn run_with_indexing(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let wdl_file = temp.path().join("wdl").join("test.wdl");
     std::fs::write(&wdl_file, SIMPLE_WORKFLOW).unwrap();
@@ -1752,8 +1768,10 @@ async fn run_with_indexing(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn max_concurrent_runs_limit(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server()
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server()
         .pool(pool)
+        .dir(&temp)
         .max_concurrent_runs(1)
         .call()
         .await;
@@ -1856,7 +1874,8 @@ task slow_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn execute_task_with_explicit_target(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Create a WDL with both a workflow and a task
     let wdl_content = r#"
@@ -1948,7 +1967,8 @@ task my_task {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn ambiguous_document_requires_target(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Create a WDL with multiple tasks and no workflow
     let wdl_content = r#"
@@ -2011,7 +2031,8 @@ task task_two {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn target_not_found_fails_run(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let wdl_file = temp.path().join("wdl").join("test.wdl");
     std::fs::write(&wdl_file, SIMPLE_WORKFLOW).unwrap();
@@ -2066,7 +2087,8 @@ async fn target_not_found_fails_run(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn empty_document_fails_run(pool: sqlx::SqlitePool) {
-    let (app, db, temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     // Create a WDL with no workflow and no tasks
     let wdl_content = r#"
@@ -2119,28 +2141,19 @@ version 1.2
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn events_are_received_during_execution(pool: sqlx::SqlitePool) {
     let temp = TempDir::new().unwrap();
-    let wdl_dir = temp.path().join("wdl");
-    std::fs::create_dir(&wdl_dir).unwrap();
-
-    let mut server_config = ServerConfig {
-        engine: wdl::engine::Config {
-            output_dir: temp.path().into(),
-            ..Default::default()
-        },
-        allowed_file_paths: vec![wdl_dir.clone()],
-        ..Default::default()
-    };
-    server_config.validate().unwrap();
+    let (server_config, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
 
     let db: Arc<dyn Database> = Arc::new(SqliteDatabase::from_pool(pool).await.unwrap());
 
     // Create events and subscribe to crankshaft events
     let (_, manager) = RunManagerSvc::spawn(
         1000,
-        Config {
-            server: server_config,
-            ..Default::default()
-        },
+        server_config,
+        eval_config,
+        ModulesConfig::default(),
+        FallbackVersion::default(),
+        FeatureFlags::default(),
+        false,
         Mode::default(),
         true,
         db.clone(),
@@ -2151,7 +2164,7 @@ async fn events_are_received_during_execution(pool: sqlx::SqlitePool) {
     .expect("failed to create run manager service");
 
     // Write workflow with task that will generate events
-    let workflow_path = wdl_dir.join("test.wdl");
+    let workflow_path = temp.path().join("test.wdl");
     std::fs::write(
         &workflow_path,
         r#"
@@ -2201,7 +2214,8 @@ workflow test {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn invalid_next_token_returns_error(pool: sqlx::SqlitePool) {
-    let (app, _db, _temp) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, _db) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let response = app
         .oneshot(
@@ -2229,7 +2243,8 @@ async fn invalid_next_token_returns_error(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn list_runs_returns_empty_initially(pool: sqlx::SqlitePool) {
-    let (app, ..) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, _) = create_test_server().pool(pool).dir(&temp).call().await;
 
     let response = app
         .oneshot(
@@ -2252,7 +2267,8 @@ async fn list_runs_returns_empty_initially(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn get_run_returns_seeded_run(pool: sqlx::SqlitePool) {
-    let (app, db, ..) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, db) = create_test_server().pool(pool).dir(&temp).call().await;
     let session_id = uuid::Uuid::new_v4();
     let run_id = uuid::Uuid::new_v4();
 
@@ -2299,19 +2315,16 @@ async fn get_run_returns_seeded_run(pool: sqlx::SqlitePool) {
 
 #[sqlx::test]
 async fn submit_run_records_backend(pool: sqlx::SqlitePool) {
-    let engine = wdl::engine::Config {
-        backend: String::from("my-local"),
-        backends: [(
-            String::from("my-local"),
-            wdl::engine::config::BackendConfig::Local {
-                config: Default::default(),
-            },
-        )]
-        .into(),
-        ..Default::default()
-    };
+    let temp = TempDir::new().unwrap();
+    let (mut server_config, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
+    server_config.backend = "my-local".into();
 
-    let (app, db, temp) = create_test_server().pool(pool).engine(engine).call().await;
+    let (app, db) = create_test_server()
+        .pool(pool)
+        .dir(&temp)
+        .eval_config(eval_config)
+        .call()
+        .await;
 
     let wdl_file = temp.path().join("wdl").join("test.wdl");
     std::fs::write(&wdl_file, SIMPLE_WORKFLOW).unwrap();
@@ -2380,43 +2393,40 @@ async fn backend_secrets_are_never_persisted(pool: sqlx::SqlitePool) {
         "outputs-sas-token",
     ];
 
+    let temp = TempDir::new().unwrap();
     // The TES service is unreachable, so the run fails after the backend is
     // recorded.
-    let engine = wdl::engine::Config {
-        backend: String::from("cloud"),
-        backends: [(
-            String::from("cloud"),
-            BackendConfig::Tes {
-                config: TesBackendConfig {
-                    cgroup_usage: true,
-                    resource_usage_metadata: false,
-                    service: "http://user:service-password@127.0.0.1:9/?token=service-query-token"
-                        .parse()
-                        .unwrap(),
-                    auth: Some(TesBackendAuthConfig::Basic {
-                        config: BasicAuthConfig {
-                            username: "user".into(),
-                            password: Some("basic-password".into()),
-                        },
-                    }),
-                    inputs: "s3://bucket/inputs/?sig=inputs-sas-token".parse().unwrap(),
-                    outputs: "s3://bucket/outputs/?sig=outputs-sas-token"
-                        .parse()
-                        .unwrap(),
-                    interval: None,
-                    retries: Some(0),
-                    max_concurrency: None,
-                    insecure: true,
-                },
+    let eval_config = wdl::engine::EvaluationConfig {
+        backend: BackendConfig::Tes {
+            config: TesBackendConfig {
+                cgroup_usage: true,
+                resource_usage_metadata: false,
+                service: "http://user:service-password@127.0.0.1:9/?token=service-query-token"
+                    .parse()
+                    .unwrap(),
+                auth: Some(TesBackendAuthConfig::Basic {
+                    config: BasicAuthConfig {
+                        username: "user".into(),
+                        password: Some("basic-password".into()),
+                    },
+                }),
+                inputs: "s3://bucket/inputs/?sig=inputs-sas-token".parse().unwrap(),
+                outputs: "s3://bucket/outputs/?sig=outputs-sas-token"
+                    .parse()
+                    .unwrap(),
+                interval: None,
+                retries: Some(0),
+                max_concurrency: None,
+                insecure: true,
             },
-        )]
-        .into(),
+        },
         ..Default::default()
     };
 
-    let (app, db, temp) = create_test_server()
+    let (app, db) = create_test_server()
         .pool(pool.clone())
-        .engine(engine)
+        .dir(&temp)
+        .eval_config(eval_config)
         .call()
         .await;
 
@@ -2492,7 +2502,8 @@ async fn backend_secrets_are_never_persisted(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn submit_run_rejects_non_object_inputs(pool: sqlx::SqlitePool) {
-    let (app, ..) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, _) = create_test_server().pool(pool).dir(&temp).call().await;
     let submit_request = json!({
         "source": "workflow.wdl",
         "inputs": [],
@@ -2519,7 +2530,8 @@ async fn submit_run_rejects_non_object_inputs(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 async fn missing_run_action_endpoints_return_404(pool: sqlx::SqlitePool) {
-    let (app, ..) = create_test_server().pool(pool).call().await;
+    let temp = TempDir::new().unwrap();
+    let (app, _) = create_test_server().pool(pool).dir(&temp).call().await;
     let run_id = uuid::Uuid::new_v4();
 
     for (method, uri) in [
@@ -2554,7 +2566,8 @@ async fn cancel_run_during_input_transfer(pool: sqlx::SqlitePool) {
     use tokio::io::AsyncReadExt as _;
     use tokio::io::AsyncWriteExt as _;
 
-    let engine = wdl::engine::Config::local();
+    let temp = TempDir::new().unwrap();
+    let (_, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
 
     /// The advertised size of the input the origin never finishes sending.
     const INPUT_SIZE: usize = 1024 * 1024;
@@ -2599,9 +2612,10 @@ async fn cancel_run_during_input_transfer(pool: sqlx::SqlitePool) {
         }
     });
 
-    let (app, db, temp) = create_test_server()
+    let (app, db) = create_test_server()
+        .dir(&temp)
         .pool(pool)
-        .engine(engine)
+        .eval_config(eval_config)
         .allowed_urls(vec![format!("http://127.0.0.1:{port}/").parse().unwrap()])
         .call()
         .await;

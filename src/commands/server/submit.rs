@@ -199,7 +199,10 @@ mod tests {
         config.server.allowed_file_paths.push(prefix);
 
         let out_dir = tempfile::tempdir()?;
-        config.server.engine.output_dir = out_dir.path().into();
+        // let mut eval_config = config
+        //     .create_evaluation_config("default", "default")
+        //     .await?;
+        // eval_config.engine.output_dir = out_dir.path().into();
 
         let port = listener.local_addr()?.port();
         let server_config = config.clone();

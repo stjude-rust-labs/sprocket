@@ -7,8 +7,7 @@ use axum::http::Request;
 use axum::http::StatusCode;
 use chrono::Utc;
 use http_body_util::BodyExt;
-use sprocket::Config;
-use sprocket::ServerConfig;
+use sprocket::FallbackVersion;
 use sprocket::server::AppState;
 use sprocket::server::ServerFailureMode;
 use sprocket::server::create_router;
@@ -21,6 +20,7 @@ use sprocket::system::v1::db::RunStatus;
 use sprocket::system::v1::db::SprocketCommand;
 use sprocket::system::v1::db::SqliteDatabase;
 use sprocket::system::v1::db::TaskStatus;
+use sprocket::system::v1::exec::local_configs;
 use sprocket::system::v1::exec::svc::RunManagerCmd;
 use sprocket::system::v1::exec::svc::RunManagerSvc;
 use tempfile::TempDir;
@@ -28,33 +28,31 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
+use wdl::analysis::FeatureFlags;
 use wdl::diagnostics::Mode;
 use wdl::engine::CancellationContext;
 use wdl::engine::ContainerImageOverrides;
+use wdl::engine::config::FailureMode;
+use wdl_modules::resolver::ModulesConfig;
 
 /// Create a test server with a real database and filesystem.
 async fn create_test_server(pool: sqlx::SqlitePool) -> (axum::Router, Arc<dyn Database>, TempDir) {
     let temp = TempDir::new().unwrap();
 
-    let mut server_config = ServerConfig {
-        engine: wdl::engine::Config {
-            output_dir: temp.path().into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    server_config.validate().unwrap();
-    let output_dir = server_config.engine.output_dir.display().to_string();
+    let (server_config, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
+    let output_dir = eval_config.engine.output_dir.display().to_string();
 
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
 
     let (_, run_manager_tx) = RunManagerSvc::spawn(
         1000,
-        Config {
-            server: server_config,
-            ..Default::default()
-        },
+        server_config,
+        eval_config,
+        ModulesConfig::default(),
+        FallbackVersion::default(),
+        FeatureFlags::default(),
+        false,
         Mode::default(),
         true,
         db.clone(),

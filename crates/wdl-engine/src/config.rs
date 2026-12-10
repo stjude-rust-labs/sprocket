@@ -17,7 +17,6 @@ use bytesize::ByteSize;
 use codespan_reporting::files::SimpleFile;
 use codespan_reporting::term;
 use codespan_reporting::term::termcolor::Buffer;
-use indexmap::IndexMap;
 use rowan::GreenNode;
 use schemars::JsonSchema;
 use secrecy::ExposeSecret;
@@ -88,7 +87,6 @@ fn default_output_directory() -> &'static str {
 
 /// The inclusive maximum number of task retries the engine supports.
 pub(crate) const MAX_RETRIES: u64 = 100;
-
 /// The default task shell.
 pub(crate) const DEFAULT_TASK_SHELL: &str = "bash";
 
@@ -328,67 +326,6 @@ pub enum FailureMode {
     Fast,
 }
 
-/// Helper functions for `IndexMap` TOML serialization.
-pub mod index_map {
-    use indexmap::IndexMap;
-    use toml_spanner::Arena;
-    use toml_spanner::Context;
-    use toml_spanner::Failed;
-    use toml_spanner::FromToml;
-    use toml_spanner::Item;
-    use toml_spanner::Key;
-    use toml_spanner::Table;
-    use toml_spanner::TableStyle;
-    use toml_spanner::ToToml;
-    use toml_spanner::ToTomlError;
-
-    /// Helper function for serializing an `IndexMap` to TOML.
-    pub fn from_toml<'de, V>(
-        ctx: &mut Context<'de>,
-        item: &Item<'de>,
-    ) -> Result<IndexMap<String, V>, Failed>
-    where
-        V: FromToml<'de>,
-    {
-        let table = item.require_table(ctx)?;
-        let mut map = IndexMap::default();
-        let mut had_error = false;
-        for (key, item) in table {
-            match V::from_toml(ctx, item) {
-                Ok(v) => {
-                    map.insert(key.name.into(), v);
-                }
-                Err(_) => had_error = true,
-            }
-        }
-
-        if had_error { Err(Failed) } else { Ok(map) }
-    }
-
-    /// Helper function for deserializing an `IndexMap` from TOML.
-    pub fn to_toml<'a, V>(
-        value: &'a IndexMap<String, V>,
-        arena: &'a Arena,
-    ) -> Result<Item<'a>, ToTomlError>
-    where
-        V: ToToml,
-    {
-        let Some(mut table) = Table::try_with_capacity(value.len(), arena) else {
-            return Err(ToTomlError::from(
-                "length of table exceeded maximum capacity",
-            ));
-        };
-
-        table.set_style(TableStyle::Implicit);
-
-        for (k, v) in value {
-            table.insert_unique(Key::new(k), v.to_toml(arena)?, arena);
-        }
-
-        Ok(table.into_item())
-    }
-}
-
 /// Represents WDL evaluation configuration.
 #[derive(Debug, Default, Clone, Toml, PartialEq, Eq, JsonSchema)]
 #[toml(Toml, rename_all = "snake_case", warn_unknown_fields)]
@@ -420,7 +357,7 @@ impl EvaluationConfig {
     }
 
     /// Validates the evaluation configuration.
-    pub async fn validate(&mut self) -> Result<()> {
+    pub async fn validate(&self) -> Result<()> {
         self.engine.validate().await?;
         self.backend.validate().await?;
         Ok(())

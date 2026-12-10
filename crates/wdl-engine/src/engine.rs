@@ -80,7 +80,7 @@ impl Engine {
 
     /// Constructs a new engine with an optional task backend override.
     async fn new_with_http_client_and_backend<T>(
-        mut config: EvaluationConfig,
+        config: EvaluationConfig,
         client: T,
         backend: Option<Box<dyn TaskExecutionBackend>>,
     ) -> Result<Self>

@@ -68,8 +68,12 @@ pub fn config(args: Args, mut config: Config, output: CommandOutput) -> CommandR
         ConfigSubcommand::Resolve(args) => {
             // Redact any secrets unless explicitly requested not to
             if !args.unredact {
-                config.run.engine.redact();
-                config.server.engine.redact();
+                for engine in config.engines.values_mut() {
+                    engine.redact();
+                }
+                for backend in config.backends.values_mut() {
+                    backend.redact();
+                }
             }
 
             config

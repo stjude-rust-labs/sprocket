@@ -145,6 +145,7 @@ fn task_container_images(
     task: TaskDefinition,
     version: SupportedVersion,
     config: &Config,
+    default_container: &str,
     strict: bool,
 ) -> (Vec<ImageSource>, Diagnostics) {
     fn check_string(
@@ -213,7 +214,7 @@ fn task_container_images(
         // Otherwise we'll just fallback to the default.
 
         // SAFETY: ImageSource::from_str is infallible
-        containers.push(config.run.engine.task.container.parse().unwrap());
+        containers.push(default_container.parse().unwrap());
         diagnostics.add(no_container(task.name().span(), version));
         return (containers, diagnostics);
     };
@@ -370,6 +371,14 @@ pub async fn lock(args: Args, config: Config, output: CommandOutput) -> CommandR
     )
     .context("failed to determine path")?;
 
+    let default_container = config
+        .create_evaluation_config(&config.run.engine, &config.run.backend)
+        .await
+        .context("determining default container image")?
+        .engine
+        .task
+        .container;
+
     let s = args.source.unwrap_or_default();
     let results = Analysis::default()
         .add_source(s)
@@ -412,8 +421,13 @@ pub async fn lock(args: Args, config: Config, output: CommandOutput) -> CommandR
             .expect("should be a v1 document")
             .tasks()
         {
-            let (sources, diagnostics) =
-                task_container_images(task, doc.version().unwrap(), &config, args.strict);
+            let (sources, diagnostics) = task_container_images(
+                task,
+                doc.version().unwrap(),
+                &config,
+                &default_container,
+                args.strict,
+            );
             for d in diagnostics.iter() {
                 if d.severity() == Severity::Error {
                     counts.errors += 1;
