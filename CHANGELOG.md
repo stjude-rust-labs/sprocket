@@ -13,7 +13,8 @@ Rust library do not; executable compatibility is defined by the
 ### Added
 
 * Added an optional `sprocket test` assertion that passes only when the target workflow fails input
-  validation (`input_validation_fails`).
+  validation (`input_validation_fails`)
+  ([#1502](https://github.com/stjude-rust-labs/sprocket/pull/1502)).
 
 ## 0.35.0 - 2026-12-09
 
