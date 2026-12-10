@@ -1,0 +1,27 @@
+cohort:
+  - name: rejects_zero
+    assertions:
+      input_validation_fails: true
+  - name: divides_by_zero
+    inputs:
+      minimum: [0]
+    assertions:
+      input_validation_fails: true
+  - name: succeeds_with_zero
+    inputs:
+      minimum: [0]
+      divide: [false]
+    assertions:
+      input_validation_fails: true
+  - name: fails_output_validation
+    inputs:
+      count: [1]
+    assertions:
+      should_fail: true
+      input_validation_fails: true
+  - name: accepts_any_failure
+    inputs:
+      minimum: [0]
+    assertions:
+      should_fail: true
+      input_validation_fails: false

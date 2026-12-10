@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* `SourceError::workflow_validation` identifies the input or output validation block that failed
+  ([#1502](https://github.com/stjude-rust-labs/sprocket/pull/1502)).
+
 ## 0.22.0 - 2026-12-09
 
 ### Added

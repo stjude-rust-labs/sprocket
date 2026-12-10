@@ -27,6 +27,7 @@ wdl-engine = { path = "../wdl-engine", version = "0.22.0" }
 jsonschema.workspace = true
 pretty_assertions.workspace = true
 serde_yaml_ng.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true
