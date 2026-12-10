@@ -2851,16 +2851,16 @@ fn resolve_import<'a>(
             }
 
             let path_text = module_path.text();
-            match graph.get_resolved_symbolic_import(importer_index, &path_text) {
+            match graph.get_resolved_symbolic_import(importer_index, path_text) {
                 Some(uri) => {
                     let index = graph
                         .get_index(uri)
                         .expect("resolved symbolic import missing from graph");
-                    (span, index, path_text)
+                    (span, index, path_text.to_string())
                 }
                 None => {
                     let message = if let Some(error) =
-                        graph.get_failed_symbolic_import(importer_index, &path_text)
+                        graph.get_failed_symbolic_import(importer_index, path_text)
                     {
                         format!("failed to resolve symbolic import `{path_text}`: {error}")
                     } else {

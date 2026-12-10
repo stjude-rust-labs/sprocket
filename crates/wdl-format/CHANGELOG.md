@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.23.0 - 2026-12-09
+
 ### Added
 
 * Added formatting of the WDL 1.4 postfix unwrap operator (`x!`) from
@@ -31,6 +33,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
   member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+
+### Removed
+
+* Removed `v1::import::format_symbolic_module_path`, as symbolic module paths are now formatted
+  directly as a single `SyntaxKind::SymbolicModulePath` token
+  ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
 
 ## 0.22.2 - 2026-11-18
 

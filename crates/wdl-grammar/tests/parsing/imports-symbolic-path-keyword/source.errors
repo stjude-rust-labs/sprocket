@@ -1,0 +1,36 @@
+error: expected symbolic module path component, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-path-keyword/source.wdl:3:16
+  │
+3 │ import openwdl/task
+  │                ^^^^ unexpected `task` keyword
+
+error: expected symbolic module path component, but found `input` keyword
+  ┌─ tests/parsing/imports-symbolic-path-keyword/source.wdl:4:16
+  │
+4 │ import openwdl/input/csvkit
+  │                ^^^^^ unexpected `input` keyword
+
+error: expected symbolic module path component, but found `output` keyword
+  ┌─ tests/parsing/imports-symbolic-path-keyword/source.wdl:5:30
+  │
+5 │ import { sort } from openwdl/output
+  │                              ^^^^^^ unexpected `output` keyword
+
+error: expected string, identifier, `*`, or `{`, but found `task` keyword
+  ┌─ tests/parsing/imports-symbolic-path-keyword/source.wdl:7:1
+  │
+7 │ task ok {
+  │ ^^^^ unexpected `task` keyword
+
+error: expected string, identifier, `*`, or `{`, but found `task` keyword
+   ┌─ tests/parsing/imports-symbolic-path-keyword/source.wdl:10:8
+   │
+10 │ import task
+   │        ^^^^ unexpected `task` keyword
+
+error: expected task name, but found end of input
+   ┌─ tests/parsing/imports-symbolic-path-keyword/source.wdl:11:1
+   │
+11 │ 
+   │ ^ unexpected end of input
+

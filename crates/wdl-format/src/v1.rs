@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use nonempty::NonEmpty;
+use wdl_ast::AstToken as _;
 use wdl_ast::SyntaxKind;
 use wdl_ast::SyntaxToken;
 use wdl_ast::v1::ImportSource;
@@ -18,7 +19,7 @@ fn import_sort_key(stmt: &ImportStatement) -> (u8, String) {
             let text = uri.text().map(|t| t.text().to_string()).unwrap_or_default();
             (0, text)
         }
-        ImportSource::ModulePath(path) => (1, path.text()),
+        ImportSource::ModulePath(path) => (1, path.text().to_string()),
     }
 }
 

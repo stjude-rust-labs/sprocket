@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.25.3 - 2026-12-09
+
 ### Added
 
 * Added support for the `textDocument/prepareRename` request
@@ -26,6 +28,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   shadows the original name ([#1433](https://github.com/stjude-rust-labs/sprocket/pull/1433)).
 * `textDocument/completion` requests within `call` statements will now only produce valid call
   targets ([#1423](https://github.com/stjude-rust-labs/sprocket/pull/1423)).
+* `textDocument/definition` requests on imported task/workflow inputs and outputs will now resolve
+  the defining document ([#1414](https://github.com/stjude-rust-labs/sprocket/pull/1414)).
 
 ## 0.25.2 - 2026-11-18
 
@@ -43,8 +47,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * `textDocument/definition` requests on re-exported structs/enums will now resolve the defining
   document, rather than the exporting document
   ([#1410](https://github.com/stjude-rust-labs/sprocket/pull/1410)).
-* `textDocument/definition` requests on imported task/workflow inputs and outputs will now resolve
-  the defining document ([#1414](https://github.com/stjude-rust-labs/sprocket/pull/1414)).
 
 ## 0.25.0 - 2026-10-29
 
