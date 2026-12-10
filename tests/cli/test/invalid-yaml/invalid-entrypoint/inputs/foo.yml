@@ -1,2 +1,6 @@
 does_not_exist:
   - name: i_will_never_run
+say_hello:
+  - name: task_input_validation
+    assertions:
+      input_validation_fails: true

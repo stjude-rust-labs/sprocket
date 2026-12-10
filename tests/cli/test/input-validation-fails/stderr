@@ -1,0 +1,44 @@
+error: see `_TEMP_DIR_/test/runs/_UUID_/_UUID_/1`
+
+Caused by:
+    0: caller::caller::called_workflow_rejects_zero #1 expected the workflow to fail input validation
+    1: error: input validation failed for workflow `cohort`:
+         - count is below the minimum
+          ┌─ cohort.wdl:10:13
+          │
+       10 │             count >= minimum: "count is below the minimum"
+          │             ^^^^^^^^^^^^^^^^ this condition evaluated to `false`
+          │
+          ┌─ caller.wdl:6:5
+          │
+        6 │     call cohort.cohort
+          │     ---- called from this location
+
+
+error: see `_TEMP_DIR_/test/runs/_UUID_/_UUID_/1`
+
+Caused by:
+    0: cohort::cohort::divides_by_zero #1 expected the workflow to fail input validation
+    1: error: attempt to divide by zero
+          ┌─ cohort.wdl:15:37
+          │
+       15 │         Int result = if divide then 1 / count else count
+          │                                     ^^^^^^^^^
+          │                                         │
+          │                                         this expression evaluated to zero
+
+
+error: see `_TEMP_DIR_/test/runs/_UUID_/_UUID_/1`
+
+Caused by:
+    cohort::cohort::succeeds_with_zero #1 succeeded but was expected to fail input validation
+error: see `_TEMP_DIR_/test/runs/_UUID_/_UUID_/1`
+
+Caused by:
+    0: cohort::cohort::fails_output_validation #1 expected the workflow to fail input validation
+    1: error: output validation failed for workflow `cohort`:
+         - result must differ from one
+          ┌─ cohort.wdl:18:13
+          │
+       18 │             result != 1: "result must differ from one"
+          │             ^^^^^^^^^^^ this condition evaluated to `false`
