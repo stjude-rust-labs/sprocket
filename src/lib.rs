@@ -569,6 +569,12 @@ fn initialize_logging(
 
 /// The Sprocket command line entrypoint.
 pub async fn sprocket_main<Guard>(guard: Guard) {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__complete")) {
+        commands::completions::dynamic::complete().await;
+        drop(guard);
+        std::process::exit(0);
+    }
+
     if let Err(e) = real_main().await {
         drop(guard);
         eprintln!("{e}");

@@ -16,7 +16,6 @@ use crate::commands::CommandError;
 use crate::commands::CommandOutput;
 use crate::commands::CommandResult;
 use crate::commands::inputs::InputProcessor;
-use crate::commands::inputs::Key;
 use crate::system::v1::exec::SelectTargetError;
 use crate::system::v1::exec::Target;
 use crate::system::v1::exec::select_target;
@@ -183,30 +182,7 @@ fn process_input_section(
     buffer: &mut String,
 ) -> anyhow::Result<()> {
     let mut processor = InputProcessor::new(true, false, true, false);
-    let namespace = Key::new(target.name().to_owned());
-    match target {
-        Target::Workflow(name) => {
-            let workflow = ast
-                .workflows()
-                .find(|workflow| workflow.name().text() == name)
-                .expect("selected workflow should exist");
-            processor.workflow(
-                namespace,
-                document,
-                document
-                    .local_workflow_by_name(name)
-                    .expect("selected workflow should exist"),
-                &workflow,
-            )?;
-        }
-        Target::Task(name) => {
-            let task = ast
-                .tasks()
-                .find(|task| task.name().text() == name)
-                .expect("selected task should exist");
-            processor.task(namespace, &task, &Default::default());
-        }
-    };
+    processor.target(document, ast, target)?;
 
     buffer.push_str(&format!("\n\nRequired Inputs for `{}`:", target.name()));
 
