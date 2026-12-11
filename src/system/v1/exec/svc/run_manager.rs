@@ -173,9 +173,12 @@ impl RunManagerSvc {
 
     /// Runs the event loop.
     pub async fn run(mut self) {
-        info!("run manager service started");
-        info!("allowed file paths: {:?}", self.config.allowed_file_paths);
-        info!("allowed urls: {:?}", self.config.allowed_urls);
+        // Source URLs may contain credentials or signed query strings.
+        info!(
+            allowed_file_paths = self.config.allowed_file_paths.len(),
+            allowed_urls = self.config.allowed_urls.len(),
+            "run manager service started"
+        );
 
         // The session must exist before anything is submitted against it, and
         // be heartbeated from that moment: `mark_orphaned_runs` makes no
@@ -215,13 +218,7 @@ impl RunManagerSvc {
                     index_on,
                     rx,
                 } => {
-                    trace!(
-                        ?source,
-                        ?inputs,
-                        ?target,
-                        ?index_on,
-                        "received `Submit` command"
-                    );
+                    trace!("received `Submit` command");
 
                     // Normally created at startup; retry here so a blip then
                     // does not sideline the service for its whole lifetime.
