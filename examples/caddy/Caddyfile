@@ -1,0 +1,62 @@
+{
+	admin off
+	persist_config off
+	auto_https off
+
+	servers {
+		timeouts {
+			read_header 5s
+			read_body 30s
+			write 2m
+			idle 1m
+		}
+	}
+
+	# Keep request URLs, credentials and client details out of error logs.
+	log default {
+		format filter {
+			fields {
+				request delete
+				resp_headers delete
+			}
+		}
+	}
+}
+
+https://:{$HTTPS_PORT:8443} {
+	bind {$BIND_ADDRESS:127.0.0.1}
+	tls server.pem server.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file client-ca.pem
+		}
+	}
+
+	@wrongHost not host {$SITE_HOST:localhost}
+	respond @wrongHost 421
+
+	# Reject cross-origin browser requests, including simple POSTs.
+	@crossOrigin {
+		header Origin *
+		not header Origin https://{http.request.hostport}
+	}
+	respond @crossOrigin 403
+
+	request_body {
+		max_size 1MiB
+	}
+
+	reverse_proxy 127.0.0.1:{$SPROCKET_PORT:8080} {
+		header_up -Authorization
+		header_up -Proxy-Authorization
+		header_up -Cookie
+		header_up -Forwarded
+		header_up -Remote-User
+		header_up -X-*
+
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 1m
+		}
+	}
+}
