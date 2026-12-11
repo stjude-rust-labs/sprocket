@@ -58,6 +58,8 @@ pub enum SyntaxKind {
     Integer,
     /// An identifier token.
     Ident,
+    /// A symbolic module path token.
+    SymbolicModulePath,
     /// A single quote token.
     SingleQuote,
     /// A double quote token.
@@ -226,8 +228,6 @@ pub enum SyntaxKind {
     ImportMembersNode,
     /// Represents a single selected member in a symbolic import.
     ImportMemberNode,
-    /// Represents the unquoted module path `Ident ("/" Ident)*`.
-    SymbolicModulePathNode,
     /// Represents an import alias node.
     ImportAliasNode,
     /// Represents a struct definition node.
@@ -440,6 +440,7 @@ impl SyntaxKind {
             Self::Float => "float",
             Self::Integer => "integer",
             Self::Ident => "identifier",
+            Self::SymbolicModulePath => "symbolic module path",
             Self::SingleQuote => "single quote",
             Self::DoubleQuote => "double quote",
             Self::OpenHeredoc => "open heredoc",
@@ -520,7 +521,6 @@ impl SyntaxKind {
             Self::ImportStatementNode => "import statement",
             Self::ImportMembersNode => "selected members clause",
             Self::ImportMemberNode => "selected member",
-            Self::SymbolicModulePathNode => "symbolic module path",
             Self::ImportAliasNode => "import alias",
             Self::StructDefinitionNode => "struct definition",
             Self::EnumDefinitionNode => "enum definition",

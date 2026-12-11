@@ -1,0 +1,52 @@
+RootNode@0..147
+  VersionStatementNode@0..11
+    VersionKeyword@0..7 "version"
+    Whitespace@7..8 " "
+    Version@8..11 "1.4"
+  Whitespace@11..13 "\n\n"
+  ImportStatementNode@13..32
+    ImportKeyword@13..19 "import"
+    Whitespace@19..20 " "
+    SymbolicModulePath@20..32 "openwdl/task"
+  Whitespace@32..33 "\n"
+  ImportStatementNode@33..60
+    ImportKeyword@33..39 "import"
+    Whitespace@39..40 " "
+    SymbolicModulePath@40..60 "openwdl/input/csvkit"
+  Whitespace@60..61 "\n"
+  ImportStatementNode@61..96
+    ImportKeyword@61..67 "import"
+    Whitespace@67..68 " "
+    ImportMembersNode@68..76
+      OpenBrace@68..69 "{"
+      Whitespace@69..70 " "
+      ImportMemberNode@70..74
+        Ident@70..74 "sort"
+      Whitespace@74..75 " "
+      CloseBrace@75..76 "}"
+    Whitespace@76..77 " "
+    FromKeyword@77..81 "from"
+    Whitespace@81..82 " "
+    SymbolicModulePath@82..96 "openwdl/output"
+  Whitespace@96..97 "\n"
+  ImportKeyword@97..103 "import"
+  Whitespace@103..104 "\n"
+  TaskDefinitionNode@104..134
+    TaskKeyword@104..108 "task"
+    Whitespace@108..109 " "
+    Ident@109..111 "ok"
+    Whitespace@111..112 " "
+    OpenBrace@112..113 "{"
+    Whitespace@113..118 "\n    "
+    CommandSectionNode@118..132
+      CommandKeyword@118..125 "command"
+      Whitespace@125..126 " "
+      OpenHeredoc@126..129 "<<<"
+      CloseHeredoc@129..132 ">>>"
+    Whitespace@132..133 "\n"
+    CloseBrace@133..134 "}"
+  Whitespace@134..135 "\n"
+  ImportKeyword@135..141 "import"
+  Whitespace@141..142 " "
+  TaskKeyword@142..146 "task"
+  Whitespace@146..147 "\n"

@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.30.2 - 2026-12-09
+
 ### Added
 
 * `Linter` forwards the new `validation_block` and `validation_clause` visitor callbacks to lint

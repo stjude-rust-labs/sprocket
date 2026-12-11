@@ -177,8 +177,6 @@ pub enum Node<N: TreeNode = SyntaxNode> {
     ImportMember(ImportMember<N>),
     /// The braced selected-members clause in a symbolic import.
     ImportMembers(ImportMembers<N>),
-    /// The unquoted path of a symbolic import.
-    SymbolicModulePath(SymbolicModulePath<N>),
     /// An index expression.
     IndexExpr(IndexExpr<N>),
     /// An inequality expression.
@@ -350,7 +348,6 @@ ast_element_impl!(
         import_statement(): ImportStatementNode => ImportStatement => ImportStatement,
         import_member(): ImportMemberNode => ImportMember => ImportMember,
         import_members(): ImportMembersNode => ImportMembers => ImportMembers,
-        symbolic_module_path(): SymbolicModulePathNode => SymbolicModulePath => SymbolicModulePath,
         index_expr(): IndexExprNode => IndexExpr => IndexExpr,
         inequality_expr(): InequalityExprNode => InequalityExpr => InequalityExpr,
         input_section(): InputSectionNode => InputSection => InputSection,
@@ -571,6 +568,8 @@ pub enum Token<T: TreeToken = SyntaxToken> {
     StringTypeKeyword(StringTypeKeyword<T>),
     /// The `struct` keyword.
     StructKeyword(StructKeyword<T>),
+    /// A symbolic module path.
+    SymbolicModulePath(SymbolicModulePath<T>),
     /// The `task` keyword.
     TaskKeyword(TaskKeyword<T>),
     /// The `then` keyword.
@@ -666,6 +665,7 @@ ast_element_impl!(
         string_text(): LiteralStringText => StringText => StringText,
         string_type_keyword(): StringTypeKeyword => StringTypeKeyword => StringTypeKeyword,
         struct_keyword(): StructKeyword => StructKeyword => StructKeyword,
+        symbolic_module_path(): SymbolicModulePath => SymbolicModulePath => SymbolicModulePath,
         task_keyword(): TaskKeyword => TaskKeyword => TaskKeyword,
         then_keyword(): ThenKeyword => ThenKeyword => ThenKeyword,
         true_keyword(): TrueKeyword => TrueKeyword => TrueKeyword,

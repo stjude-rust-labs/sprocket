@@ -1361,6 +1361,28 @@ where
         }
     }
 
+    /// Temporarily morphs this parser into a parser for a new token type,
+    /// invokes `cb`, and restores the parser from the returned parser.
+    pub fn morph_with<T2, F, R>(&mut self, cb: F) -> R
+    where
+        T2: ParserToken<'a>,
+        T::Extras: Into<T2::Extras>,
+        F: FnOnce(Parser<'a, T2>) -> (Parser<'a, T>, R),
+    {
+        let input = Parser {
+            version: self.version,
+            lexer: self.lexer.take().map(Lexer::morph),
+            events: std::mem::take(&mut self.events),
+            recovery: std::mem::take(&mut self.recovery),
+            diagnostic_context: std::mem::take(&mut self.diagnostic_context),
+            buffered: std::mem::take(&mut self.buffered),
+            expr_depth: self.expr_depth,
+        };
+        let (p, result) = cb(input);
+        *self = p;
+        result
+    }
+
     /// Consumes the parser and returns an interpolator.
     pub fn into_interpolator<T2>(self) -> Interpolator<'a, T2>
     where
