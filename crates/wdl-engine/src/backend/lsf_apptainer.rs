@@ -1,14 +1,7 @@
-//! Experimental LSF + Apptainer (aka Singularity) task execution backend.
+//! LSF + Apptainer task execution backend.
 //!
-//! This experimental backend submits each task as an LSF job which invokes
-//! Apptainer to provide the appropriate container environment for the WDL
-//! command to execute.
-//!
-//! Due to the proprietary nature of LSF, and limited ability to install
-//! Apptainer locally or in CI, this is currently tested by hand; expect (and
-//! report) bugs! In follow-up work, we hope to build a limited test suite based
-//! on mocking CLI invocations and/or golden testing of generated
-//! `bsub`/`apptainer` scripts.
+//! Each task runs as an LSF job that invokes Apptainer on a compute node.
+//! Live qualification requires access to an LSF cluster and shared storage.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -690,7 +683,7 @@ impl Monitor {
     }
 }
 
-/// The experimental LSF + Apptainer backend.
+/// The LSF + Apptainer backend.
 ///
 /// See the module-level documentation for details.
 pub struct LsfApptainerBackend {

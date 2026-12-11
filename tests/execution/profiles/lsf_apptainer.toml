@@ -1,0 +1,6 @@
+[run.backends.default]
+type = "lsf_apptainer"
+# Replace the example queue and limits with values for your site.
+default_lsf_queue.name = "standard"
+default_lsf_queue.max_cpu_per_task = 4
+default_lsf_queue.max_memory_per_task = "16 GiB"

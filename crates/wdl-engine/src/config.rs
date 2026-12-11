@@ -555,14 +555,7 @@ impl Config {
         self.workflow.validate()?;
         self.task.validate()?;
 
-        if self.backends.is_empty() && self.backend == default_sentinel() {
-            // we'll use the default
-        } else {
-            let backend = &self.backend;
-            if !self.backends.contains_key(backend) {
-                bail!("a backend named `{backend}` is not present in the configuration");
-            }
-        }
+        self.backend()?;
 
         for backend in self.backends.values() {
             backend.validate().await?;
@@ -612,17 +605,20 @@ impl Config {
 
     /// Gets the backend configuration.
     ///
-    /// Returns an error if the configuration specifies a named backend that
-    /// isn't present in the configuration.
+    /// Uses Docker only as the implicit default when no backends are
+    /// configured. Any other missing name is an error.
     pub fn backend(&self) -> Result<Cow<'_, BackendConfig>> {
-        if !self.backends.is_empty() {
-            let backend = &self.backend;
-            return Ok(Cow::Borrowed(self.backends.get(backend).ok_or_else(
-                || anyhow!("a backend named `{backend}` is not present in the configuration"),
-            )?));
+        let backend = &self.backend;
+        if self.backends.is_empty() && backend == default_sentinel() {
+            return Ok(Cow::Owned(BackendConfig::default()));
         }
-        // Use the default
-        Ok(Cow::Owned(BackendConfig::default()))
+
+        self.backends
+            .get(backend)
+            .map(Cow::Borrowed)
+            .ok_or_else(|| {
+                anyhow!("a backend named `{backend}` is not present in the configuration")
+            })
     }
 
     /// Get the downloads cache directory.
@@ -1476,18 +1472,14 @@ pub enum BackendConfig {
         #[schemars(default, flatten)]
         config: TesBackendConfig,
     },
-    /// Use the experimental LSF + Apptainer task execution backend.
-    ///
-    /// Requires enabling experimental features.
+    /// Submit jobs to LSF and run task commands with Apptainer.
     LsfApptainer {
         /// The inner LSF Apptainer backend configuration.
         #[toml(default, style = Header, flatten, with = flatten_any)]
         #[schemars(default, flatten)]
         config: LsfApptainerBackendConfig,
     },
-    /// Use the experimental Slurm + Apptainer task execution backend.
-    ///
-    /// Requires enabling experimental features.
+    /// Submit jobs to Slurm and run task commands with Apptainer.
     SlurmApptainer {
         /// The inner Slurm Apptainer backend configuration.
         #[toml(default, style = Header, flatten, with = flatten_any)]
@@ -3740,6 +3732,35 @@ cgroup_usage = false
     }
 
     #[tokio::test]
+    async fn backend_selection_and_validation_agree() {
+        let mut config = Config::default();
+        assert_eq!(config.backend().unwrap().name(), "docker");
+        config.validate().await.unwrap();
+
+        // An unknown name must fail even if Docker or another backend is
+        // available.
+        config.backend = "missing".into();
+        for backends in [IndexMap::new(), Config::local().backends] {
+            config.backends = backends;
+            let expected = "a backend named `missing` is not present in the configuration";
+            assert_eq!(config.backend().unwrap_err().to_string(), expected);
+            assert_eq!(config.validate().await.unwrap_err().to_string(), expected);
+        }
+
+        config.backend = "default".into();
+        assert_eq!(config.backend().unwrap().name(), "local");
+        config.validate().await.unwrap();
+
+        // A single non-default entry must still be selected by name.
+        config.backends = [("other".into(), BackendConfig::default())].into();
+        assert!(config.backend().is_err());
+        assert!(config.validate().await.is_err());
+        config.backend = "other".into();
+        assert_eq!(config.backend().unwrap().name(), "docker");
+        config.validate().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn test_config_validate() {
         // Test invalid task config
         let mut config = Config::default();
@@ -3786,33 +3807,6 @@ cgroup_usage = false
             config.validate().await.unwrap_err().to_string(),
             "configuration value `regex_cache_capacity` cannot be zero"
         );
-
-        // Test invalid backend name
-        let config = Config {
-            backend: "foo".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            config.validate().await.unwrap_err().to_string(),
-            "a backend named `foo` is not present in the configuration"
-        );
-        let config = Config {
-            backend: "bar".into(),
-            backends: [("foo".to_string(), BackendConfig::default())].into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            config.validate().await.unwrap_err().to_string(),
-            "a backend named `bar` is not present in the configuration"
-        );
-
-        // Test a singular backend
-        let config = Config {
-            backend: "foo".to_string(),
-            backends: [("foo".to_string(), BackendConfig::default())].into(),
-            ..Default::default()
-        };
-        config.validate().await.expect("config should validate");
 
         // Test invalid local backend cpu config
         let config = Config {

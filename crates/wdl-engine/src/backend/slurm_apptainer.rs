@@ -1,14 +1,7 @@
-//! Experimental Slurm + Apptainer (aka Singularity) task execution backend.
+//! Slurm + Apptainer task execution backend.
 //!
-//! This experimental backend submits each task as an Slurm job which invokes
-//! Apptainer to provide the appropriate container environment for the WDL
-//! command to execute.
-//!
-//! Due to the difficulty of getting a Slurm test cluster spun up, and limited
-//! ability to install Apptainer locally or in CI, this is currently tested by
-//! hand; expect (and report) bugs! In follow-up work, we hope to build a
-//! limited test suite based on mocking CLI invocations and/or golden testing of
-//! generated `srun`/`apptainer` scripts.
+//! Each task runs as a Slurm job that invokes Apptainer on a compute node.
+//! Live qualification requires access to a Slurm cluster and shared storage.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -904,7 +897,7 @@ impl Monitor {
     }
 }
 
-/// The experimental Slurm + Apptainer backend.
+/// The Slurm + Apptainer backend.
 ///
 /// See the module-level documentation for details.
 pub struct SlurmApptainerBackend {

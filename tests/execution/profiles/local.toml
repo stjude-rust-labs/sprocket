@@ -1,0 +1,3 @@
+[run.backends.default]
+type = "local"
+cpu = 1

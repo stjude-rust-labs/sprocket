@@ -2922,7 +2922,18 @@ mod tests {
 
     /// Helper for evaluating a simple task with the given call cache mode.
     async fn evaluate_task(config: Config, root_dir: &Path, source: &str) -> EvaluatedTask {
-        evaluate_task_with_events(config, root_dir, source).await.0
+        let (evaluated, events) = evaluate_task_with_events(config, root_dir, source).await;
+        // Swarm handles scheduling itself and skips the local task manager's
+        // "running task" log. Check dispatch through the shared engine event.
+        if !evaluated.cached() {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, EngineEvent::TaskExecuting { .. })),
+                "expected the task to have executed"
+            );
+        }
+        evaluated
     }
 
     #[tokio::test]
@@ -3894,10 +3905,6 @@ task test {
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
         );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
-        );
 
         let evaluated = evaluate_task(config, root_dir.path(), SOURCE).await;
         assert!(evaluated.cached());
@@ -4091,10 +4098,6 @@ task test {
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
         );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
-        );
 
         let evaluated = evaluate_task(config, root_dir.path(), SOURCE).await;
         assert!(evaluated.cached());
@@ -4158,10 +4161,6 @@ task test {
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
         );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
-        );
 
         let evaluated = evaluate_task(config, root_dir.path(), SOURCE).await;
         assert!(evaluated.cached());
@@ -4223,10 +4222,6 @@ task test {
         assert!(
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
-        );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
         );
 
         let evaluated = evaluate_task(config, root_dir.path(), SOURCE).await;
@@ -4300,10 +4295,6 @@ task test {
         assert!(
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
-        );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
         );
 
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
@@ -4414,10 +4405,6 @@ task test {
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
         );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
-        );
 
         // Evaluate the source again; the result should be cached
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
@@ -4527,10 +4514,6 @@ task test {
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
         );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
-        );
 
         // Evaluate the source again; the result should be cached
         let evaluated = evaluate_task(config.clone(), root_dir.path(), SOURCE).await;
@@ -4623,10 +4606,6 @@ task test {
         assert!(
             logs_contain("call cache miss"),
             "expected first run to miss the cache"
-        );
-        assert!(
-            logs_contain("running task"),
-            "expected the task to have executed"
         );
 
         // Evaluate the source again; it should be served from the cache despite

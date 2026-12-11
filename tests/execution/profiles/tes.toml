@@ -1,0 +1,6 @@
+# Use a private copy with your service, storage and authentication settings.
+[run.backends.default]
+type = "tes"
+service = "https://tes.example.org"
+inputs = "s3://example/qualification/inputs/"
+outputs = "s3://example/qualification/outputs/"

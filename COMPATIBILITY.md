@@ -39,6 +39,7 @@ explicitly marks them unstable:
 | Command line | Non-`dev` commands, options, arguments, and documented behavior | `sprocket --help`, subcommand help, and [Sprocket documentation](https://sprocket.bio/) |
 | Process behavior | Documented exit statuses and placement of output on standard output or standard error | This policy, command help, and [Sprocket documentation](https://sprocket.bio/) |
 | Configuration | Documented `sprocket.toml` keys, value types, defaults, and meanings | The version of `jsonschemas/sprocket.toml.json` shipped with the release for structure and types, and [configuration documentation](https://sprocket.bio/configuration/overview.html) for behavior |
+| Execution | Observable task and workflow behavior, including backend-specific limits | [Execution contract and backend support matrix](EXECUTION.md) |
 | HTTP API | `/api/v1` paths, methods, parameters, request and response bodies, status codes, and documented meanings | The server's `/api/v1/openapi.json` document and [server documentation](https://sprocket.bio/subcommands/server.html) |
 | Machine-readable output | Documented JSON fields, types, meanings, exit status, and output stream, including documented generated JSON files | Command help and [Sprocket documentation](https://sprocket.bio/) |
 | Run artifacts | Documented `inputs.json` and `outputs.json` formats and documented `--index-on` behavior | [Provenance documentation](https://sprocket.bio/concepts/provenance.html) |

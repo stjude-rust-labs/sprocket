@@ -1,0 +1,14 @@
+# Each guarantee in EXECUTION.md applies to every profile. The qualification
+# guide describes the checks and the backend-specific observations.
+"Backend selection" = ["Selection", "Round trip"]
+"Lifecycle" = ["Round trip", "Failure", "Cancellation"]
+"Resource requirements" = ["Round trip", "Resource limits"]
+"Cancellation" = ["Cancellation"]
+"Retries" = ["Retry", "Failure"]
+"Call caching" = ["Cache", "Failure"]
+"Localization" = ["Round trip"]
+"Cleanup" = ["Cleanup"]
+"Logs" = ["Round trip"]
+"Outputs" = ["Round trip", "Failure"]
+"Provenance" = ["Round trip", "Retry"]
+"Failure propagation" = ["Failure"]

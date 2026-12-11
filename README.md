@@ -45,7 +45,8 @@
 - **`sprocket inputs`** writes template input file (JSON or YAML) for a task or workflow.
 - **`sprocket lint`** performs static analysis on a document or directory of documents with
   additional linting rules enabled (effectively a shortcut for `check --lint`).
-- **`sprocket run`** runs a task or workflow.
+- **`sprocket run`** runs a task or workflow. See the
+  [execution contract and backend support matrix](EXECUTION.md).
 - **`sprocket test`** runs unit tests for a WDL workspace.
 - **`sprocket validate`** validates a set of inputs read from files or on the command line against a
   task or workflow.

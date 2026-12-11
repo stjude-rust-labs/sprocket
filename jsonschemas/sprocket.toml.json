@@ -2079,7 +2079,7 @@
           ]
         },
         {
-          "description": "Use the experimental LSF + Apptainer task execution backend.\n\nRequires enabling experimental features.",
+          "description": "Submit jobs to LSF and run task commands with Apptainer.",
           "type": "object",
           "properties": {
             "type": {
@@ -2169,7 +2169,7 @@
           ]
         },
         {
-          "description": "Use the experimental Slurm + Apptainer task execution backend.\n\nRequires enabling experimental features.",
+          "description": "Submit jobs to Slurm and run task commands with Apptainer.",
           "type": "object",
           "properties": {
             "type": {
