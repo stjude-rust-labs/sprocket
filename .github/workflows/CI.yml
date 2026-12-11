@@ -230,7 +230,7 @@ jobs:
           fi
           cargo llvm-cov nextest --profile=ci --ignore-default-filter -E "not (kind(bench))" --locked -p wdl-engine -p sprocket --all-features --no-fail-fast --codecov --output-path codecov.json
 
-      - name: Test the Caddy deployment
+      - name: Test the server behind an authenticating reverse proxy
         if: runner.os == 'Linux'
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/caddy.tar.gz" \

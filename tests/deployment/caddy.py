@@ -1,4 +1,4 @@
-"""Run the Caddy deployment test with a built Sprocket binary and Caddy 2.11.9."""
+"""Run Sprocket's reverse-proxy integration test with Caddy 2.11.9."""
 
 import argparse
 import http.client
@@ -266,12 +266,11 @@ def proxy(directory, env, backend_port, log):
         port = listener.getsockname()[1]
     caddy_env = dict(
         env,
-        BIND_ADDRESS=HOST,
-        SITE_HOST="localhost",
         SPROCKET_PORT=str(backend_port),
         HTTPS_PORT=str(port),
     )
-    command = ["caddy", "run", "--config", str(ROOT / "examples/caddy/Caddyfile")]
+    fixture = Path(__file__).resolve().with_name("Caddyfile")
+    command = ["caddy", "run", "--config", str(fixture)]
     with daemon(command, directory, caddy_env, log) as caddy:
         yield port, caddy
 
@@ -405,8 +404,8 @@ def main():
         http.client.HTTPException,
         subprocess.TimeoutExpired,
     ) as error:
-        sys.exit(f"Caddy deployment test failed: {error}")
-    print("Caddy deployment test passed")
+        sys.exit(f"Reverse-proxy integration test failed: {error}")
+    print("Reverse-proxy integration test passed")
 
 
 if __name__ == "__main__":

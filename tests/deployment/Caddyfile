@@ -1,3 +1,5 @@
+# For use only by the Sprocket reverse-proxy integration test.
+# The test supplies both ports and generates temporary TLS certificates.
 {
 	admin off
 	persist_config off
@@ -23,8 +25,8 @@
 	}
 }
 
-https://:{$HTTPS_PORT:8443} {
-	bind {$BIND_ADDRESS:127.0.0.1}
+https://:{$HTTPS_PORT} {
+	bind 127.0.0.1
 	tls server.pem server.key {
 		client_auth {
 			mode require_and_verify
@@ -32,7 +34,7 @@ https://:{$HTTPS_PORT:8443} {
 		}
 	}
 
-	@wrongHost not host {$SITE_HOST:localhost}
+	@wrongHost not host localhost
 	respond @wrongHost 421
 
 	# Reject cross-origin browser requests, including simple POSTs.
@@ -46,7 +48,7 @@ https://:{$HTTPS_PORT:8443} {
 		max_size 1MiB
 	}
 
-	reverse_proxy 127.0.0.1:{$SPROCKET_PORT:8080} {
+	reverse_proxy 127.0.0.1:{$SPROCKET_PORT} {
 		header_up -Authorization
 		header_up -Proxy-Authorization
 		header_up -Cookie
