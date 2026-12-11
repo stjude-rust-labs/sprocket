@@ -1,5 +1,5 @@
-warning: unknown configuration field `run.http`
-  ┌─ bad.toml:1:6
+error: failed to deserialize configuration file `bad.toml`
+  ┌─ bad.toml:2:15
   │
-1 │ [run.http]
-  │      ^^^^ unexpected key
+2 │ parallelism = 0
+  │               ^ expected a positive integer or `available` for parallelism
