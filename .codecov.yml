@@ -1,6 +1,14 @@
 codecov:
   notify:
-    after_n_builds: 9
+    # The two Rust test matrices always upload. Python adds three more uploads
+    # when the bindings change, so wait for the CI run to finish as well.
+    after_n_builds: 6
+    wait_for_ci: true
+
+flag_management:
+  individual_flags:
+    - name: python
+      carryforward: true
 
 coverage:
   status:

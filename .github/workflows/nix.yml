@@ -1,35 +1,28 @@
 name: Nix
 
-# Builds the flake to keep the `nix build`/`nix run` install path working. The
-# heavy build runs on every push to `main` and on pull requests that touch the
-# flake or the Cargo manifests—the only changes that can break it now that
-# dependencies are vendored straight from `Cargo.lock`. Releases are gated
-# separately in `release.yml`.
+# CI.yml selects PRs that affect the flake. Releases check it separately in release.yml.
+
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    paths:
-      - "flake.nix"
-      - "flake.lock"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "**/*.nix"
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+      # Use upstream Nix in both workflows that share the store cache.
+      # The cache action cannot merge the Determinate Nix 3.25 store schema.
+      # https://github.com/nix-community/cache-nix-action/issues/372
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: cachix/install-nix-action@v32
       - name: Cache the Nix store
         uses: nix-community/cache-nix-action@v7.0.2
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
+          # Pull request caches take up space but cannot be shared across PRs.
+          save: ${{ github.ref == 'refs/heads/main' }}
       # Builds every `checks` output, including the `sprocket` package and the
       # `sprocket-smoke` test that runs the produced binary.
       - name: Build and check the flake

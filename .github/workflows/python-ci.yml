@@ -4,11 +4,11 @@ permissions:
   contents: read
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
 
 env:
   RUST_BACKTRACE: full
@@ -29,20 +29,20 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Update Rust
         run: rustup update stable && rustup default stable && rustup component add llvm-tools
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov@0.8
+          tool: cargo-llvm-cov@0.9
 
       - name: Create virtual environment
         run: python -m venv --upgrade-deps .venv
@@ -81,23 +81,24 @@ jobs:
         run: cargo llvm-cov report -p sprocket-py -p wdl-diagnostics -p wdl-grammar -p wdl-ast --codecov --output-path=codecov-rust.json
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: codecov-py.json,codecov-rust.json
+          flags: python
           fail_ci_if_error: true
 
   type-check:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Update Rust
         run: rustup update stable && rustup default stable
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
 
@@ -120,32 +121,3 @@ jobs:
 
       - name: Check stubs
         run: python -m mypy.stubtest sprocket_bio
-
-  format:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Check formatting
-        uses: psf/black@stable
-        with:
-          use_pyproject: true
-
-  sort-imports:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version-file: .python-version
-
-      # `isort` requires third-party dependencies to be installed before running. We skip this
-      # because `sprocket_bio` doesn't have any dependencies.
-      - name: Check import sorting
-        run: |
-          python -m pip install "isort~=8.0"
-          isort --check-only --diff python/

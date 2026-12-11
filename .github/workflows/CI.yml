@@ -1,4 +1,4 @@
-name: Rust CI
+name: CI
 
 on:
   push:
@@ -6,6 +6,10 @@ on:
       - main
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   RUST_BACKTRACE: full
@@ -21,33 +25,30 @@ jobs:
   spelling:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Spell Check Repo
-        uses: crate-ci/typos@v1.52.2
-
-  markdown:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: rvben/rumdl@v0
-        with:
-          command: fmt-check
+        uses: crate-ci/typos@v1.53.0
 
   format:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Update Rust
         run: rustup update nightly && rustup default nightly
       - name: Install rustfmt
         run: rustup component add rustfmt
       - name: Check source code formatting
         run: cargo --locked fmt -- --check
+      - name: Check Markdown formatting
+        if: ${{ !cancelled() }}
+        uses: rvben/rumdl@v0
+        with:
+          command: fmt-check
 
   sort:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Update Rust
         run: rustup update stable
       - name: Install `cargo-sort`
@@ -57,25 +58,118 @@ jobs:
       - name: Check for sorted `Cargo.toml`
         run: cargo --locked sort -w --check
 
-  lint:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+  workspace-checks:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+      - name: Update Rust
+        run: rustup update stable && rustup default stable
+      - name: Install cargo-workspace-lints and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: |
+            cargo-workspace-lints@0.1
+            cargo-deny@0.22
+      - run: cargo --locked workspace-lints
+      - run: cargo --locked deny check
+        if: ${{ !cancelled() }}
+
+  lint-linux:
+    name: lint (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps: &clippy
+      - uses: actions/checkout@v7
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - name: Install clippy
         run: rustup component add clippy
+      # A cache hit here shortens the wait for every second-stage job.
+      - name: Cache Linux Clippy dependencies
+        if: runner.os == 'Linux'
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       - name: Check source code for lints
         run: cargo --locked clippy --workspace --tests --all-features -- --deny warnings
 
-  check-fuzz:
+  python-format:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check formatting
+        uses: psf/black@stable
+        with:
+          use_pyproject: true
+
+  sort-imports:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+
+      # `isort` requires third-party dependencies to be installed before running. We skip this
+      # because `sprocket_bio` doesn't have any dependencies.
+      - name: Check import sorting
+        run: |
+          python -m pip install "isort~=9.0"
+          isort --check-only --diff python/
+
+  approve:
+    name: Approve full suite
+    needs: [spelling, format, sort, workspace-checks, lint-linux, python-format, sort-imports]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # The full-ci environment requires a review by @stjude-rust-labs/sprocket.
+    environment:
+      name: full-ci
+      deployment: false
+    outputs:
+      gauntlet: ${{ steps.changes.outputs.gauntlet }}
+      check-fuzz: ${{ steps.changes.outputs.check-fuzz }}
+      python: ${{ steps.changes.outputs.python }}
+      cli: ${{ steps.changes.outputs.cli }}
+      msrv: ${{ steps.changes.outputs.msrv }}
+      nix: ${{ steps.changes.outputs.nix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select checks affected by this PR
+        id: changes
+        run: bash .github/scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
+
+  # Pushes to main and manual runs skip approval but still need the quick checks.
+  lint:
+    needs: approve
+    if: &run-suite >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.result == 'success') }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps: *clippy
+
+  check-fuzz:
+    needs: approve
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.check-fuzz == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - name: Update Rust
@@ -83,13 +177,15 @@ jobs:
       - run: cargo check -p fuzz --bins --locked
 
   test:
+    needs: approve
+    if: *run-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/install-shellcheck
       - name: Update Rust
         run: rustup update nightly && rustup default nightly && rustup component add llvm-tools
@@ -99,7 +195,7 @@ jobs:
       # the runner image includes.
       - name: Setup Python
         id: python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
 
@@ -127,10 +223,10 @@ jobs:
             cargo-llvm-cov@0.9
             nextest@0.9
 
-      # Pre-warm the npx cache so parallel tests don't race to install it.
+      # Match wdl-doc's Pagefind version so parallel tests don't race to install it.
       - name: Install Pagefind
         if: runner.os == 'Linux'
-        run: npx -y pagefind@1.5.0 --help
+        run: &install-pagefind npx -y pagefind@1.6.0 --help
 
       # nextest doesn't support doc tests yet (https://github.com/nextest-rs/nextest/issues/16),
       # so nextest coverage and doctest coverage are collected in separate `--no-report` passes
@@ -148,7 +244,7 @@ jobs:
           cargo llvm-cov report --workspace --doctests --codecov --output-path codecov.json
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: codecov.json
@@ -156,9 +252,13 @@ jobs:
           exclude: "crates/gauntlet"
 
   a11y:
+    needs: approve
+    if: &run-cli >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.cli == 'true') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - name: Cache build artifacts
@@ -168,9 +268,9 @@ jobs:
           cache-bin: false
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 26
       - name: Pre-warm Pagefind
-        run: npx -y pagefind@1.5.0 --help
+        run: *install-pagefind
       - name: Build sprocket
         run: cargo build --release --locked --bin sprocket
       - name: Generate documentation
@@ -192,13 +292,15 @@ jobs:
           exit "$status"
 
   engine-test:
+    needs: approve
+    if: *run-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/install-shellcheck
       - name: Update Rust
         run: rustup update stable && rustup default stable && rustup component add llvm-tools
@@ -212,7 +314,7 @@ jobs:
 
       # See the `test` job
       - name: Install Pagefind
-        run: npx -y pagefind@1.5.0 --help
+        run: *install-pagefind
 
       - name: Pull test images
         if: runner.os == 'Linux'
@@ -231,77 +333,89 @@ jobs:
           cargo llvm-cov nextest --profile=ci --ignore-default-filter -E "not (kind(bench))" --locked -p wdl-engine -p sprocket --all-features --no-fail-fast --codecov --output-path codecov.json
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v6
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: codecov.json
           fail_ci_if_error: true
 
   docs:
+    needs: approve
+    if: *run-suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - name: Update Rust
         run: rustup update stable && rustup default stable
-      - run: cargo --locked doc
+      - run: cargo --locked doc --workspace --no-deps
 
-  gauntlet:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    steps:
-      - uses: actions/checkout@v6
+  # GitHub evaluates a job's condition before expanding its matrix. Use
+  # explicit names so each required OS check is reported even when skipped.
+  gauntlet-linux:
+    name: gauntlet (ubuntu-latest)
+    needs: approve
+    if: &run-gauntlet >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.gauntlet == 'true') }}
+    runs-on: ubuntu-latest
+    steps: &gauntlet
+      - uses: actions/checkout@v7
       - run: git config --global core.autocrlf false
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - run: cargo --locked run -p gauntlet --release --bin gauntlet
 
-  arena:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    steps:
-      - uses: actions/checkout@v6
+  gauntlet-macos:
+    name: gauntlet (macos-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: macos-latest
+    steps: *gauntlet
+
+  gauntlet-windows:
+    name: gauntlet (windows-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: windows-latest
+    steps: *gauntlet
+
+  arena-linux:
+    name: arena (ubuntu-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: ubuntu-latest
+    steps: &arena
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/install-shellcheck
       - run: git config --global core.autocrlf false
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - run: cargo --locked run -p gauntlet --release --bin gauntlet -- --arena
 
-  workspace-lints-enabled:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - name: Update Rust
-        run: rustup update stable && rustup default stable
-      - name: Install `cargo-workspace-lints`
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-workspace-lints@0.1
-      - run: cargo --locked workspace-lints
+  arena-macos:
+    name: arena (macos-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: macos-latest
+    steps: *arena
 
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - name: Update Rust
-        run: rustup update stable && rustup default stable
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.19
-      - run: cargo --locked deny check
+  arena-windows:
+    name: arena (windows-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: windows-latest
+    steps: *arena
 
   msrv:
+    needs: approve
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.msrv == 'true') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - name: Install cargo-msrv
@@ -313,9 +427,11 @@ jobs:
         run: cargo --locked msrv verify --output-format minimal --all-features
 
   udeps:
+    needs: approve
+    if: *run-suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Update Rust
         run: rustup update nightly && rustup default nightly
       - name: Install cargo-udeps
@@ -324,3 +440,79 @@ jobs:
           tool: cargo-udeps@0.1
       - name: Ensure no unused dependencies
         run: cargo --locked udeps
+
+  python:
+    needs: approve
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.python == 'true') }}
+    uses: ./.github/workflows/python-ci.yml
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  spec:
+    needs: approve
+    if: *run-cli
+    uses: ./.github/workflows/spec-compliance.yml
+
+  nix:
+    needs: approve
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.nix == 'true') }}
+    uses: ./.github/workflows/nix.yml
+
+  # GitHub accepts skipped checks for merging. Report the workspace lints
+  # and the full suite under a check name main already requires, so older
+  # PRs do not need a new check before this workflow lands.
+  full-ci:
+    name: workspace-lints-enabled
+    if: always()
+    needs:
+      - spelling
+      - format
+      - sort
+      - workspace-checks
+      - lint-linux
+      - python-format
+      - sort-imports
+      - approve
+      - lint
+      - check-fuzz
+      - test
+      - a11y
+      - engine-test
+      - docs
+      - gauntlet-linux
+      - gauntlet-macos
+      - gauntlet-windows
+      - arena-linux
+      - arena-macos
+      - arena-windows
+      - msrv
+      - udeps
+      - python
+      - spec
+      - nix
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require successful checks and full suite approval
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -er '
+            # Only accept a skipped PR job when its selector explicitly returned false.
+            def selector:
+              if startswith("gauntlet-") or startswith("arena-") then "gauntlet"
+              elif . == "a11y" or . == "spec" then "cli"
+              else . end;
+            .approve.outputs as $changes
+            | if env.GITHUB_EVENT_NAME == "pull_request" then
+                with_entries(select(.value.result != "skipped" or $changes[.key | selector] != "false"))
+            elif .approve.result == "skipped" then del(.approve)
+            else . end
+            | with_entries(select(.value.result != "success"))
+            | if length == 0 then "All required jobs passed"
+              else error("Unsuccessful jobs: " + (keys | join(", "))) end
+          ' <<< "$RESULTS"
