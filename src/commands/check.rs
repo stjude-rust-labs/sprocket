@@ -30,6 +30,7 @@ use crate::commands::Action;
 use crate::commands::CommandError;
 use crate::commands::CommandOutput;
 use crate::commands::CommandResult;
+use crate::report::JSON_SCHEMA_VERSION;
 use crate::report::JsonReport;
 
 /// Baseline generation action.
@@ -312,6 +313,26 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
         new_baseline
             .write(&baseline_path)
             .context("failed to write baseline file")?;
+        if report_mode == Mode::Json {
+            let saved_path = std::fs::canonicalize(&baseline_path)
+                .context("failed to resolve saved baseline file")?;
+            let summary = serde_json::json!({
+                "schema_version": JSON_SCHEMA_VERSION,
+                "baseline": {
+                    "path": saved_path,
+                    "entry_count": new_baseline.entries().len(),
+                }
+            });
+            let mut bytes =
+                serde_json::to_vec(&summary).context("failed to serialize baseline summary")?;
+            bytes.push(b'\n');
+            let stdout = std::io::stdout();
+            let mut stdout = stdout.lock();
+            stdout
+                .write_all(&bytes)
+                .context("failed to write baseline summary")?;
+            stdout.flush().context("failed to flush baseline summary")?;
+        }
         output.completed_stderr(
             GENERATE,
             format!(
@@ -381,9 +402,7 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
             .collect();
 
         if let Some(report) = json_report.as_mut() {
-            report
-                .push_file(result.document(), diagnostics)
-                .context("failed to build JSON report")?;
+            report.push_file(result.document(), diagnostics);
         } else if !diagnostics.is_empty() {
             let path = result.document().path().to_string();
             let source = result.document().root().text().to_string();

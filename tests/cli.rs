@@ -913,6 +913,10 @@ fn main() {
         test_json_report().map_err(Into::into)
     }));
 
+    trials.push(Trial::test("check/json-baseline", || {
+        test_json_baseline().map_err(Into::into)
+    }));
+
     libtest_mimic::run(&args, trials).exit();
 }
 
@@ -984,6 +988,7 @@ fn test_json_report() -> Result<()> {
     ])?;
     assert!(output.status.success());
     let report = parse(&output)?;
+    assert_eq!(report["schema_version"].as_u64(), Some(1));
     let files = report["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
     for (index, (file, (path, text))) in files
@@ -1003,6 +1008,22 @@ fn test_json_report() -> Result<()> {
             assert_eq!(file["diagnostics"][0]["rule"], "UnusedInput");
         }
     }
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "check",
+        "clean.wdl",
+    ])?;
+    assert!(output.status.success());
+    let clean_report = parse(&output)?;
+    assert_eq!(clean_report["schema_version"].as_u64(), Some(1));
+    assert_eq!(clean_report["files"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        clean_report["files"][0]["diagnostics"],
+        serde_json::json!([])
+    );
 
     let output = run(&[
         "--skip-config-search",
@@ -1235,8 +1256,17 @@ fn test_json_report() -> Result<()> {
         "lint.wdl",
     ])?;
     assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(dir.path().join("sprocket-baseline.toml").exists());
+    let baseline_path = dir.path().join("sprocket-baseline.toml");
+    assert_eq!(
+        parse(&output)?,
+        serde_json::json!({
+            "schema_version": 1,
+            "baseline": {
+                "path": fs::canonicalize(&baseline_path)?,
+                "entry_count": wdl::lint::Baseline::load(&baseline_path)?.entries().len(),
+            }
+        })
+    );
 
     let output = run(&[
         "--skip-config-search",
@@ -1259,6 +1289,131 @@ fn test_json_report() -> Result<()> {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(parse(&output)?["files"].as_array().unwrap().len(), 1);
     assert!(std::str::from_utf8(&output.stderr)?.contains("stale"));
+
+    Ok(())
+}
+
+/// Checks baseline generation output and ensures write failures emit no
+/// summary.
+fn test_json_baseline() -> Result<()> {
+    let dir = TempDir::new()?;
+    let source = dir.path().join("source.wdl");
+    let baseline_path = dir.path().join("sprocket-baseline.toml");
+    fs::write(
+        &source,
+        "version 1.1\nworkflow test {\n    input {\n        Int unused_value\n    }\n}\n",
+    )?;
+
+    let run = |args: &[&str]| -> Result<std::process::Output> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sprocket"));
+        common::configure_child_llvm_profile(&mut command);
+        Ok(command
+            .current_dir(dir.path())
+            .env("SPROCKET_CONFIG_ROOT", dir.path())
+            .env("SPROCKET_CACHE_ROOT", dir.path().join("cache"))
+            .args(args)
+            .output()?)
+    };
+
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "lint",
+        "--generate-baseline",
+        "source.wdl",
+    ])?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved = wdl::lint::Baseline::load(&baseline_path)?;
+    assert!(!saved.entries().is_empty());
+    assert!(baseline_path.is_file());
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(summary["schema_version"].as_u64(), Some(1));
+    assert!(Path::new(summary["baseline"]["path"].as_str().unwrap()).is_absolute());
+    assert_eq!(
+        summary,
+        serde_json::json!({
+            "schema_version": 1,
+            "baseline": {
+                "path": fs::canonicalize(&baseline_path)?,
+                "entry_count": saved.entries().len(),
+            }
+        })
+    );
+    assert!(std::str::from_utf8(&output.stderr)?.contains("Generated baseline with"));
+
+    fs::write(&source, "version 1.1\nworkflow clean {}\n")?;
+    let output = run(&[
+        "--skip-config-search",
+        "--report-mode",
+        "json",
+        "check",
+        "--generate-baseline",
+        "source.wdl",
+    ])?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(summary["schema_version"].as_u64(), Some(1));
+    assert_eq!(
+        summary,
+        serde_json::json!({
+            "schema_version": 1,
+            "baseline": {
+                "path": fs::canonicalize(&baseline_path)?,
+                "entry_count": 0,
+            }
+        })
+    );
+    assert_eq!(
+        wdl::lint::Baseline::load(&baseline_path)?.entries().len(),
+        0
+    );
+
+    fs::write(
+        dir.path().join("sprocket.toml"),
+        "[check]\nbaseline = \"missing/baseline.toml\"\n",
+    )?;
+    let output = run(&[
+        "--skip-config-search",
+        "--config",
+        "sprocket.toml",
+        "--report-mode",
+        "json",
+        "lint",
+        "--generate-baseline",
+        "source.wdl",
+    ])?;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(std::str::from_utf8(&output.stderr)?.contains("failed to write baseline file"));
+    assert!(!dir.path().join("missing/baseline.toml").exists());
+
+    fs::write(
+        &source,
+        "version 1.1\nworkflow test { input { Int unused_value } }\n",
+    )?;
+    let output = run(&[
+        "--skip-config-search",
+        "lint",
+        "--generate-baseline",
+        "source.wdl",
+    ])?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    assert!(std::str::from_utf8(&output.stderr)?.contains("Generated baseline with"));
+    assert!(baseline_path.exists());
 
     Ok(())
 }
