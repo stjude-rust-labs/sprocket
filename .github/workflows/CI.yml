@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   RUST_BACKTRACE: full
   CARGO_TERM_COLOR: always
@@ -25,14 +29,6 @@ jobs:
       - name: Spell Check Repo
         uses: crate-ci/typos@v1.53.0
 
-  markdown:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: rvben/rumdl@v0
-        with:
-          command: fmt-check
-
   format:
     runs-on: ubuntu-latest
     steps:
@@ -43,6 +39,11 @@ jobs:
         run: rustup component add rustfmt
       - name: Check source code formatting
         run: cargo --locked fmt -- --check
+      - name: Check Markdown formatting
+        if: ${{ !cancelled() }}
+        uses: rvben/rumdl@v0
+        with:
+          command: fmt-check
 
   sort:
     runs-on: ubuntu-latest
@@ -57,22 +58,54 @@ jobs:
       - name: Check for sorted `Cargo.toml`
         run: cargo --locked sort -w --check
 
-  lint:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+  workspace-lints-enabled:
+    runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+      - name: Update Rust
+        run: rustup update stable && rustup default stable
+      - name: Install cargo-workspace-lints and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: |
+            cargo-workspace-lints@0.1
+            cargo-deny@0.22
+      - run: cargo --locked workspace-lints
+      - run: cargo --locked deny check
+        if: ${{ !cancelled() }}
+
+  lint-linux:
+    name: lint (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps: &clippy
       - uses: actions/checkout@v7
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - name: Install clippy
         run: rustup component add clippy
+      # A cache hit here shortens the wait for every second-stage job.
+      - name: Cache Linux Clippy dependencies
+        if: runner.os == 'Linux'
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
       - name: Check source code for lints
         run: cargo --locked clippy --workspace --tests --all-features -- --deny warnings
 
+  # GitHub accepts skipped checks for merging, so every job in the first
+  # stage must itself be a required check on main.
+  lint:
+    needs: &preflight [spelling, format, sort, workspace-lints-enabled, lint-linux]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps: *clippy
+
   check-fuzz:
+    needs: *preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -83,6 +116,7 @@ jobs:
       - run: cargo check -p fuzz --bins --locked
 
   test:
+    needs: *preflight
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -156,6 +190,7 @@ jobs:
           exclude: "crates/gauntlet"
 
   a11y:
+    needs: *preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -192,6 +227,7 @@ jobs:
           exit "$status"
 
   engine-test:
+    needs: *preflight
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -238,6 +274,7 @@ jobs:
           fail_ci_if_error: true
 
   docs:
+    needs: *preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -248,6 +285,7 @@ jobs:
       - run: cargo --locked doc --workspace --no-deps
 
   gauntlet:
+    needs: *preflight
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -261,6 +299,7 @@ jobs:
       - run: cargo --locked run -p gauntlet --release --bin gauntlet
 
   arena:
+    needs: *preflight
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -274,31 +313,8 @@ jobs:
         run: rustup update stable && rustup default stable
       - run: cargo --locked run -p gauntlet --release --bin gauntlet -- --arena
 
-  workspace-lints-enabled:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Update Rust
-        run: rustup update stable && rustup default stable
-      - name: Install `cargo-workspace-lints`
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-workspace-lints@0.1
-      - run: cargo --locked workspace-lints
-
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Update Rust
-        run: rustup update stable && rustup default stable
-      - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.22
-      - run: cargo --locked deny check
-
   msrv:
+    needs: *preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -313,6 +329,7 @@ jobs:
         run: cargo --locked msrv verify --output-format minimal --all-features
 
   udeps:
+    needs: *preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
