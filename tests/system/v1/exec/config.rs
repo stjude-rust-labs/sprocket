@@ -6,35 +6,24 @@ use anyhow::Result;
 use sprocket::ServerConfig;
 use tempfile::TempDir;
 use url::Url;
-use wdl::engine::EngineConfig;
-use wdl::engine::EvaluationConfig;
 
-async fn make_config(
-    output_dir: PathBuf,
+fn make_config(
     allowed_file_paths: Vec<PathBuf>,
     allowed_urls: Vec<Url>,
     max_concurrent_runs: Option<usize>,
-) -> Result<(ServerConfig, EvaluationConfig)> {
+) -> Result<ServerConfig> {
     let mut server_config = ServerConfig {
         allowed_file_paths,
         allowed_urls,
         max_concurrent_runs: max_concurrent_runs.into(),
         ..Default::default()
     };
-    let evaluation_config = EvaluationConfig {
-        engine: EngineConfig {
-            output_dir,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
     server_config.validate()?;
-    evaluation_config.validate().await.unwrap();
-    Ok((server_config, evaluation_config))
+    Ok(server_config)
 }
 
-#[tokio::test]
-async fn validate_canonicalizes_allowed_file_paths() -> Result<()> {
+#[test]
+fn validate_canonicalizes_allowed_file_paths() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
@@ -45,14 +34,7 @@ async fn validate_canonicalizes_allowed_file_paths() -> Result<()> {
     // Use a relative path with `..` that resolves to the subdirectory
     let relative_path = subdir.join("..").join("subdir");
 
-    let (server_config, _eval_config) = make_config(
-        temp_path.to_path_buf(),
-        vec![relative_path.clone()],
-        vec![],
-        None,
-    )
-    .await
-    .unwrap();
+    let server_config = make_config(vec![relative_path.clone()], vec![], None).unwrap();
 
     // After validation, path should be canonical (absolute with no `.` or `..`)
     assert_eq!(server_config.allowed_file_paths.len(), 1);
@@ -64,8 +46,8 @@ async fn validate_canonicalizes_allowed_file_paths() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn validate_deduplicates_file_paths() -> Result<()> {
+#[test]
+fn validate_deduplicates_file_paths() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
@@ -73,14 +55,7 @@ async fn validate_deduplicates_file_paths() -> Result<()> {
     std::fs::create_dir(&subdir)?;
 
     // Add the same path twice
-    let (server_config, _eval_config) = make_config(
-        temp_path.to_path_buf(),
-        vec![subdir.clone(), subdir.clone()],
-        vec![],
-        None,
-    )
-    .await
-    .unwrap();
+    let server_config = make_config(vec![subdir.clone(), subdir.clone()], vec![], None).unwrap();
 
     // Should be deduplicated
     assert_eq!(server_config.allowed_file_paths.len(), 1);
@@ -88,8 +63,8 @@ async fn validate_deduplicates_file_paths() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn validate_sorts_file_paths() -> Result<()> {
+#[test]
+fn validate_sorts_file_paths() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
@@ -102,13 +77,11 @@ async fn validate_sorts_file_paths() -> Result<()> {
     std::fs::create_dir(&dir_c)?;
 
     // Add paths in reverse order
-    let (server_config, _eval_config) = make_config(
-        temp_path.to_path_buf(),
+    let server_config = make_config(
         vec![dir_c.clone(), dir_a.clone(), dir_b.clone()],
         vec![],
         None,
     )
-    .await
     .unwrap();
 
     // Should be sorted
@@ -120,10 +93,9 @@ async fn validate_sorts_file_paths() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn validate_deduplicates_urls() {
-    let (server_config, _eval_config) = make_config(
-        "./out".into(),
+#[test]
+fn validate_deduplicates_urls() {
+    let server_config = make_config(
         vec![],
         vec![
             "https://example.com/".parse().unwrap(),
@@ -131,17 +103,15 @@ async fn validate_deduplicates_urls() {
         ],
         None,
     )
-    .await
     .unwrap();
 
     // Should be deduplicated
     assert_eq!(server_config.allowed_urls.len(), 1);
 }
 
-#[tokio::test]
-async fn validate_sorts_urls() {
-    let (server_config, _eval_config) = make_config(
-        "./out".into(),
+#[test]
+fn validate_sorts_urls() {
+    let server_config = make_config(
         vec![],
         vec![
             "https://zzz.com/".parse().unwrap(),
@@ -150,7 +120,6 @@ async fn validate_sorts_urls() {
         ],
         None,
     )
-    .await
     .unwrap();
 
     // Should be sorted
@@ -160,62 +129,52 @@ async fn validate_sorts_urls() {
     assert_eq!(server_config.allowed_urls[2].as_str(), "https://zzz.com/");
 }
 
-#[tokio::test]
-async fn validate_rejects_invalid_url_malformed() {
+#[test]
+fn validate_rejects_invalid_url_malformed() {
     let result = make_config(
-        "./out".into(),
         vec![],
         vec!["data:text/plain,Hello?World".parse().unwrap()],
         None,
-    )
-    .await;
+    );
 
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
     assert!(err_msg.contains("invalid URL"));
 }
 
-#[tokio::test]
-async fn validate_rejects_nonexistent_file_path() {
+#[test]
+fn validate_rejects_nonexistent_file_path() {
     let result = make_config(
-        "./out".into(),
         vec!["/this/path/does/not/exist/sprocket-test-nonexistent".into()],
         vec![],
         None,
-    )
-    .await;
+    );
 
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
     assert!(err_msg.contains("failed to canonicalize"));
 }
 
-#[tokio::test]
-async fn validate_with_empty_allowed_paths() {
-    let result = make_config("./out".into(), vec![], vec![], None).await;
+#[test]
+fn validate_with_empty_allowed_paths() {
+    let result = make_config(vec![], vec![], None);
 
     assert!(result.is_ok());
 }
 
-#[tokio::test]
-async fn validate_with_empty_allowed_urls() -> Result<()> {
+#[test]
+fn validate_with_empty_allowed_urls() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
-    let result = make_config(
-        temp_path.to_path_buf(),
-        vec![temp_path.to_path_buf()],
-        vec![],
-        None,
-    )
-    .await;
+    let result = make_config(vec![temp_path.to_path_buf()], vec![], None);
     assert!(result.is_ok());
 
     Ok(())
 }
 
-#[tokio::test]
-async fn validate_handles_overlapping_file_paths() -> Result<()> {
+#[test]
+fn validate_handles_overlapping_file_paths() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
@@ -225,22 +184,16 @@ async fn validate_handles_overlapping_file_paths() -> Result<()> {
     std::fs::create_dir(&parent)?;
     std::fs::create_dir(&child)?;
 
-    let result = make_config(
-        temp_path.to_path_buf(),
-        vec![parent.clone(), child.clone()],
-        vec![],
-        None,
-    )
-    .await;
+    let result = make_config(vec![parent.clone(), child.clone()], vec![], None);
 
     // Both should be kept (overlapping paths are not deduplicated)
-    assert_eq!(result?.0.allowed_file_paths.len(), 2);
+    assert_eq!(result?.allowed_file_paths.len(), 2);
 
     Ok(())
 }
 
-#[tokio::test]
-async fn validate_deduplicates_equivalent_paths() -> Result<()> {
+#[test]
+fn validate_deduplicates_equivalent_paths() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
@@ -252,16 +205,16 @@ async fn validate_deduplicates_equivalent_paths() -> Result<()> {
     let path2 = subdir.join(".").join("..");
     let path2 = path2.join("subdir");
 
-    let result = make_config(temp_path.to_path_buf(), vec![path1, path2], vec![], None).await;
+    let result = make_config(vec![path1, path2], vec![], None);
 
     // Should be deduplicated after canonicalization
-    assert_eq!(result?.0.allowed_file_paths.len(), 1);
+    assert_eq!(result?.allowed_file_paths.len(), 1);
 
     Ok(())
 }
 
-#[tokio::test]
-async fn validate_handles_trailing_slash_in_paths() -> Result<()> {
+#[test]
+fn validate_handles_trailing_slash_in_paths() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
@@ -270,9 +223,9 @@ async fn validate_handles_trailing_slash_in_paths() -> Result<()> {
 
     // PathBuf doesn't actually store trailing slashes, so this test just
     // verifies that paths work correctly
-    let result = make_config(temp_path.to_path_buf(), vec![subdir.clone()], vec![], None).await;
+    let result = make_config(vec![subdir.clone()], vec![], None);
 
-    assert_eq!(result?.0.allowed_file_paths.len(), 1);
+    assert_eq!(result?.allowed_file_paths.len(), 1);
 
     Ok(())
 }

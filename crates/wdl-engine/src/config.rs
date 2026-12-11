@@ -3539,7 +3539,7 @@ mod tests {
         let toml = toml_spanner::to_string(&engine_config).unwrap();
         assert!(toml.contains("secret"), "`{toml}` contains a secret");
 
-        let backend_config = BackendConfig::Tes {
+        let tes_basic_auth_config = BackendConfig::Tes {
             config: TesBackendConfig {
                 cgroup_usage: true,
                 service: "https://example.com".parse().unwrap(),
@@ -3559,7 +3559,29 @@ mod tests {
             },
         };
 
-        let toml = toml_spanner::to_string(&backend_config).unwrap();
+        let toml = toml_spanner::to_string(&tes_basic_auth_config).unwrap();
+        assert!(toml.contains("secret"), "`{toml}` contains a secret");
+
+        let tes_bearer_auth_config = BackendConfig::Tes {
+            config: TesBackendConfig {
+                cgroup_usage: true,
+                service: "https://example.com".parse().unwrap(),
+                inputs: "https://example.com/inputs/".parse().unwrap(),
+                outputs: "https://example.com/outputs/".parse().unwrap(),
+                auth: Some(TesBackendAuthConfig::Bearer {
+                    config: BearerAuthConfig {
+                        token: "secret".into(),
+                    },
+                }),
+                insecure: false,
+                interval: None,
+                retries: None,
+                max_concurrency: None,
+                resource_usage_metadata: false,
+            },
+        };
+
+        let toml = toml_spanner::to_string(&tes_bearer_auth_config).unwrap();
         assert!(toml.contains("secret"), "`{toml}` contains a secret");
     }
 
@@ -4272,19 +4294,6 @@ excluded_cache_inputs = ['9', '10']
                 cache_dir: DEPRECATED_SYSTEM_SENTINEL.into(),
                 ..Default::default()
             },
-            // #[cfg(unix)]
-            // backends: [(
-            //     "default".into(),
-            //     LsfApptainerBackendConfig {
-            //         apptainer: ApptainerConfig {
-            //             image_cache_dir: DEPRECATED_SYSTEM_SENTINEL.into(),
-            //             ..Default::default()
-            //         },
-            //         ..Default::default()
-            //     }
-            //     .into(),
-            // )]
-            // .into(),
             ..Default::default()
         };
 

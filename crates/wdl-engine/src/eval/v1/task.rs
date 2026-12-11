@@ -2964,7 +2964,7 @@ task test {{
 "#
             );
             let root_dir = tempdir().expect("failed to create temporary directory");
-            let mut config = docker_config(root_dir.path(), CallCachingMode::default());
+            let mut config = local_config(root_dir.path(), CallCachingMode::default());
             config.engine.task.retries = retries;
 
             let (evaluated, events) =
