@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -47,21 +48,59 @@ extendedKeyUsage = clientAuth
         ("client", None),
     ):
         command = [
-            "openssl", "req", "-config", "cert.cnf", "-new", "-newkey", "rsa:2048",
-            "-nodes", "-subj", f"/CN={name}", "-keyout", f"{name}.key",
+            "openssl",
+            "req",
+            "-config",
+            "cert.cnf",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            f"/CN={name}",
+            "-keyout",
+            f"{name}.key",
         ]
         if extensions is None:
             command += ["-out", "client.csr"]
         else:
-            command += ["-x509", "-days", "1", "-extensions", extensions, "-out", f"{name}.pem"]
-        subprocess.run(command, cwd=directory, check=True, timeout=30, stderr=subprocess.PIPE)
+            command += [
+                "-x509",
+                "-days",
+                "1",
+                "-extensions",
+                extensions,
+                "-out",
+                f"{name}.pem",
+            ]
+        subprocess.run(
+            command, cwd=directory, check=True, timeout=30, stderr=subprocess.PIPE
+        )
     subprocess.run(
         [
-            "openssl", "x509", "-req", "-in", "client.csr", "-CA", "client-ca.pem",
-            "-CAkey", "client-ca.key", "-CAcreateserial", "-days", "1", "-out", "client.pem",
-            "-extfile", "cert.cnf", "-extensions", "client",
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            "client.csr",
+            "-CA",
+            "client-ca.pem",
+            "-CAkey",
+            "client-ca.key",
+            "-CAcreateserial",
+            "-days",
+            "1",
+            "-out",
+            "client.pem",
+            "-extfile",
+            "cert.cnf",
+            "-extensions",
+            "client",
         ],
-        cwd=directory, check=True, timeout=30, stderr=subprocess.PIPE,
+        cwd=directory,
+        check=True,
+        timeout=30,
+        stderr=subprocess.PIPE,
     )
 
 
@@ -69,7 +108,11 @@ extendedKeyUsage = clientAuth
 def daemon(args, directory, env, log):
     with log.open("wb") as output:
         process = subprocess.Popen(
-            args, cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT,
+            args,
+            cwd=directory,
+            env=env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
         )
         try:
@@ -100,7 +143,9 @@ def tls_context(directory, client=None):
     # TLS 1.2 reports a missing client certificate during the handshake.
     context.maximum_version = ssl.TLSVersion.TLSv1_2
     if client is not None:
-        context.load_cert_chain(directory / f"{client}.pem", directory / f"{client}.key")
+        context.load_cert_chain(
+            directory / f"{client}.pem", directory / f"{client}.key"
+        )
     return context
 
 
@@ -124,10 +169,14 @@ def require_tls_rejection(port, context, label):
         status, _, _ = request(port, tls=context)
     except ssl.SSLError as error:
         if error.reason in {
-            "SSLV3_ALERT_BAD_CERTIFICATE", "SSLV3_ALERT_HANDSHAKE_FAILURE", "TLSV1_ALERT_UNKNOWN_CA",
+            "SSLV3_ALERT_BAD_CERTIFICATE",
+            "SSLV3_ALERT_HANDSHAKE_FAILURE",
+            "TLSV1_ALERT_UNKNOWN_CA",
         }:
             return
-        raise RuntimeError(f"{label} failed with an unexpected TLS error: {error}") from error
+        raise RuntimeError(
+            f"{label} failed with an unexpected TLS error: {error}"
+        ) from error
     raise RuntimeError(f"{label} returned HTTP {status}; expected TLS rejection")
 
 
@@ -147,7 +196,9 @@ def check_proxy(port, caddy, directory, backend):
         caddy,
         "Caddy",
         lambda: request(
-            port, f"{INFO}?token={QUERY_SECRET}", tls=client,
+            port,
+            f"{INFO}?token={QUERY_SECRET}",
+            tls=client,
             headers={"Authorization": f"Bearer {AUTH_SECRET}"},
         ),
     )
@@ -156,31 +207,52 @@ def check_proxy(port, caddy, directory, backend):
     if "Access-Control-Allow-Origin" in headers:
         raise RuntimeError("Caddy added an Access-Control-Allow-Origin header")
 
-    require_tls_rejection(port, tls_context(directory), "request without a client certificate")
-    require_tls_rejection(port, tls_context(directory, "untrusted"), "untrusted client certificate")
+    require_tls_rejection(
+        port, tls_context(directory), "request without a client certificate"
+    )
+    require_tls_rejection(
+        port, tls_context(directory, "untrusted"), "untrusted client certificate"
+    )
 
-    status, headers, body = request(port, tls=client, headers={"Origin": "https://other.example"})
+    status, headers, body = request(
+        port, tls=client, headers={"Origin": "https://other.example"}
+    )
     if status != 403 or "Access-Control-Allow-Origin" in headers:
-        raise RuntimeError(f"foreign Origin returned HTTP {status} with headers {headers!s}: {body!r}")
+        raise RuntimeError(
+            f"foreign Origin returned HTTP {status} with headers {headers!s}: {body!r}"
+        )
 
     # A rejected submission must not log source credentials or workflow inputs.
     status, _, response = request(
-        port, "/api/v1/runs", tls=client, method="POST",
-        headers={"Content-Type": "application/json", "Origin": f"https://localhost:{port}"},
-        body=json.dumps({
-            "source": f"https://blocked.invalid/workflow.wdl?token={QUERY_SECRET}",
-            "inputs": {"secret": AUTH_SECRET},
-        }),
+        port,
+        "/api/v1/runs",
+        tls=client,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Origin": f"https://localhost:{port}",
+        },
+        body=json.dumps(
+            {
+                "source": f"https://blocked.invalid/workflow.wdl?token={QUERY_SECRET}",
+                "inputs": {"secret": AUTH_SECRET},
+            }
+        ),
     )
     if status != 403 or json.loads(response).get("kind") != "Forbidden":
         raise RuntimeError(f"unexpected Sprocket rejection: HTTP {status} {response!r}")
 
     # Caddy should reject the declared size before asking for the body.
     status, _, response = request(
-        port, f"/api/v1/runs?token={QUERY_SECRET}", tls=client, method="POST",
+        port,
+        f"/api/v1/runs?token={QUERY_SECRET}",
+        tls=client,
+        method="POST",
         headers={
-            "Content-Type": "application/json", "Authorization": f"Bearer {AUTH_SECRET}",
-            "Content-Length": str(1024 * 1024 + 1), "Expect": "100-continue",
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {AUTH_SECRET}",
+            "Content-Length": str(1024 * 1024 + 1),
+            "Expect": "100-continue",
         },
     )
     if status != 413:
@@ -193,8 +265,11 @@ def proxy(directory, env, backend_port, log):
         listener.bind((HOST, 0))
         port = listener.getsockname()[1]
     caddy_env = dict(
-        env, BIND_ADDRESS=HOST, SITE_HOST="localhost",
-        SPROCKET_PORT=str(backend_port), HTTPS_PORT=str(port),
+        env,
+        BIND_ADDRESS=HOST,
+        SITE_HOST="localhost",
+        SPROCKET_PORT=str(backend_port),
+        HTTPS_PORT=str(port),
     )
     command = ["caddy", "run", "--config", str(ROOT / "examples/caddy/Caddyfile")]
     with daemon(command, directory, caddy_env, log) as caddy:
@@ -212,8 +287,15 @@ class HeaderProbe(BaseHTTPRequestHandler):
 
 def check_headers(directory, env, log):
     names = {
-        "Authorization", "Cookie", "Proxy-Authorization", "Forwarded", "Remote-User",
-        "X-Forwarded-For", "X-Forwarded-User", "X-Real-IP", "X-Auth-Request-User",
+        "Authorization",
+        "Cookie",
+        "Proxy-Authorization",
+        "Forwarded",
+        "Remote-User",
+        "X-Forwarded-For",
+        "X-Forwarded-User",
+        "X-Real-IP",
+        "X-Auth-Request-User",
     }
     client = tls_context(directory, "client")
     with HTTPServer((HOST, 0), HeaderProbe) as upstream:
@@ -221,11 +303,18 @@ def check_headers(directory, env, log):
         Thread(target=upstream.handle_request, daemon=True).start()
         with proxy(directory, env, upstream.server_port, log) as (port, caddy):
             status, _, body = wait_for(
-                caddy, "Caddy header check",
-                lambda: request(port, tls=client, headers=dict.fromkeys(names, AUTH_SECRET)),
+                caddy,
+                "Caddy header check",
+                lambda: request(
+                    port, tls=client, headers=dict.fromkeys(names, AUTH_SECRET)
+                ),
             )
-            if status != 200 or {name.lower() for name in names}.intersection(json.loads(body)):
-                raise RuntimeError(f"unexpected upstream headers: HTTP {status} {body!r}")
+            if status != 200 or {name.lower() for name in names}.intersection(
+                json.loads(body)
+            ):
+                raise RuntimeError(
+                    f"unexpected upstream headers: HTTP {status} {body!r}"
+                )
 
 
 def run_test(sprocket, directory):
@@ -237,27 +326,44 @@ def run_test(sprocket, directory):
     output = directory / "runs"
     output.mkdir()
     env = dict(
-        os.environ, RUST_LOG="info,sprocket::system::v1::exec::svc::run_manager=trace",
+        os.environ,
+        RUST_LOG="info,sprocket::system::v1::exec::svc::run_manager=trace",
         XDG_CONFIG_HOME=str(directory / "config"),
-        XDG_DATA_HOME=str(directory / "data"), XDG_CACHE_HOME=str(directory / "cache"),
+        XDG_DATA_HOME=str(directory / "data"),
+        XDG_CACHE_HOME=str(directory / "cache"),
     )
     backend_log = directory / "sprocket.log"
     caddy_log = directory / "caddy.log"
     probe_log = directory / "probe.log"
     command = [
-        str(sprocket), "dev", "server", "start", "--port", "0", "--skip-config-search",
-        "--config", "server.toml", "--output-dir", str(output), "--allowed-urls",
-        f"https://example.invalid/workflows/?token={QUERY_SECRET}", "--color", "never",
+        str(sprocket),
+        "dev",
+        "server",
+        "start",
+        "--port",
+        "0",
+        "--skip-config-search",
+        "--config",
+        "server.toml",
+        "--output-dir",
+        str(output),
+        "--allowed-urls",
+        f"https://example.invalid/workflows/?token={QUERY_SECRET}",
+        "--color",
+        "never",
     ]
     try:
         with daemon(command, directory, env, backend_log) as process:
             listening = re.compile(r"server listening on 127\.0\.0\.1:(\d+)")
             match = wait_for(
-                process, "Sprocket loopback listener",
+                process,
+                "Sprocket loopback listener",
                 lambda: listening.search(backend_log.read_text(encoding="utf-8")),
             )
             backend_port = int(match[1])
-            info = wait_for(process, "Sprocket HTTP API", lambda: backend_info(backend_port, output))
+            info = wait_for(
+                process, "Sprocket HTTP API", lambda: backend_info(backend_port, output)
+            )
             with proxy(directory, env, backend_port, caddy_log) as (caddy_port, caddy):
                 check_proxy(caddy_port, caddy, directory, info)
 
@@ -271,13 +377,18 @@ def run_test(sprocket, directory):
     except Exception:
         for log in (backend_log, caddy_log, probe_log):
             if log.exists():
-                print(f"--- {log.name} ---\n{log.read_text(encoding='utf-8')}", file=sys.stderr)
+                print(
+                    f"--- {log.name} ---\n{log.read_text(encoding='utf-8')}",
+                    file=sys.stderr,
+                )
         raise
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sprocket", type=Path, nargs="?", default=ROOT / "target/debug/sprocket")
+    parser.add_argument(
+        "sprocket", type=Path, nargs="?", default=ROOT / "target/debug/sprocket"
+    )
     args = parser.parse_args()
     sprocket = args.sprocket.resolve()
     if not sprocket.is_file():
@@ -287,7 +398,13 @@ def main():
             run_test(sprocket, Path(directory).resolve())
     except subprocess.CalledProcessError as error:
         sys.exit(f"OpenSSL failed: {error.stderr.decode(errors='replace')}")
-    except (OSError, ValueError, RuntimeError, http.client.HTTPException, subprocess.TimeoutExpired) as error:
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        http.client.HTTPException,
+        subprocess.TimeoutExpired,
+    ) as error:
         sys.exit(f"Caddy deployment test failed: {error}")
     print("Caddy deployment test passed")
 
