@@ -353,6 +353,8 @@ pub struct RunContext {
     pub run_generated_name: String,
     /// Run start time.
     pub started_at: DateTime<Utc>,
+    /// The name of the backend executing the run.
+    pub backend_name: Arc<String>,
 }
 
 /// Context for executing the full run pipeline (analysis → execution).
@@ -382,6 +384,8 @@ pub struct RunnableExecutor {
     /// Human-readable generated name for this run.
     #[builder(into)]
     run_name: String,
+    /// The name of the backend for this run.
+    backend_name: Arc<String>,
     /// The fallback WDL version for documents with unrecognized versions.
     fallback_version: Option<SupportedVersion>,
     /// Feature flags used for analysis.
@@ -574,6 +578,7 @@ impl RunnableExecutor {
             run_id: self.run_id,
             run_generated_name: self.run_name.clone(),
             started_at: Utc::now(),
+            backend_name: self.backend_name.clone(),
         };
 
         info!(
@@ -994,7 +999,7 @@ pub async fn execute_target(
     // is best-effort.
     let backend = &engine.config().backend;
     if let Err(e) = db
-        .update_run_backend(ctx.run_id, &RunBackend::new(backend))
+        .update_run_backend(ctx.run_id, &RunBackend::new(&*ctx.backend_name, backend))
         .await
     {
         tracing::warn!("failed to record run backend: {e:#}");

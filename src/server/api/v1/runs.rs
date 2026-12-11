@@ -417,7 +417,7 @@ mod tests {
             error: None,
             directory: Some("/runs/run-name".to_string()),
             index_directory: Some("/index/run-name".to_string()),
-            backend: Some(r#"{"type":"docker","info":{}}"#.to_string()),
+            backend: Some(r#"{"name":"default","type":"docker","info":{}}"#.to_string()),
             transfer_totals: None,
             started_at: Some(now),
             completed_at: Some(now),

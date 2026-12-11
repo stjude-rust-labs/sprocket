@@ -497,6 +497,7 @@ impl RunManagerSvc {
             .runs(self.runs.clone())
             .run_id(run_id)
             .run_name(run_generated_name.clone())
+            .backend_name(Arc::new(self.config.backend.clone()))
             .maybe_fallback_version(self.fallback_version.into())
             .feature_flags(self.feature_flags)
             .no_ignore(self.no_ignore)
@@ -827,7 +828,9 @@ async fn get_task_logs(
     })
 }
 
-/// Test configs that runs tasks locally, with `dir` as the allowed path.
+/// Test configs that run tasks locally, with `dir` as the allowed path.
+///
+/// Made public to use in integration testing.
 pub async fn local_configs(
     dir: &std::path::Path,
     mode: wdl::engine::config::FailureMode,

@@ -2316,8 +2316,7 @@ async fn get_run_returns_seeded_run(pool: sqlx::SqlitePool) {
 #[sqlx::test]
 async fn submit_run_records_backend(pool: sqlx::SqlitePool) {
     let temp = TempDir::new().unwrap();
-    let (mut server_config, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
-    server_config.backend = "my-local".into();
+    let (_, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
 
     let (app, db) = create_test_server()
         .pool(pool)
@@ -2374,7 +2373,7 @@ async fn submit_run_records_backend(pool: sqlx::SqlitePool) {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         json["backend"],
-        json!({"type": "local", "info": {"cpu": null, "memory": null}})
+        json!({"name": "default", "type": "local", "info": {"cpu": null, "memory": null}})
     );
 }
 
@@ -2462,7 +2461,9 @@ async fn backend_secrets_are_never_persisted(pool: sqlx::SqlitePool) {
     let run = db.get_run(run_id).await.unwrap().expect("run should exist");
     assert_eq!(
         run.backend.as_deref(),
-        Some(r#"{"type":"tes","info":{"service":"http://127.0.0.1:9/","max_concurrency":null}}"#)
+        Some(
+            r#"{"name":"default","type":"tes","info":{"service":"http://127.0.0.1:9/","max_concurrency":null}}"#
+        )
     );
 
     // Check every value in every table, not just the backend columns.

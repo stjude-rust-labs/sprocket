@@ -17,6 +17,9 @@ use wdl::engine::config::BackendConfig;
 /// here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct RunBackend {
+    /// The configured name the backend was selected by (e.g. `default` or a
+    /// key under `[backends]`).
+    name: String,
     /// The backend type (e.g. `docker`).
     #[serde(rename = "type")]
     backend_type: String,
@@ -29,7 +32,7 @@ pub struct RunBackend {
 impl RunBackend {
     /// Creates the details for the backend selected by `name` with the given
     /// configuration.
-    pub fn new(config: &BackendConfig) -> Self {
+    pub fn new(name: impl Into<String>, config: &BackendConfig) -> Self {
         let info = match config {
             BackendConfig::Local { config } => json!({
                 "cpu": config.cpu,
@@ -60,6 +63,7 @@ impl RunBackend {
         };
 
         Self {
+            name: name.into(),
             backend_type: config.name().to_string(),
             info,
         }
@@ -68,6 +72,11 @@ impl RunBackend {
     /// Gets the backend type (e.g. `docker`).
     pub fn backend_type(&self) -> &str {
         &self.backend_type
+    }
+
+    /// Gets the configured name the backend was selected by.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// Gets the identifying, non-secret configuration of the backend.
@@ -181,10 +190,10 @@ mod tests {
         ];
 
         for auth in auths {
-            let backend = RunBackend::new(&tes(auth));
+            let backend = RunBackend::new("cloud", &tes(auth));
             assert_eq!(
                 backend.to_json(),
-                r#"{"type":"tes","info":{"service":"https://tes.example.com/ga4gh/tes","max_concurrency":5}}"#
+                r#"{"name":"cloud","type":"tes","info":{"service":"https://tes.example.com/ga4gh/tes","max_concurrency":5}}"#
             );
             assert_no_secrets(&backend);
         }
@@ -266,7 +275,7 @@ mod tests {
         ];
 
         for (config, backend_type, expected) in cases {
-            let backend = RunBackend::new(&config);
+            let backend = RunBackend::new("default", &config);
             assert_eq!(backend.backend_type(), backend_type);
             assert_eq!(backend.info().to_string(), expected);
             assert_no_secrets(&backend);

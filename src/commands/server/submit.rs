@@ -161,7 +161,6 @@ mod tests {
     use std::io::Write;
 
     use tempfile::NamedTempFile;
-    use tempfile::TempDir;
     use tokio::net::TcpListener;
 
     use super::super::client::ServerConnectionArgs;

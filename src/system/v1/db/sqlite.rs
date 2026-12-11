@@ -2078,9 +2078,12 @@ mod tests {
             .await
             .expect("failed to create run");
 
-        let backend = RunBackend::new(&wdl::engine::config::BackendConfig::LsfApptainer {
-            config: Default::default(),
-        });
+        let backend = RunBackend::new(
+            "hpc",
+            &wdl::engine::config::BackendConfig::LsfApptainer {
+                config: Default::default(),
+            },
+        );
         assert!(
             db.update_run_backend(run_id, &backend)
                 .await
