@@ -1,2 +1,2 @@
-[run.http]
+[engines.foo.http]
 parallelism = "available"

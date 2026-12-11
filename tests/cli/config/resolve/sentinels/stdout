@@ -195,10 +195,10 @@ severity = "note"
 [analyzer]
 lint = false
 
-[run]
-events_capacity = 5000
+[engines]
+
+[engines.default]
 output_dir = "./out"
-backend = "default"
 suppress_env_specific_output = false
 experimental_features_enabled = false
 fail = "slow"
@@ -206,19 +206,19 @@ digest_cache_capacity = 1000
 choice_cache_capacity = 1000
 regex_cache_capacity = 1000
 
-[run.http]
+[engines.default.http]
 cache_dir = "system"
 retries = 5
 parallelism = "available"
 hash_algorithm = "sha256"
 response_cache_capacity = 1000
 
-[run.workflow]
+[engines.default.workflow]
 
-[run.workflow.scatter]
+[engines.default.workflow.scatter]
 concurrency = 1000
 
-[run.task]
+[engines.default.task]
 retries = "default"
 container = "ubuntu:latest"
 shell = "bash"
@@ -231,15 +231,20 @@ excluded_cache_requirements = []
 excluded_cache_hints = []
 excluded_cache_inputs = []
 
-[run.backends]
+[engines.default.storage]
 
-[run.storage]
+[engines.default.storage.azure]
 
-[run.storage.azure]
+[engines.default.storage.s3]
 
-[run.storage.s3]
+[engines.default.storage.google]
 
-[run.storage.google]
+[backends]
+
+[run]
+engine = "default"
+backend = "default"
+events_capacity = 5000
 
 [server]
 host = "127.0.0.1"
@@ -248,55 +253,12 @@ allowed_origins = []
 allowed_file_paths = []
 allowed_urls = []
 max_concurrent_runs = "unlimited"
+engine = "default"
+backend = "default"
 orphan_timeout_minutes = 5
 
 [server.database]
 url = "default"
-
-[server.engine]
-output_dir = "./out"
-backend = "default"
-suppress_env_specific_output = false
-experimental_features_enabled = false
-fail = "slow"
-digest_cache_capacity = 1000
-choice_cache_capacity = 1000
-regex_cache_capacity = 1000
-
-[server.engine.http]
-cache_dir = "default"
-retries = 5
-parallelism = "available"
-hash_algorithm = "sha256"
-response_cache_capacity = 1000
-
-[server.engine.workflow]
-
-[server.engine.workflow.scatter]
-concurrency = 1000
-
-[server.engine.task]
-retries = "default"
-container = "ubuntu:latest"
-shell = "bash"
-cpu_limit_behavior = "deny"
-memory_limit_behavior = "deny"
-cache_dir = "default"
-cache = "off"
-digests = "weak"
-excluded_cache_requirements = []
-excluded_cache_hints = []
-excluded_cache_inputs = []
-
-[server.engine.backends]
-
-[server.engine.storage]
-
-[server.engine.storage.azure]
-
-[server.engine.storage.s3]
-
-[server.engine.storage.google]
 
 [test]
 parallelism = 50

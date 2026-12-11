@@ -197,51 +197,14 @@ severity = "note"
 [analyzer]
 lint = false
 
+[engines]
+
+[backends]
+
 [run]
-events_capacity = 5000
-output_dir = "./out"
+engine = "default"
 backend = "default"
-suppress_env_specific_output = false
-experimental_features_enabled = false
-fail = "slow"
-digest_cache_capacity = 1000
-choice_cache_capacity = 1000
-regex_cache_capacity = 1000
-
-[run.http]
-cache_dir = "default"
-retries = 5
-parallelism = "available"
-hash_algorithm = "sha256"
-response_cache_capacity = 1000
-
-[run.workflow]
-
-[run.workflow.scatter]
-concurrency = 1000
-
-[run.task]
-retries = "default"
-container = "ubuntu:latest"
-shell = "bash"
-cpu_limit_behavior = "deny"
-memory_limit_behavior = "deny"
-cache_dir = "default"
-cache = "off"
-digests = "weak"
-excluded_cache_requirements = []
-excluded_cache_hints = []
-excluded_cache_inputs = []
-
-[run.backends]
-
-[run.storage]
-
-[run.storage.azure]
-
-[run.storage.s3]
-
-[run.storage.google]
+events_capacity = 5000
 
 [server]
 host = "127.0.0.1"
@@ -250,55 +213,12 @@ allowed_origins = []
 allowed_file_paths = []
 allowed_urls = []
 max_concurrent_runs = "unlimited"
+engine = "default"
+backend = "default"
 orphan_timeout_minutes = 5
 
 [server.database]
 url = "default"
-
-[server.engine]
-output_dir = "./out"
-backend = "default"
-suppress_env_specific_output = false
-experimental_features_enabled = false
-fail = "slow"
-digest_cache_capacity = 1000
-choice_cache_capacity = 1000
-regex_cache_capacity = 1000
-
-[server.engine.http]
-cache_dir = "default"
-retries = 5
-parallelism = "available"
-hash_algorithm = "sha256"
-response_cache_capacity = 1000
-
-[server.engine.workflow]
-
-[server.engine.workflow.scatter]
-concurrency = 1000
-
-[server.engine.task]
-retries = "default"
-container = "ubuntu:latest"
-shell = "bash"
-cpu_limit_behavior = "deny"
-memory_limit_behavior = "deny"
-cache_dir = "default"
-cache = "off"
-digests = "weak"
-excluded_cache_requirements = []
-excluded_cache_hints = []
-excluded_cache_inputs = []
-
-[server.engine.backends]
-
-[server.engine.storage]
-
-[server.engine.storage.azure]
-
-[server.engine.storage.s3]
-
-[server.engine.storage.google]
 
 [test]
 parallelism = 50

@@ -1,5 +1,5 @@
 [run]
 backend = "default"
 
-[run.backends.default]
+[backends.default]
 type = "docker"
