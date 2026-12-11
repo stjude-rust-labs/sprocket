@@ -27,8 +27,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Use upstream Nix in both workflows that share the store cache.
+      # The cache action cannot merge the Determinate Nix 3.25 store schema.
+      # https://github.com/nix-community/cache-nix-action/issues/372
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v23
+        uses: cachix/install-nix-action@v32
       - name: Cache the Nix store
         uses: nix-community/cache-nix-action@v7.0.2
         with:
