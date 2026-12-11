@@ -53,7 +53,7 @@ mod index_map {
     use toml_spanner::ToToml;
     use toml_spanner::ToTomlError;
 
-    /// Helper function for serializing an `IndexMap` to TOML.
+    /// Helper function for deserializing an `IndexMap` from TOML.
     pub fn from_toml<'de, V>(
         ctx: &mut Context<'de>,
         item: &Item<'de>,
@@ -76,7 +76,7 @@ mod index_map {
         if had_error { Err(Failed) } else { Ok(map) }
     }
 
-    /// Helper function for deserializing an `IndexMap` from TOML.
+    /// Helper function for serializing an `IndexMap` to TOML.
     pub fn to_toml<'a, V>(
         value: &'a IndexMap<String, V>,
         arena: &'a Arena,
