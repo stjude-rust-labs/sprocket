@@ -10,13 +10,13 @@ use tracing::warn;
 
 use super::CancellationContext;
 use crate::ContainerImageOverrides;
+use crate::EvaluationConfig;
 use crate::Events;
 use crate::backend::TaskExecutionBackend;
 use crate::cache::CallCache;
 use crate::cache::CallCacheExclusions;
 use crate::config::BackendConfig;
 use crate::config::CallCachingMode;
-use crate::config::Config;
 use crate::http::DefaultHttpClient;
 use crate::http::HttpClient;
 use crate::v1;
@@ -24,7 +24,7 @@ use crate::v1;
 /// The inner state of [`Engine`].
 struct EngineInner {
     /// The configuration for evaluation.
-    config: Arc<Config>,
+    config: Arc<EvaluationConfig>,
     /// The task execution backend for evaluation.
     backend: Box<dyn TaskExecutionBackend>,
     /// The HTTP client to use for evaluation.
@@ -50,15 +50,15 @@ struct EngineInner {
 pub struct Engine(Arc<EngineInner>);
 
 impl Engine {
-    /// Constructs a new engine given the evaluation configuration.
-    pub async fn new(config: Config) -> Result<Self> {
+    /// Constructs a new engine given the configuration.
+    pub async fn new(config: EvaluationConfig) -> Result<Self> {
         let client = DefaultHttpClient::new(&config)?;
         Self::new_with_http_client(config, client).await
     }
 
     /// Constructs a new engine given the evaluation configuration and HTTP
     /// client to use.
-    pub(crate) async fn new_with_http_client<T>(config: Config, client: T) -> Result<Self>
+    pub(crate) async fn new_with_http_client<T>(config: EvaluationConfig, client: T) -> Result<Self>
     where
         T: HttpClient + 'static,
     {
@@ -68,7 +68,7 @@ impl Engine {
     /// Constructs a new engine with the provided HTTP client and task backend.
     #[cfg(test)]
     pub(crate) async fn new_with_backend<T>(
-        config: Config,
+        config: EvaluationConfig,
         client: T,
         backend: Box<dyn TaskExecutionBackend>,
     ) -> Result<Self>
@@ -80,7 +80,7 @@ impl Engine {
 
     /// Constructs a new engine with an optional task backend override.
     async fn new_with_http_client_and_backend<T>(
-        config: Config,
+        config: EvaluationConfig,
         client: T,
         backend: Option<Box<dyn TaskExecutionBackend>>,
     ) -> Result<Self>
@@ -101,23 +101,31 @@ impl Engine {
                 .context("failed to create task execution backend")?,
         };
 
-        let call_cache = match config.task.cache {
+        let engine_config = &config.engine;
+
+        let call_cache = match engine_config.task.cache {
             CallCachingMode::Off => {
                 info!("call caching is disabled");
                 None
             }
             _ => Some(
                 CallCache::new(
-                    config.call_cache_dir(),
-                    config.task.digests,
+                    engine_config.call_cache_dir(),
+                    engine_config.task.digests,
                     CallCacheExclusions {
                         inputs: HashSet::from_iter(
-                            config.task.excluded_cache_inputs.iter().cloned(),
+                            engine_config.task.excluded_cache_inputs.iter().cloned(),
                         ),
                         requirements: HashSet::from_iter(
-                            config.task.excluded_cache_requirements.iter().cloned(),
+                            engine_config
+                                .task
+                                .excluded_cache_requirements
+                                .iter()
+                                .cloned(),
                         ),
-                        hints: HashSet::from_iter(config.task.excluded_cache_hints.iter().cloned()),
+                        hints: HashSet::from_iter(
+                            engine_config.task.excluded_cache_hints.iter().cloned(),
+                        ),
                     },
                 )
                 .await?,
@@ -144,7 +152,7 @@ impl Engine {
     }
 
     /// Gets the configuration associated with the engine.
-    pub fn config(&self) -> &Arc<Config> {
+    pub fn config(&self) -> &Arc<EvaluationConfig> {
         &self.0.config
     }
 
@@ -164,10 +172,12 @@ impl Engine {
     }
 
     /// Creates a new task execution backend based on the given configuration.
-    async fn create_backend(config: Arc<Config>) -> Result<Box<dyn TaskExecutionBackend>> {
+    async fn create_backend(
+        config: Arc<EvaluationConfig>,
+    ) -> Result<Box<dyn TaskExecutionBackend>> {
         use crate::backend::*;
 
-        match config.backend()?.as_ref() {
+        match config.backend {
             BackendConfig::Local { .. } => {
                 warn!(
                     "the engine is configured to use the local backend: tasks will not be run \

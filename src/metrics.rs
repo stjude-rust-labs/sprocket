@@ -420,7 +420,7 @@ pub fn local_run_summary(
     name: &str,
     status: crate::system::v1::db::RunStatus,
     started_at: DateTime<Utc>,
-    backend: Option<crate::system::v1::db::RunBackend>,
+    backend: crate::system::v1::db::RunBackend,
     transfer: Option<TransferTotals>,
 ) -> RunMetrics {
     RunMetrics {
@@ -428,7 +428,7 @@ pub fn local_run_summary(
         name: name.to_string(),
         status,
         wall_time_ms: Some((Utc::now() - started_at).num_milliseconds()),
-        backend,
+        backend: Some(backend),
         sprocket_version: env!("CARGO_PKG_VERSION").to_string(),
         transfer,
     }

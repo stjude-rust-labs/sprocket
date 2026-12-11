@@ -427,8 +427,8 @@ pub(crate) trait TaskExecutionBackend: Send + Sync {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::Config;
     use crate::Engine;
+    use crate::EvaluationConfig;
     use crate::http::tests::NotImplementedHttpClient;
 
     /// Helper task evaluation context for backend tests.
@@ -449,7 +449,7 @@ pub(crate) mod tests {
             cancellation: CancellationContext,
             http: impl crate::http::HttpClient + 'static,
         ) -> Self {
-            let engine = Engine::new_with_http_client(Config::local(), http)
+            let engine = Engine::new_with_http_client(EvaluationConfig::local(), http)
                 .await
                 .unwrap();
 

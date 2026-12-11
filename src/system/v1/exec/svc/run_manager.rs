@@ -19,13 +19,15 @@ use tracing::info;
 use tracing::trace;
 use tracing::warn;
 use uuid::Uuid;
+use wdl::analysis::FeatureFlags;
 use wdl::engine::CancellationContext;
 use wdl::engine::CancellationContextState;
 use wdl::engine::Engine;
+use wdl::engine::EvaluationConfig;
 use wdl::engine::Events;
+use wdl_modules::resolver::ModulesConfig;
 
 use crate::analysis::Source;
-use crate::config::Config;
 use crate::config::FallbackVersion;
 use crate::config::ServerConfig;
 use crate::system::v1::db::Cursor;
@@ -128,8 +130,14 @@ pub struct RunManagerSvc {
 
 impl RunManagerSvc {
     /// Create a new run manager.
+    #[expect(clippy::too_many_arguments)]
     pub async fn new(
-        config: Config,
+        server_config: ServerConfig,
+        eval_config: EvaluationConfig,
+        modules_config: ModulesConfig,
+        fallback_version: FallbackVersion,
+        feature_flags: FeatureFlags,
+        no_ignore: bool,
         report_mode: Mode,
         colorize: bool,
         db: Arc<dyn Database>,
@@ -137,20 +145,15 @@ impl RunManagerSvc {
         image_overrides: ContainerImageOverrides,
         shutdown: CancellationContext,
     ) -> Result<Self> {
-        let fallback_version = config.common.wdl.fallback_version;
-        let feature_flags = config.common.wdl.feature_flags;
-        let no_ignore = config.common.no_ignore;
-        let modules_config = config.modules.clone();
-        let mut config = config.server;
-        let semaphore =
-            Option::<usize>::from(config.max_concurrent_runs).map(|n| Arc::new(Semaphore::new(n)));
-        let output_dir = OutputDirectory::new(&config.engine.output_dir);
-        let engine = Engine::new(std::mem::take(&mut config.engine))
+        let semaphore = Option::<usize>::from(server_config.max_concurrent_runs)
+            .map(|n| Arc::new(Semaphore::new(n)));
+        let output_dir = OutputDirectory::new(&eval_config.engine.output_dir);
+        let engine = Engine::new(eval_config)
             .await
             .context("failed to create WDL evaluation engine")?;
 
         Ok(Self {
-            config,
+            config: server_config,
             engine,
             fallback_version,
             feature_flags,
@@ -414,9 +417,15 @@ impl RunManagerSvc {
     ///
     /// - the join handle of the event loop, and
     /// - the sender channel
+    #[expect(clippy::too_many_arguments)]
     pub async fn spawn(
         channel_buffer_size: usize,
-        config: Config,
+        server_config: ServerConfig,
+        eval_config: EvaluationConfig,
+        modules_config: ModulesConfig,
+        fallback_version: FallbackVersion,
+        feature_flags: FeatureFlags,
+        no_ignore: bool,
         report_mode: Mode,
         colorize: bool,
         db: Arc<dyn Database>,
@@ -425,7 +434,12 @@ impl RunManagerSvc {
     ) -> Result<(JoinHandle<()>, mpsc::Sender<RunManagerCmd>)> {
         let (tx, rx) = mpsc::channel(channel_buffer_size);
         let manager = Self::new(
-            config,
+            server_config,
+            eval_config,
+            modules_config,
+            fallback_version,
+            feature_flags,
+            no_ignore,
             report_mode,
             colorize,
             db,
@@ -471,7 +485,9 @@ impl RunManagerSvc {
             .with_crankshaft(CRANKSHAFT_EVENTS_CHANNEL_CAPACITY)
             .with_engine(ENGINE_EVENTS_CHANNEL_CAPACITY)
             .with_transfer(TRANSFER_EVENTS_CHANNEL_CAPACITY);
-        let cancellation = self.shutdown.child(self.engine.config().failure_mode);
+        let cancellation = self
+            .shutdown
+            .child(self.engine.config().engine.failure_mode);
         let executor = RunnableExecutor::builder()
             .db(self.db.clone())
             .output_dir(self.output_dir.clone())
@@ -481,6 +497,7 @@ impl RunManagerSvc {
             .runs(self.runs.clone())
             .run_id(run_id)
             .run_name(run_generated_name.clone())
+            .backend_name(Arc::new(self.config.backend.clone()))
             .maybe_fallback_version(self.fallback_version.into())
             .feature_flags(self.feature_flags)
             .no_ignore(self.no_ignore)
@@ -811,10 +828,35 @@ async fn get_task_logs(
     })
 }
 
+/// Test configs that run tasks locally, with `dir` as the allowed path.
+///
+/// Made public to use in integration testing.
+pub async fn local_configs(
+    dir: &std::path::Path,
+    mode: wdl::engine::config::FailureMode,
+) -> (ServerConfig, EvaluationConfig) {
+    let mut server_config = ServerConfig {
+        allowed_file_paths: vec![dir.to_path_buf()],
+        ..Default::default()
+    };
+    server_config.validate().unwrap();
+    let eval_config = EvaluationConfig {
+        engine: wdl::engine::EngineConfig {
+            output_dir: dir.join("runs"),
+            failure_mode: mode,
+            ..Default::default()
+        },
+        backend: wdl::engine::BackendConfig::Local {
+            config: Default::default(),
+        },
+    };
+    eval_config.validate().await.expect("invalid server config");
+    (server_config, eval_config)
+}
+
 #[cfg(test)]
 mod tests {
     use sqlx::SqlitePool;
-    use wdl::engine::config::BackendConfig;
     use wdl::engine::config::FailureMode;
 
     use super::*;
@@ -828,17 +870,7 @@ mod tests {
         std::fs::write(&source, "version 1.2\nworkflow test {}\n")
             .expect("failed to write workflow");
 
-        let mut config = Config::default();
-        config.server.engine.output_dir = temp.path().join("runs");
-        config.server.allowed_file_paths = vec![temp.path().to_path_buf()];
-        config.server.engine.backend = "local".to_string();
-        config.server.engine.backends.insert(
-            "local".to_string(),
-            BackendConfig::Local {
-                config: Default::default(),
-            },
-        );
-        config.server.validate().expect("invalid server config");
+        let (server_config, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
 
         let db: Arc<dyn Database> = Arc::new(
             SqliteDatabase::from_pool(pool)
@@ -851,7 +883,12 @@ mod tests {
             .expect("failed to create session");
         let (_tx, rx) = mpsc::channel(1);
         let manager = RunManagerSvc::new(
-            config,
+            server_config,
+            eval_config,
+            ModulesConfig::default(),
+            FallbackVersion::default(),
+            FeatureFlags::default(),
+            false,
             Mode::default(),
             false,
             db.clone(),
@@ -1021,23 +1058,6 @@ mod tests {
     /// The file [`WAIT_TASK`] creates once its command starts.
     const STARTED_MARKER: &str = "started";
 
-    /// A config that runs tasks locally, with `dir` as the allowed path.
-    fn local_config(dir: &std::path::Path, mode: FailureMode) -> Config {
-        let mut config = Config::default();
-        config.server.engine.output_dir = dir.join("runs");
-        config.server.engine.failure_mode = mode;
-        config.server.allowed_file_paths = vec![dir.to_path_buf()];
-        config.server.engine.backend = "local".to_string();
-        config.server.engine.backends.insert(
-            "local".to_string(),
-            BackendConfig::Local {
-                config: Default::default(),
-            },
-        );
-        config.server.validate().expect("invalid server config");
-        config
-    }
-
     /// Opens the test database and creates a session in it.
     async fn test_db(pool: SqlitePool) -> (Arc<dyn Database>, Uuid) {
         let db: Arc<dyn Database> = Arc::new(
@@ -1053,13 +1073,19 @@ mod tests {
     }
 
     async fn test_manager(
-        config: Config,
+        server_config: ServerConfig,
+        eval_config: EvaluationConfig,
         db: Arc<dyn Database>,
         shutdown: CancellationContext,
     ) -> RunManagerSvc {
         let (_tx, rx) = mpsc::channel(1);
         RunManagerSvc::new(
-            config,
+            server_config,
+            eval_config,
+            ModulesConfig::default(),
+            FallbackVersion::default(),
+            FeatureFlags::default(),
+            false,
             Mode::default(),
             false,
             db,
@@ -1174,12 +1200,8 @@ mod tests {
         let source = write_wait_task(dir);
         let (db, session_id) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Slow);
-        let manager = test_manager(
-            local_config(dir, FailureMode::Slow),
-            db.clone(),
-            shutdown.clone(),
-        )
-        .await;
+        let (server_config, eval_config) = local_configs(dir, FailureMode::Slow).await;
+        let manager = test_manager(server_config, eval_config, db.clone(), shutdown.clone()).await;
 
         let _ = shutdown.cancel();
         let result = manager
@@ -1209,12 +1231,8 @@ mod tests {
         let source = write_wait_task(dir);
         let (db, session_id) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Fast);
-        let manager = test_manager(
-            local_config(dir, FailureMode::Fast),
-            db.clone(),
-            shutdown.clone(),
-        )
-        .await;
+        let configs = local_configs(dir, FailureMode::Fast).await;
+        let manager = test_manager(configs.0, configs.1, db.clone(), shutdown.clone()).await;
 
         let response = manager
             .submit_run(
@@ -1244,10 +1262,10 @@ mod tests {
         let dir = temp.path();
         let source = write_wait_task(dir);
         let (db, session_id) = test_db(pool).await;
-        let mut config = local_config(dir, FailureMode::Fast);
-        config.server.max_concurrent_runs = Some(1).into();
+        let (mut server_config, eval_config) = local_configs(dir, FailureMode::Fast).await;
+        server_config.max_concurrent_runs = Some(1).into();
         let shutdown = CancellationContext::new(FailureMode::Fast);
-        let manager = test_manager(config, db.clone(), shutdown.clone()).await;
+        let manager = test_manager(server_config, eval_config, db.clone(), shutdown.clone()).await;
 
         let running = manager
             .submit_run(
@@ -1311,12 +1329,8 @@ mod tests {
         .unwrap();
         let (db, session_id) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Fast);
-        let manager = test_manager(
-            local_config(dir, FailureMode::Fast),
-            db.clone(),
-            shutdown.clone(),
-        )
-        .await;
+        let (server_config, eval_config) = local_configs(dir, FailureMode::Fast).await;
+        let manager = test_manager(server_config, eval_config, db.clone(), shutdown.clone()).await;
 
         let response = manager
             .submit_run(
@@ -1348,9 +1362,15 @@ mod tests {
         let source = write_wait_task(dir);
         let (db, _) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Fast);
+        let (server_config, eval_config) = local_configs(dir, FailureMode::Fast).await;
         let (_, tx) = RunManagerSvc::spawn(
             16,
-            local_config(dir, FailureMode::Fast),
+            server_config,
+            eval_config,
+            ModulesConfig::default(),
+            FallbackVersion::default(),
+            FeatureFlags::default(),
+            false,
             Mode::default(),
             false,
             db.clone(),

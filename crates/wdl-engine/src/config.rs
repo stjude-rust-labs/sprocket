@@ -1,6 +1,5 @@
 //! Implementation of engine configuration.
 
-use std::borrow::Cow;
 use std::fmt;
 use std::fs;
 use std::marker::PhantomData;
@@ -18,7 +17,6 @@ use bytesize::ByteSize;
 use codespan_reporting::files::SimpleFile;
 use codespan_reporting::term;
 use codespan_reporting::term::termcolor::Buffer;
-use indexmap::IndexMap;
 use rowan::GreenNode;
 use schemars::JsonSchema;
 use secrecy::ExposeSecret;
@@ -89,7 +87,6 @@ fn default_output_directory() -> &'static str {
 
 /// The inclusive maximum number of task retries the engine supports.
 pub(crate) const MAX_RETRIES: u64 = 100;
-
 /// The default task shell.
 pub(crate) const DEFAULT_TASK_SHELL: &str = "bash";
 
@@ -107,7 +104,7 @@ pub(crate) const fn default_task_container() -> &'static str {
 }
 
 /// A sentinel value representing the setting should be treated as the default.
-const fn default_sentinel() -> &'static str {
+pub const fn default_sentinel() -> &'static str {
     "default"
 }
 
@@ -329,85 +326,49 @@ pub enum FailureMode {
     Fast,
 }
 
-/// Helper functions for `IndexMap` TOML serialization.
-mod index_map {
-    use indexmap::IndexMap;
-    use toml_spanner::Arena;
-    use toml_spanner::Context;
-    use toml_spanner::Failed;
-    use toml_spanner::FromToml;
-    use toml_spanner::Item;
-    use toml_spanner::Key;
-    use toml_spanner::Table;
-    use toml_spanner::TableStyle;
-    use toml_spanner::ToToml;
-    use toml_spanner::ToTomlError;
+/// Represents WDL evaluation configuration.
+#[derive(Debug, Default, Clone, Toml, PartialEq, Eq, JsonSchema)]
+#[toml(Toml, rename_all = "snake_case", warn_unknown_fields)]
+#[schemars(rename_all = "snake_case", deny_unknown_fields)]
+pub struct EvaluationConfig {
+    /// Task execution engine configuration.
+    #[toml(default)]
+    #[schemars(default)]
+    pub engine: EngineConfig,
+    /// Task execution backends configuration.
+    #[toml(default)]
+    #[schemars(default)]
+    pub backend: BackendConfig,
+}
 
-    /// Helper function for serializing an `IndexMap` to TOML.
-    pub fn from_toml<'de, V>(
-        ctx: &mut Context<'de>,
-        item: &Item<'de>,
-    ) -> Result<IndexMap<String, V>, Failed>
-    where
-        V: FromToml<'de>,
-    {
-        let table = item.require_table(ctx)?;
-        let mut map = IndexMap::default();
-        let mut had_error = false;
-        for (key, item) in table {
-            match V::from_toml(ctx, item) {
-                Ok(v) => {
-                    map.insert(key.name.into(), v);
-                }
-                Err(_) => had_error = true,
-            }
-        }
-
-        if had_error { Err(Failed) } else { Ok(map) }
+impl EvaluationConfig {
+    /// Gets a builder for [`EvaluationConfig`].
+    pub fn builder() -> ConfigBuilder<Self> {
+        ConfigBuilder::default()
     }
 
-    /// Helper function for deserializing an `IndexMap` from TOML.
-    pub fn to_toml<'a, V>(
-        value: &'a IndexMap<String, V>,
-        arena: &'a Arena,
-    ) -> Result<Item<'a>, ToTomlError>
-    where
-        V: ToToml,
-    {
-        let Some(mut table) = Table::try_with_capacity(value.len(), arena) else {
-            return Err(ToTomlError::from(
-                "length of table exceeded maximum capacity",
-            ));
-        };
-
-        table.set_style(TableStyle::Implicit);
-
-        for (k, v) in value {
-            table.insert_unique(Key::new(k), v.to_toml(arena)?, arena);
+    /// Constructs a default configuration using a local backend.
+    #[cfg(test)]
+    pub fn local() -> Self {
+        EvaluationConfig {
+            backend: LocalBackendConfig::default().into(),
+            ..Default::default()
         }
+    }
 
-        Ok(table.into_item())
+    /// Validates the evaluation configuration.
+    pub async fn validate(&self) -> Result<()> {
+        self.engine.validate().await?;
+        self.backend.validate().await?;
+        Ok(())
     }
 }
 
-/// Represents WDL evaluation configuration.
-///
-/// <div class="warning">
-///
-/// By default, serialization of [`Config`] will not redact the values of
-/// secrets.
-///
-/// Use the [`Config::redact`] method prior to serialization to redact secrets.
-///
-/// </div>
+/// Represents WDL engine configuration.
 #[derive(Debug, Clone, Toml, PartialEq, Eq, JsonSchema)]
 #[toml(Toml, rename_all = "snake_case", warn_unknown_fields)]
-#[schemars(
-    rename = "WdlEngineConfig",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
-pub struct Config {
+#[schemars(rename_all = "snake_case", deny_unknown_fields)]
+pub struct EngineConfig {
     /// The output directory (default: `./out`).
     ///
     /// Individual runs are stored at `<output_dir>/runs/<target>/<timestamp>/`.
@@ -426,17 +387,6 @@ pub struct Config {
     #[toml(default, style = Header)]
     #[schemars(default)]
     pub task: TaskConfig,
-    /// The name of the backend to use.
-    #[toml(default = String::from(default_sentinel()))]
-    #[schemars(default = "default_sentinel")]
-    pub backend: String,
-    /// Task execution backends configuration.
-    ///
-    /// If the collection is empty and `backend` has the default value, the
-    /// engine default backend is used.
-    #[toml(default, with = index_map)]
-    #[schemars(default)]
-    pub backends: IndexMap<String, BackendConfig>,
     /// Storage configuration.
     #[toml(default, style = Header)]
     #[schemars(default)]
@@ -515,15 +465,13 @@ pub struct Config {
     pub regex_cache_capacity: u32,
 }
 
-impl Default for Config {
+impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             output_dir: default_output_directory().into(),
             http: Default::default(),
             workflow: Default::default(),
             task: Default::default(),
-            backend: default_sentinel().into(),
-            backends: Default::default(),
             storage: Default::default(),
             suppress_env_specific_output: Default::default(),
             experimental_features_enabled: Default::default(),
@@ -535,38 +483,12 @@ impl Default for Config {
     }
 }
 
-impl Config {
-    /// Gets a builder for [`Config`].
-    pub fn builder() -> ConfigBuilder<Self> {
-        ConfigBuilder::default()
-    }
-
-    /// Constructs a default configuration using a local backend.
-    pub fn local() -> Self {
-        Config {
-            backends: [("default".to_string(), LocalBackendConfig::default().into())].into(),
-            ..Default::default()
-        }
-    }
-
-    /// Validates the evaluation configuration.
+impl EngineConfig {
+    /// Validates the engine configuration.
     pub async fn validate(&self) -> Result<()> {
         self.http.validate()?;
         self.workflow.validate()?;
         self.task.validate()?;
-
-        if self.backends.is_empty() && self.backend == default_sentinel() {
-            // we'll use the default
-        } else {
-            let backend = &self.backend;
-            if !self.backends.contains_key(backend) {
-                bail!("a backend named `{backend}` is not present in the configuration");
-            }
-        }
-
-        for backend in self.backends.values() {
-            backend.validate().await?;
-        }
 
         self.storage.validate()?;
 
@@ -593,10 +515,6 @@ impl Config {
     ///
     /// By default, secrets are redacted for serialization.
     pub fn redact(&mut self) {
-        for backend in self.backends.values_mut() {
-            backend.redact();
-        }
-
         if let Some(auth) = self.storage.azure.auth.as_mut() {
             auth.redact();
         }
@@ -608,21 +526,6 @@ impl Config {
         if let Some(auth) = self.storage.google.auth.as_mut() {
             auth.redact();
         }
-    }
-
-    /// Gets the backend configuration.
-    ///
-    /// Returns an error if the configuration specifies a named backend that
-    /// isn't present in the configuration.
-    pub fn backend(&self) -> Result<Cow<'_, BackendConfig>> {
-        if !self.backends.is_empty() {
-            let backend = &self.backend;
-            return Ok(Cow::Borrowed(self.backends.get(backend).ok_or_else(
-                || anyhow!("a backend named `{backend}` is not present in the configuration"),
-            )?));
-        }
-        // Use the default
-        Ok(Cow::Owned(BackendConfig::default()))
     }
 
     /// Get the downloads cache directory.
@@ -650,21 +553,6 @@ impl Config {
         // Call for the downloads cache directory
         if self.http.cache_dir != *default_sentinel() {
             cb(&mut self.http.cache_dir)?;
-        }
-
-        // Call for every image cache directory
-        for backend in self.backends.values_mut() {
-            match backend {
-                BackendConfig::LsfApptainer {
-                    config: LsfApptainerBackendConfig { apptainer, .. },
-                }
-                | BackendConfig::SlurmApptainer {
-                    config: SlurmApptainerBackendConfig { apptainer, .. },
-                } if apptainer.image_cache_dir != *default_sentinel() => {
-                    cb(&mut apptainer.image_cache_dir)?;
-                }
-                _ => {}
-            }
         }
 
         Ok(())
@@ -1590,6 +1478,25 @@ impl BackendConfig {
                 config.redact();
             }
         }
+    }
+
+    /// Calls the given callback for each path stored in the configuration.
+    ///
+    /// The callback is given a mutable reference to the configuration path.
+    pub fn for_each_path_mut(&mut self, cb: impl Fn(&mut PathBuf) -> Result<()>) -> Result<()> {
+        match self {
+            Self::LsfApptainer {
+                config: LsfApptainerBackendConfig { apptainer, .. },
+            }
+            | Self::SlurmApptainer {
+                config: SlurmApptainerBackendConfig { apptainer, .. },
+            } if apptainer.image_cache_dir != *default_sentinel() => {
+                cb(&mut apptainer.image_cache_dir)?;
+            }
+            _ => {}
+        }
+
+        Ok(())
     }
 }
 
@@ -3463,6 +3370,7 @@ mod tests {
     use codespan_reporting::term::DisplayStyle;
     use codespan_reporting::term::emit_into_string;
     use codespan_reporting::term::{self};
+    use indexmap::IndexMap;
     use pretty_assertions::assert_eq;
     use tempfile::TempPath;
     use tempfile::tempdir;
@@ -3480,13 +3388,13 @@ mod tests {
 
     #[test]
     fn default_output_directory_is_out() {
-        let config = Config::default();
+        let config = EngineConfig::default();
         assert_eq!(config.output_dir.to_str().unwrap(), "./out");
     }
 
     #[test]
     fn default_cache_dirs() {
-        let config = Config::default();
+        let config = EngineConfig::default();
         assert_eq!(config.call_cache_dir(), Path::new("./out/cache/calls"));
         assert_eq!(
             config.downloads_cache_dir(),
@@ -3502,7 +3410,7 @@ mod tests {
 
     #[test]
     fn cache_dirs_are_relative_to_output_dir() {
-        let config = Config {
+        let engine_config = EngineConfig {
             output_dir: "./outputs".into(),
             task: TaskConfig {
                 cache_dir: "foo".into(),
@@ -3512,34 +3420,33 @@ mod tests {
                 cache_dir: "bar".into(),
                 ..Default::default()
             },
-            backends: [(
-                "default".into(),
-                LsfApptainerBackendConfig {
-                    apptainer: ApptainerConfig {
-                        image_cache_dir: "baz".into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
             ..Default::default()
         };
-        assert_eq!(config.call_cache_dir(), Path::new("./outputs/foo"));
-        assert_eq!(config.downloads_cache_dir(), Path::new("./outputs/bar"));
+        assert_eq!(engine_config.call_cache_dir(), Path::new("./outputs/foo"));
         assert_eq!(
-            config
-                .backend()
-                .unwrap()
+            engine_config.downloads_cache_dir(),
+            Path::new("./outputs/bar")
+        );
+
+        let backend_config = BackendConfig::LsfApptainer {
+            config: LsfApptainerBackendConfig {
+                apptainer: ApptainerConfig {
+                    image_cache_dir: "baz".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            backend_config
                 .as_lsf_apptainer()
                 .unwrap()
                 .apptainer
-                .image_cache_dir(&config.output_dir),
+                .image_cache_dir(&engine_config.output_dir),
             Path::new("./outputs/baz")
         );
 
-        let config = Config {
+        let engine_config = EngineConfig {
             output_dir: "./outputs".into(),
             task: TaskConfig {
                 cache_dir: "/foo".into(),
@@ -3549,30 +3456,26 @@ mod tests {
                 cache_dir: "/bar".into(),
                 ..Default::default()
             },
-            backends: [(
-                "default".into(),
-                LsfApptainerBackendConfig {
-                    apptainer: ApptainerConfig {
-                        image_cache_dir: "/baz".into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
             ..Default::default()
         };
-        assert_eq!(config.call_cache_dir(), Path::new("/foo"));
-        assert_eq!(config.downloads_cache_dir(), Path::new("/bar"));
+        assert_eq!(engine_config.call_cache_dir(), Path::new("/foo"));
+        assert_eq!(engine_config.downloads_cache_dir(), Path::new("/bar"));
+
+        let backend_config = BackendConfig::LsfApptainer {
+            config: LsfApptainerBackendConfig {
+                apptainer: ApptainerConfig {
+                    image_cache_dir: "/baz".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        };
         assert_eq!(
-            config
-                .backend()
-                .unwrap()
+            backend_config
                 .as_lsf_apptainer()
                 .unwrap()
                 .apptainer
-                .image_cache_dir(&config.output_dir),
+                .image_cache_dir(&engine_config.output_dir),
             Path::new("/baz")
         );
     }
@@ -3608,52 +3511,7 @@ mod tests {
 
     #[test]
     fn redacted_config() {
-        let config = Config {
-            backends: [
-                (
-                    "first".to_string(),
-                    TesBackendConfig {
-                        cgroup_usage: true,
-                        service: "https://example.com".parse().unwrap(),
-                        inputs: "https://example.com/inputs/".parse().unwrap(),
-                        outputs: "https://example.com/outputs/".parse().unwrap(),
-                        auth: Some(TesBackendAuthConfig::Basic {
-                            config: BasicAuthConfig {
-                                username: "foo".into(),
-                                password: Some("secret".into()),
-                            },
-                        }),
-                        insecure: false,
-                        interval: None,
-                        retries: None,
-                        max_concurrency: None,
-                        resource_usage_metadata: false,
-                    }
-                    .into(),
-                ),
-                (
-                    "second".to_string(),
-                    TesBackendConfig {
-                        cgroup_usage: true,
-                        service: "https://example.com".parse().unwrap(),
-                        inputs: "https://example.com/inputs/".parse().unwrap(),
-                        outputs: "https://example.com/outputs".parse().unwrap(),
-                        auth: Some(
-                            BearerAuthConfig {
-                                token: "secret".into(),
-                            }
-                            .into(),
-                        ),
-                        insecure: false,
-                        interval: None,
-                        retries: None,
-                        max_concurrency: None,
-                        resource_usage_metadata: false,
-                    }
-                    .into(),
-                ),
-            ]
-            .into(),
+        let engine_config = EngineConfig {
             storage: StorageConfig {
                 azure: AzureStorageConfig {
                     auth: Some(AzureStorageAuthConfig {
@@ -3678,32 +3536,65 @@ mod tests {
             ..Default::default()
         };
 
-        let toml = toml_spanner::to_string(&config).unwrap();
+        let toml = toml_spanner::to_string(&engine_config).unwrap();
+        assert!(toml.contains("secret"), "`{toml}` contains a secret");
+
+        let tes_basic_auth_config = BackendConfig::Tes {
+            config: TesBackendConfig {
+                cgroup_usage: true,
+                service: "https://example.com".parse().unwrap(),
+                inputs: "https://example.com/inputs/".parse().unwrap(),
+                outputs: "https://example.com/outputs/".parse().unwrap(),
+                auth: Some(TesBackendAuthConfig::Basic {
+                    config: BasicAuthConfig {
+                        username: "foo".into(),
+                        password: Some("secret".into()),
+                    },
+                }),
+                insecure: false,
+                interval: None,
+                retries: None,
+                max_concurrency: None,
+                resource_usage_metadata: false,
+            },
+        };
+
+        let toml = toml_spanner::to_string(&tes_basic_auth_config).unwrap();
+        assert!(toml.contains("secret"), "`{toml}` contains a secret");
+
+        let tes_bearer_auth_config = BackendConfig::Tes {
+            config: TesBackendConfig {
+                cgroup_usage: true,
+                service: "https://example.com".parse().unwrap(),
+                inputs: "https://example.com/inputs/".parse().unwrap(),
+                outputs: "https://example.com/outputs/".parse().unwrap(),
+                auth: Some(TesBackendAuthConfig::Bearer {
+                    config: BearerAuthConfig {
+                        token: "secret".into(),
+                    },
+                }),
+                insecure: false,
+                interval: None,
+                retries: None,
+                max_concurrency: None,
+                resource_usage_metadata: false,
+            },
+        };
+
+        let toml = toml_spanner::to_string(&tes_bearer_auth_config).unwrap();
         assert!(toml.contains("secret"), "`{toml}` contains a secret");
     }
 
     #[test]
     fn cgroup_usage_defaults_and_opt_out_round_trip() {
-        let source = r#"
-backend = "docker"
-
-[backends.docker]
-type = "docker"
-resource_usage_interval = 0
-
-[backends.disabled]
-type = "docker"
-resource_usage_interval = 0
-cgroup_usage = false
-
-[backends.tes]
+        let tes_source = r#"
 type = "tes"
 service = "https://example.com"
 inputs = "https://example.com/inputs/"
 outputs = "https://example.com/outputs/"
 resource_usage_metadata = true
-
-[backends.tes_disabled]
+"#;
+        let tes_disabled_source = r#"
 type = "tes"
 service = "https://example.com"
 inputs = "https://example.com/inputs/"
@@ -3711,38 +3602,28 @@ outputs = "https://example.com/outputs/"
 cgroup_usage = false
 "#;
 
-        let config = toml_spanner::from_str::<Config>(source).unwrap();
+        let tes_config = toml_spanner::from_str::<BackendConfig>(tes_source).unwrap();
+        assert!(tes_config.as_tes().unwrap().resource_usage_metadata);
+        let tes_disabled_config =
+            toml_spanner::from_str::<BackendConfig>(tes_disabled_source).unwrap();
         assert!(
-            config.backends["tes"]
+            !tes_disabled_config
                 .as_tes()
                 .unwrap()
                 .resource_usage_metadata
         );
+        let tes_string = toml_spanner::to_string(&tes_config).unwrap();
         assert!(
-            !config.backends["tes_disabled"]
-                .as_tes()
-                .unwrap()
-                .resource_usage_metadata
+            tes_string.find("insecure =").unwrap() < tes_string.find("cgroup_usage =").unwrap()
         );
-        let rendered = toml_spanner::to_string(&config).unwrap();
-        assert_eq!(rendered.matches("cgroup_usage = true").count(), 2);
-        assert_eq!(rendered.matches("cgroup_usage = false").count(), 2);
-        let tes = rendered
-            .split("[backends.tes]\n")
-            .nth(1)
-            .unwrap()
-            .split("\n[")
-            .next()
-            .unwrap();
-        assert!(tes.find("insecure =").unwrap() < tes.find("cgroup_usage =").unwrap());
-        let reparsed = toml_spanner::from_str::<Config>(&rendered).unwrap();
-        assert_eq!(reparsed, config);
+        let reparsed = toml_spanner::from_str::<BackendConfig>(&tes_string).unwrap();
+        assert_eq!(reparsed, tes_config);
     }
 
     #[tokio::test]
     async fn test_config_validate() {
         // Test invalid task config
-        let mut config = Config::default();
+        let mut config = EngineConfig::default();
         config.task.retries = 255.into();
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
@@ -3750,7 +3631,7 @@ cgroup_usage = false
         );
 
         // Test invalid scatter concurrency config
-        let mut config = Config::default();
+        let mut config = EngineConfig::default();
         config.workflow.scatter.concurrency = 0;
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
@@ -3758,7 +3639,7 @@ cgroup_usage = false
         );
 
         // Test invalid digest cache capacity
-        let config = Config {
+        let config = EngineConfig {
             digest_cache_capacity: 0,
             ..Default::default()
         };
@@ -3768,7 +3649,7 @@ cgroup_usage = false
         );
 
         // Test invalid choice cache capacity
-        let config = Config {
+        let config = EngineConfig {
             choice_cache_capacity: 0,
             ..Default::default()
         };
@@ -3778,7 +3659,7 @@ cgroup_usage = false
         );
 
         // Test invalid regex cache capacity
-        let config = Config {
+        let config = EngineConfig {
             regex_cache_capacity: 0,
             ..Default::default()
         };
@@ -3787,61 +3668,22 @@ cgroup_usage = false
             "configuration value `regex_cache_capacity` cannot be zero"
         );
 
-        // Test invalid backend name
-        let config = Config {
-            backend: "foo".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            config.validate().await.unwrap_err().to_string(),
-            "a backend named `foo` is not present in the configuration"
-        );
-        let config = Config {
-            backend: "bar".into(),
-            backends: [("foo".to_string(), BackendConfig::default())].into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            config.validate().await.unwrap_err().to_string(),
-            "a backend named `bar` is not present in the configuration"
-        );
-
-        // Test a singular backend
-        let config = Config {
-            backend: "foo".to_string(),
-            backends: [("foo".to_string(), BackendConfig::default())].into(),
-            ..Default::default()
-        };
-        config.validate().await.expect("config should validate");
-
         // Test invalid local backend cpu config
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                LocalBackendConfig {
-                    cpu: Some(0),
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Local {
+            config: LocalBackendConfig {
+                cpu: Some(0),
+                ..Default::default()
+            },
         };
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
             "local backend configuration value `cpu` cannot be zero"
         );
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                LocalBackendConfig {
-                    cpu: Some(10000000),
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Local {
+            config: LocalBackendConfig {
+                cpu: Some(10000),
+                ..Default::default()
+            },
         };
         assert!(
             config
@@ -3856,50 +3698,31 @@ cgroup_usage = false
         );
 
         // Test invalid local backend memory config
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                LocalBackendConfig {
-                    memory: Some("0 GiB".to_string()),
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Local {
+            config: LocalBackendConfig {
+                memory: Some("0 GiB".to_string()),
+                ..Default::default()
+            },
         };
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
             "local backend configuration value `memory` cannot be zero"
         );
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                LocalBackendConfig {
-                    memory: Some("100 meows".to_string()),
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Local {
+            config: LocalBackendConfig {
+                memory: Some("100 meows".to_string()),
+                ..Default::default()
+            },
         };
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
             "local backend configuration value `memory` has invalid value `100 meows`"
         );
-
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                LocalBackendConfig {
-                    memory: Some("1000 TiB".to_string()),
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Local {
+            config: LocalBackendConfig {
+                memory: Some("1000 TiB".to_string()),
+                ..Default::default()
+            },
         };
         assert!(
             config
@@ -3914,25 +3737,19 @@ cgroup_usage = false
         );
 
         // Test TES invalid max concurrency
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                TesBackendConfig {
-                    cgroup_usage: true,
-                    service: "https://example.com".parse().unwrap(),
-                    inputs: "https://example.com/inputs/".parse().unwrap(),
-                    outputs: "https://example.com/outputs/".parse().unwrap(),
-                    insecure: false,
-                    auth: None,
-                    interval: None,
-                    retries: None,
-                    max_concurrency: Some(0),
-                    resource_usage_metadata: false,
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Tes {
+            config: TesBackendConfig {
+                cgroup_usage: true,
+                service: "https://example.com".parse().unwrap(),
+                inputs: "https://example.com/inputs/".parse().unwrap(),
+                outputs: "https://example.com/outputs/".parse().unwrap(),
+                insecure: false,
+                auth: None,
+                interval: None,
+                retries: None,
+                max_concurrency: Some(0),
+                resource_usage_metadata: false,
+            },
         };
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
@@ -3940,25 +3757,19 @@ cgroup_usage = false
         );
 
         // Insecure TES URL
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                TesBackendConfig {
-                    cgroup_usage: true,
-                    service: "http://example.com".parse().unwrap(),
-                    inputs: "http://example.com/inputs/".parse().unwrap(),
-                    outputs: "http://example.com/outputs/".parse().unwrap(),
-                    insecure: false,
-                    auth: None,
-                    interval: None,
-                    retries: None,
-                    max_concurrency: None,
-                    resource_usage_metadata: false,
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Tes {
+            config: TesBackendConfig {
+                cgroup_usage: true,
+                service: "http://example.com".parse().unwrap(),
+                inputs: "http://example.com/inputs/".parse().unwrap(),
+                outputs: "http://example.com/outputs/".parse().unwrap(),
+                insecure: false,
+                auth: None,
+                interval: None,
+                retries: None,
+                max_concurrency: None,
+                resource_usage_metadata: false,
+            },
         };
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
@@ -3967,25 +3778,19 @@ cgroup_usage = false
         );
 
         // Allow insecure URL
-        let config = Config {
-            backends: [(
-                "default".to_string(),
-                TesBackendConfig {
-                    cgroup_usage: true,
-                    service: "http://example.com".parse().unwrap(),
-                    inputs: "http://example.com".parse().unwrap(),
-                    outputs: "http://example.com".parse().unwrap(),
-                    insecure: true,
-                    auth: None,
-                    interval: None,
-                    retries: None,
-                    max_concurrency: None,
-                    resource_usage_metadata: false,
-                }
-                .into(),
-            )]
-            .into(),
-            ..Default::default()
+        let config = BackendConfig::Tes {
+            config: TesBackendConfig {
+                cgroup_usage: true,
+                service: "http://example.com".parse().unwrap(),
+                inputs: "http://example.com".parse().unwrap(),
+                outputs: "http://example.com".parse().unwrap(),
+                insecure: true,
+                auth: None,
+                interval: None,
+                retries: None,
+                max_concurrency: None,
+                resource_usage_metadata: false,
+            },
         };
         config
             .validate()
@@ -3993,7 +3798,7 @@ cgroup_usage = false
             .expect("configuration should validate");
 
         // invalid Parallelism
-        let mut config = Config::default();
+        let mut config = EngineConfig::default();
         config.http.parallelism = 0.into();
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
@@ -4001,18 +3806,18 @@ cgroup_usage = false
         );
 
         // valid Parallelism
-        let mut config = Config::default();
+        let mut config = EngineConfig::default();
         config.http.parallelism = 5.into();
         assert!(
             config.validate().await.is_ok(),
             "should pass for valid configuration"
         );
-        let mut config = Config::default();
+        let mut config = EngineConfig::default();
         config.http.parallelism = Parallelism::default();
         assert!(config.validate().await.is_ok(), "should pass for default");
 
         // Test invalid HTTP response cache capacity
-        let mut config = Config::default();
+        let mut config = EngineConfig::default();
         config.http.response_cache_capacity = 0;
         assert_eq!(
             config.validate().await.unwrap_err().to_string(),
@@ -4023,18 +3828,12 @@ cgroup_usage = false
         #[cfg(unix)]
         {
             let job_name_prefix = "A".repeat(MAX_LSF_JOB_NAME_PREFIX * 2);
-            let mut config = Config {
-                experimental_features_enabled: true,
-                ..Default::default()
-            };
-            config.backends.insert(
-                "default".to_string(),
-                LsfApptainerBackendConfig {
+            let config = BackendConfig::LsfApptainer {
+                config: LsfApptainerBackendConfig {
                     job_name_prefix: Some(job_name_prefix.clone()),
                     ..Default::default()
-                }
-                .into(),
-            );
+                },
+            };
             assert_eq!(
                 config.validate().await.unwrap_err().to_string(),
                 format!("LSF job name prefix `{job_name_prefix}` exceeds the maximum 100 bytes")
@@ -4052,35 +3851,18 @@ cgroup_usage = false
 
     #[test]
     fn it_builds_with_no_sources() {
-        let BuiltConfig { config, warnings } = Config::builder().try_build().expect("should build");
-        assert!(warnings.is_empty());
-        assert_eq!(config, Config::default(), "should be equal");
-    }
-
-    #[test]
-    fn it_builds_with_one_source() {
-        let path = create_temp_file("backend = 'foo'");
-
-        let BuiltConfig { config, warnings } = Config::builder()
-            .with_file_source(&path)
+        let BuiltConfig { config, warnings } = EvaluationConfig::builder()
             .try_build()
             .expect("should build");
         assert!(warnings.is_empty());
-        assert_eq!(
-            config,
-            Config {
-                backend: "foo".into(),
-                ..Default::default()
-            },
-            "should be equal"
-        );
+        assert_eq!(config, EvaluationConfig::default(), "should be equal");
     }
 
     #[test]
     fn it_errors_on_invalid_parse() {
         let path = create_temp_file("invalid");
 
-        let e = Config::builder()
+        let e = EvaluationConfig::builder()
             .with_file_source(&path)
             .try_build()
             .expect_err("should fail");
@@ -4105,83 +3887,34 @@ cgroup_usage = false
     }
 
     #[test]
-    fn it_errors_on_invalid_deserialization() {
-        let path = create_temp_file("backend = 42");
-
-        let e = Config::builder()
-            .with_file_source(&path)
-            .try_build()
-            .expect_err("should fail");
-
-        let source = e.source().expect("should have source");
-
-        let diagnostic = e.to_diagnostic();
-        let error = emit_into_string(
-            &term::Config {
-                display_style: DisplayStyle::Rich,
-                ..Default::default()
-            },
-            &SimpleFile::new(e.path(), source),
-            &diagnostic.to_codespan(()),
-        )
-        .expect("should emit");
-
-        assert!(
-            error.contains("expected a string"),
-            "the error `{error}` does not contain the expected message"
-        );
-    }
-
-    #[test]
     fn it_merges_sources() {
         let first = create_temp_file(
             r#"
-backend = 'foo'
-
-[task]
+[engine.task]
 excluded_cache_inputs = ['1', '2', '3']
-
-[backends.foo]
-type = 'local'
 "#,
         );
 
         let second = create_temp_file(
             r#"
-[task]
+[engine.task]
 excluded_cache_inputs = ['4', '5']
-
-[backends.bar]
-type = 'docker'
 "#,
         );
 
         let third: TempPath = create_temp_file(
             r#"
-backend = 'baz'
-
-[task]
+[engine.task]
 excluded_cache_inputs = ['6', '7', '8']
-
-[backends.baz]
-type = 'tes'
-url = "https://example.com"
-inputs = "https://example.com/inputs/"
-outputs = "https://example.com/outputs/"
 "#,
         );
 
         let fourth = r#"
-backend = 'qux'
-
-[task]
+[engine.task]
 excluded_cache_inputs = ['9', '10']
-
-[backends.qux]
-type = 'lsf_apptainer'
 "#;
 
-        let BuiltConfig { config, warnings } = Config::builder()
+        let BuiltConfig { config, warnings } = EvaluationConfig::builder()
             .with_file_source(&first)
             .with_file_source(&second)
             .with_file_source(&third)
@@ -4192,47 +3925,25 @@ type = 'lsf_apptainer'
         assert!(warnings.is_empty());
         assert_eq!(
             config,
-            Config {
-                backend: "qux".into(),
-                task: TaskConfig {
-                    excluded_cache_inputs: vec![
-                        "1".to_string(),
-                        "2".to_string(),
-                        "3".to_string(),
-                        "4".to_string(),
-                        "5".to_string(),
-                        "6".to_string(),
-                        "7".to_string(),
-                        "8".to_string(),
-                        "9".to_string(),
-                        "10".to_string(),
-                    ],
+            EvaluationConfig {
+                engine: EngineConfig {
+                    task: TaskConfig {
+                        excluded_cache_inputs: vec![
+                            "1".to_string(),
+                            "2".to_string(),
+                            "3".to_string(),
+                            "4".to_string(),
+                            "5".to_string(),
+                            "6".to_string(),
+                            "7".to_string(),
+                            "8".to_string(),
+                            "9".to_string(),
+                            "10".to_string(),
+                        ],
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
-                backends: IndexMap::from_iter([
-                    ("foo".to_string(), LocalBackendConfig::default().into()),
-                    ("bar".to_string(), DockerBackendConfig::default().into()),
-                    (
-                        "baz".to_string(),
-                        TesBackendConfig {
-                            cgroup_usage: true,
-                            service: "https://example.com".parse().unwrap(),
-                            inputs: "https://example.com/inputs/".parse().unwrap(),
-                            outputs: "https://example.com/outputs/".parse().unwrap(),
-                            insecure: false,
-                            auth: None,
-                            interval: None,
-                            retries: None,
-                            max_concurrency: None,
-                            resource_usage_metadata: false,
-                        }
-                        .into()
-                    ),
-                    (
-                        "qux".to_string(),
-                        LsfApptainerBackendConfig::default().into()
-                    ),
-                ]),
                 ..Default::default()
             },
             "should be equal"
@@ -4559,16 +4270,10 @@ type = 'lsf_apptainer'
             ("resource_usage_interval = 0", Some(0)),
             ("resource_usage_interval = 5", Some(5)),
         ] {
-            let source =
-                format!("backend = 'docker'\n[backends.docker]\ntype = 'docker'\n{setting}");
-            let BuiltConfig { config, warnings } = Config::builder()
-                .with_string_source(&source)
-                .try_build()
-                .expect("should build");
-
-            assert!(warnings.is_empty());
+            let source = format!("type = 'docker'\n{setting}");
+            let config = toml_spanner::from_str::<BackendConfig>(&source).unwrap();
             assert_eq!(
-                config.backends["docker"]
+                config
                     .as_docker()
                     .expect("should be Docker")
                     .resource_usage_interval,
@@ -4580,7 +4285,7 @@ type = 'lsf_apptainer'
     #[tokio::test]
     #[traced_test]
     async fn deprecation_warnings() {
-        let config = Config {
+        let config = EngineConfig {
             task: TaskConfig {
                 cache_dir: DEPRECATED_SYSTEM_SENTINEL.into(),
                 ..Default::default()
@@ -4589,19 +4294,6 @@ type = 'lsf_apptainer'
                 cache_dir: DEPRECATED_SYSTEM_SENTINEL.into(),
                 ..Default::default()
             },
-            #[cfg(unix)]
-            backends: [(
-                "default".into(),
-                LsfApptainerBackendConfig {
-                    apptainer: ApptainerConfig {
-                        image_cache_dir: DEPRECATED_SYSTEM_SENTINEL.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-                .into(),
-            )]
-            .into(),
             ..Default::default()
         };
 
@@ -4618,9 +4310,21 @@ type = 'lsf_apptainer'
         )));
 
         #[cfg(unix)]
-        assert!(logs_contain(&format!(
-            "the `apptainer.image_cache_dir` configuration value of \
-             `{DEPRECATED_SYSTEM_SENTINEL}` is deprecated and will be ignored"
-        )));
+        {
+            let config = BackendConfig::LsfApptainer {
+                config: LsfApptainerBackendConfig {
+                    apptainer: ApptainerConfig {
+                        image_cache_dir: DEPRECATED_SYSTEM_SENTINEL.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            };
+            config.validate().await.unwrap();
+            assert!(logs_contain(&format!(
+                "the `apptainer.image_cache_dir` configuration value of \
+                 `{DEPRECATED_SYSTEM_SENTINEL}` is deprecated and will be ignored"
+            )));
+        }
     }
 }

@@ -1,35 +1,35 @@
 [run]
 backend = "first"
 
-[run.backends.first]
+[backends.first]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[run.backends.first.auth]
+[backends.first.auth]
 type = "basic"
 username = "foo"
 password = "secret!"
 
-[run.backends.second]
+[backends.second]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[run.backends.second.auth]
+[backends.second.auth]
 type = "bearer"
 token = "secret!"
 
-[run.storage.azure.auth]
+[engines.default.storage.azure.auth]
 account_name = "foo"
 access_key = "secret!"
 
-[run.storage.s3.auth]
+[engines.default.storage.s3.auth]
 access_key_id = "foo"
 secret_access_key = "secret!"
 
-[run.storage.google.auth]
+[engines.default.storage.google.auth]
 access_key = "foo"
 secret = "secret!"

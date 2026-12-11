@@ -18,10 +18,12 @@ use anyhow::Context;
 use clap::Parser;
 use clap::Subcommand;
 use url::Url;
+use wdl::engine::EvaluationConfig;
 use wdl::engine::config::BackendConfig;
 use wdl::engine::config::TesBackendAuthConfig;
 
 use crate::Config;
+use crate::ServerConfig;
 use crate::commands::CommandOutput;
 use crate::commands::CommandResult;
 
@@ -86,42 +88,44 @@ pub struct StartArgs {
 }
 
 impl StartArgs {
-    /// Applies the arguments to the configuration.
-    fn apply(mut self, config: &mut Config) {
+    /// Applies the arguments to the configurations.
+    fn apply_to_configs(
+        mut self,
+        server_config: &mut ServerConfig,
+        eval_config: &mut EvaluationConfig,
+    ) {
         if let Some(host) = self.host {
-            config.server.host = host;
+            server_config.host = host;
         }
 
         if let Some(port) = self.port {
-            config.server.port = port;
+            server_config.port = port;
         }
 
         if let Some(database_url) = self.database_url {
-            config.server.database.url = database_url;
+            server_config.database.url = database_url;
         }
 
         if let Some(output_dir) = self.output_dir {
-            config.server.engine.output_dir = output_dir;
+            eval_config.engine.output_dir = output_dir;
         }
 
-        config
-            .server
+        server_config
             .allowed_file_paths
             .append(&mut self.allowed_file_paths);
-        config.server.allowed_urls.append(&mut self.allowed_urls);
-        config
-            .server
+        server_config.allowed_urls.append(&mut self.allowed_urls);
+        server_config
             .allowed_origins
             .append(&mut self.allowed_origins);
 
         // Force OAuth to require a refresh token as the server is not
         // interactive
-        for (_, config) in &mut config.server.engine.backends {
-            if let BackendConfig::Tes { config } = config
-                && let Some(TesBackendAuthConfig::OAuth { config }) = &mut config.auth
-            {
-                config.require_refresh = true;
-            }
+        if let BackendConfig::Tes { config: tes_config } = &mut eval_config.backend
+            && let Some(TesBackendAuthConfig::OAuth {
+                config: oauth_config,
+            }) = &mut tes_config.auth
+        {
+            oauth_config.require_refresh = true;
         }
     }
 }
@@ -129,7 +133,10 @@ impl StartArgs {
 /// Starts the HTTP API server.
 async fn start(args: StartArgs, mut config: Config, output: CommandOutput) -> CommandResult<()> {
     let report_mode = config.common.report_mode;
-    args.apply(&mut config);
+    let mut eval_config = config
+        .create_evaluation_config(&config.server.engine, &config.server.backend)
+        .await?;
+    args.apply_to_configs(&mut config.server, &mut eval_config);
     config
         .validate()
         .context("validating server configuration")?;

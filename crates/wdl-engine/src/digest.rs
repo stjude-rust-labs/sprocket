@@ -525,9 +525,9 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::Cache;
-    use crate::Config;
     use crate::ContentKind;
     use crate::Engine;
+    use crate::EvaluationConfig;
     use crate::Events;
     use crate::http::HttpClient;
     use crate::http::Location;
@@ -626,7 +626,7 @@ pub(crate) mod tests {
 
     /// Creates a digest calculator for the tests.
     pub async fn digests(client: DigestHttpClient) -> DigestCalculator {
-        let engine = Engine::new_with_http_client(Config::local(), client)
+        let engine = Engine::new_with_http_client(EvaluationConfig::local(), client)
             .await
             .unwrap();
 

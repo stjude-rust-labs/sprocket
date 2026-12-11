@@ -50,7 +50,7 @@ fn run_ignores_excluded_dependency_harness_with_escaping_import() {
         fixture.config_path(),
         format!(
             "[modules]\ncache_path = {cache_path}\nallowed_schemes = [\"file\", \"https\", \
-             \"ssh\"]\ndenied_hosts = []\n\n[run.backends.default]\ntype = \"local\"\n"
+             \"ssh\"]\ndenied_hosts = []\n\n[backends.default]\ntype = \"local\"\n"
         ),
     )
     .unwrap();
@@ -71,7 +71,7 @@ fn run_ignores_excluded_dependency_harness_with_escaping_import() {
 fn run_allows_excluded_local_harness_to_import_sibling() {
     let fixture = ModuleFixture::with_local_dep();
     let config = fixture.dir.path().join("sprocket.toml");
-    fs::write(&config, "[run.backends.default]\ntype = \"local\"\n").unwrap();
+    fs::write(&config, "[backends.default]\ntype = \"local\"\n").unwrap();
     fs::write(
         fixture.dep().join("index.wdl"),
         "version 1.3\nstruct Marker { String value }\n",

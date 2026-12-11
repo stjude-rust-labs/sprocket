@@ -195,10 +195,10 @@ severity = "note"
 [analyzer]
 lint = false
 
-[run]
-events_capacity = 5000
+[engines]
+
+[engines.named_run]
 output_dir = "./out"
-backend = "first"
 suppress_env_specific_output = false
 experimental_features_enabled = false
 fail = "slow"
@@ -206,19 +206,19 @@ digest_cache_capacity = 1000
 choice_cache_capacity = 1000
 regex_cache_capacity = 1000
 
-[run.http]
+[engines.named_run.http]
 cache_dir = "default"
 retries = 5
 parallelism = "available"
 hash_algorithm = "sha256"
 response_cache_capacity = 1000
 
-[run.workflow]
+[engines.named_run.workflow]
 
-[run.workflow.scatter]
+[engines.named_run.workflow.scatter]
 concurrency = 1000
 
-[run.task]
+[engines.named_run.task]
 retries = "default"
 container = "ubuntu:latest"
 shell = "bash"
@@ -231,7 +231,83 @@ excluded_cache_requirements = []
 excluded_cache_hints = []
 excluded_cache_inputs = []
 
-[run.backends.first]
+[engines.named_run.storage]
+
+[engines.named_run.storage.azure]
+
+[engines.named_run.storage.azure.auth]
+account_name = "foo"
+access_key = "<REDACTED>"
+
+[engines.named_run.storage.s3]
+
+[engines.named_run.storage.s3.auth]
+access_key_id = "foo"
+secret_access_key = "<REDACTED>"
+
+[engines.named_run.storage.google]
+
+[engines.named_run.storage.google.auth]
+access_key = "foo"
+secret = "<REDACTED>"
+
+[engines.named_server]
+output_dir = "./out"
+suppress_env_specific_output = false
+experimental_features_enabled = false
+fail = "slow"
+digest_cache_capacity = 1000
+choice_cache_capacity = 1000
+regex_cache_capacity = 1000
+
+[engines.named_server.http]
+cache_dir = "default"
+retries = 5
+parallelism = "available"
+hash_algorithm = "sha256"
+response_cache_capacity = 1000
+
+[engines.named_server.workflow]
+
+[engines.named_server.workflow.scatter]
+concurrency = 1000
+
+[engines.named_server.task]
+retries = "default"
+container = "ubuntu:latest"
+shell = "bash"
+cpu_limit_behavior = "deny"
+memory_limit_behavior = "deny"
+cache_dir = "default"
+cache = "off"
+digests = "weak"
+excluded_cache_requirements = []
+excluded_cache_hints = []
+excluded_cache_inputs = []
+
+[engines.named_server.storage]
+
+[engines.named_server.storage.azure]
+
+[engines.named_server.storage.azure.auth]
+account_name = "foo"
+access_key = "<REDACTED>"
+
+[engines.named_server.storage.s3]
+
+[engines.named_server.storage.s3.auth]
+access_key_id = "foo"
+secret_access_key = "<REDACTED>"
+
+[engines.named_server.storage.google]
+
+[engines.named_server.storage.google.auth]
+access_key = "foo"
+secret = "<REDACTED>"
+
+[backends]
+
+[backends.first]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
@@ -240,12 +316,12 @@ insecure = false
 cgroup_usage = true
 resource_usage_metadata = false
 
-[run.backends.first.auth]
+[backends.first.auth]
 type = "basic"
 username = "foo"
 password = "<REDACTED>"
 
-[run.backends.second]
+[backends.second]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
@@ -254,11 +330,11 @@ insecure = false
 cgroup_usage = true
 resource_usage_metadata = false
 
-[run.backends.second.auth]
+[backends.second.auth]
 type = "bearer"
 token = "<REDACTED>"
 
-[run.backends.third]
+[backends.third]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
@@ -267,7 +343,7 @@ insecure = false
 cgroup_usage = true
 resource_usage_metadata = false
 
-[run.backends.third.auth]
+[backends.third.auth]
 type = "oauth"
 client_id = "foo"
 client_secret = "<REDACTED>"
@@ -276,25 +352,55 @@ token = "http://example.com/"
 scopes = []
 require_refresh = false
 
-[run.storage]
+[backends.first_server]
+type = "tes"
+service = "https://example.com/"
+inputs = "http://example.com/inputs/"
+outputs = "http://example.com/outputs/"
+insecure = false
+cgroup_usage = true
+resource_usage_metadata = false
 
-[run.storage.azure]
+[backends.first_server.auth]
+type = "basic"
+username = "foo"
+password = "<REDACTED>"
 
-[run.storage.azure.auth]
-account_name = "foo"
-access_key = "<REDACTED>"
+[backends.second_server]
+type = "tes"
+service = "https://example.com/"
+inputs = "http://example.com/inputs/"
+outputs = "http://example.com/outputs/"
+insecure = false
+cgroup_usage = true
+resource_usage_metadata = false
 
-[run.storage.s3]
+[backends.second_server.auth]
+type = "bearer"
+token = "<REDACTED>"
 
-[run.storage.s3.auth]
-access_key_id = "foo"
-secret_access_key = "<REDACTED>"
+[backends.third_server]
+type = "tes"
+service = "https://example.com/"
+inputs = "http://example.com/inputs/"
+outputs = "http://example.com/outputs/"
+insecure = false
+cgroup_usage = true
+resource_usage_metadata = false
 
-[run.storage.google]
+[backends.third_server.auth]
+type = "oauth"
+client_id = "foo"
+client_secret = "<REDACTED>"
+authorization = "http://example.com/"
+token = "http://example.com/"
+scopes = []
+require_refresh = false
 
-[run.storage.google.auth]
-access_key = "foo"
-secret = "<REDACTED>"
+[run]
+engine = "default"
+backend = "first"
+events_capacity = 5000
 
 [server]
 host = "127.0.0.1"
@@ -303,110 +409,12 @@ allowed_origins = []
 allowed_file_paths = []
 allowed_urls = []
 max_concurrent_runs = "unlimited"
+engine = "default"
+backend = "default"
 orphan_timeout_minutes = 5
 
 [server.database]
 url = "default"
-
-[server.engine]
-output_dir = "./out"
-backend = "default"
-suppress_env_specific_output = false
-experimental_features_enabled = false
-fail = "slow"
-digest_cache_capacity = 1000
-choice_cache_capacity = 1000
-regex_cache_capacity = 1000
-
-[server.engine.http]
-cache_dir = "default"
-retries = 5
-parallelism = "available"
-hash_algorithm = "sha256"
-response_cache_capacity = 1000
-
-[server.engine.workflow]
-
-[server.engine.workflow.scatter]
-concurrency = 1000
-
-[server.engine.task]
-retries = "default"
-container = "ubuntu:latest"
-shell = "bash"
-cpu_limit_behavior = "deny"
-memory_limit_behavior = "deny"
-cache_dir = "default"
-cache = "off"
-digests = "weak"
-excluded_cache_requirements = []
-excluded_cache_hints = []
-excluded_cache_inputs = []
-
-[server.engine.backends.first]
-type = "tes"
-service = "https://example.com/"
-inputs = "http://example.com/inputs/"
-outputs = "http://example.com/outputs/"
-insecure = false
-cgroup_usage = true
-resource_usage_metadata = false
-
-[server.engine.backends.first.auth]
-type = "basic"
-username = "foo"
-password = "<REDACTED>"
-
-[server.engine.backends.second]
-type = "tes"
-service = "https://example.com/"
-inputs = "http://example.com/inputs/"
-outputs = "http://example.com/outputs/"
-insecure = false
-cgroup_usage = true
-resource_usage_metadata = false
-
-[server.engine.backends.second.auth]
-type = "bearer"
-token = "<REDACTED>"
-
-[server.engine.backends.third]
-type = "tes"
-service = "https://example.com/"
-inputs = "http://example.com/inputs/"
-outputs = "http://example.com/outputs/"
-insecure = false
-cgroup_usage = true
-resource_usage_metadata = false
-
-[server.engine.backends.third.auth]
-type = "oauth"
-client_id = "foo"
-client_secret = "<REDACTED>"
-authorization = "http://example.com/"
-token = "http://example.com/"
-scopes = []
-require_refresh = false
-
-[server.engine.storage]
-
-[server.engine.storage.azure]
-
-[server.engine.storage.azure.auth]
-account_name = "foo"
-access_key = "<REDACTED>"
-
-[server.engine.storage.s3]
-
-[server.engine.storage.s3.auth]
-access_key_id = "foo"
-secret_access_key = "<REDACTED>"
-
-[server.engine.storage.google]
-
-[server.engine.storage.google.auth]
-access_key = "foo"
-secret = "<REDACTED>"
 
 [test]
 parallelism = 50

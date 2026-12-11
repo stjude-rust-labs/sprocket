@@ -1925,8 +1925,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::Cache;
-    use crate::Config;
     use crate::Engine;
+    use crate::EvaluationConfig;
     use crate::EvaluationHttpClient;
     use crate::EvaluationPath;
     use crate::Events;
@@ -2136,7 +2136,7 @@ pub(crate) mod tests {
     impl<'a> TestEvaluationContext<'a> {
         pub async fn new(env: &'a TestEnv, version: SupportedVersion) -> Self {
             let engine = Engine::new_with_http_client(
-                Config::local(),
+                EvaluationConfig::local(),
                 TestHttpClient(env.test_dir.path().into()),
             )
             .await

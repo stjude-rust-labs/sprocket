@@ -7,23 +7,26 @@ use axum::http::Request;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
 use serde_json::json;
-use sprocket::Config;
-use sprocket::ServerConfig;
+use sprocket::FallbackVersion;
 use sprocket::server::AppState;
 use sprocket::server::ServerFailureMode;
 use sprocket::server::create_router;
 use sprocket::server::paths;
 use sprocket::system::v1::db::Database;
 use sprocket::system::v1::db::SqliteDatabase;
+use sprocket::system::v1::exec::local_configs;
 use sprocket::system::v1::exec::svc::RunManagerCmd;
 use sprocket::system::v1::exec::svc::RunManagerSvc;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
+use wdl::analysis::FeatureFlags;
 use wdl::diagnostics::Mode;
 use wdl::engine::CancellationContext;
 use wdl::engine::ContainerImageOverrides;
+use wdl::engine::config::FailureMode;
+use wdl_modules::resolver::ModulesConfig;
 
 /// Create a test server with real database and filesystem.
 #[bon::builder]
@@ -37,27 +40,22 @@ async fn create_test_server(
     let wdl_dir = temp.path().join("wdl");
     std::fs::create_dir(&wdl_dir).unwrap();
 
-    let mut server_config = ServerConfig {
-        engine: wdl::engine::Config {
-            output_dir: temp.path().into(),
-            ..Default::default()
-        },
-        allowed_file_paths: vec![wdl_dir],
-        max_concurrent_runs: max_concurrent_runs.into(),
-        ..Default::default()
-    };
+    let (mut server_config, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
+    server_config.max_concurrent_runs = max_concurrent_runs.into();
     server_config.validate().unwrap();
-    let output_dir = server_config.engine.output_dir.display().to_string();
+    let output_dir = eval_config.engine.output_dir.display().to_string();
 
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
 
     let (_, run_manager_tx) = RunManagerSvc::spawn(
         1000,
-        Config {
-            server: server_config,
-            ..Default::default()
-        },
+        server_config,
+        eval_config,
+        ModulesConfig::default(),
+        FallbackVersion::default(),
+        FeatureFlags::default(),
+        false,
         Mode::default(),
         true,
         db.clone(),

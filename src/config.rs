@@ -13,6 +13,7 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use clap::ValueEnum;
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use toml_spanner::Arena;
 use toml_spanner::Failed;
@@ -25,16 +26,79 @@ use toml_spanner::ToToml;
 use toml_spanner::ToTomlError;
 use toml_spanner::Toml;
 use toml_spanner::helper::display;
-use toml_spanner::helper::flatten_any;
 use toml_spanner::helper::parse_string;
 use tracing::debug;
 use tracing::warn;
 use url::Url;
 use wdl::ast::SupportedVersion;
 use wdl::diagnostics::Mode;
-use wdl::engine::Config as EngineConfig;
+use wdl::engine::BackendConfig;
+use wdl::engine::EngineConfig;
+use wdl::engine::EvaluationConfig;
+use wdl::engine::config::default_sentinel;
 use wdl::format::Config as FormatConfig;
 use wdl_modules::resolver::ModulesConfig;
+
+/// Helper functions for `IndexMap` TOML serialization.
+mod index_map {
+    use indexmap::IndexMap;
+    use toml_spanner::Arena;
+    use toml_spanner::Context;
+    use toml_spanner::Failed;
+    use toml_spanner::FromToml;
+    use toml_spanner::Item;
+    use toml_spanner::Key;
+    use toml_spanner::Table;
+    use toml_spanner::TableStyle;
+    use toml_spanner::ToToml;
+    use toml_spanner::ToTomlError;
+
+    /// Helper function for deserializing an `IndexMap` from TOML.
+    pub fn from_toml<'de, V>(
+        ctx: &mut Context<'de>,
+        item: &Item<'de>,
+    ) -> Result<IndexMap<String, V>, Failed>
+    where
+        V: FromToml<'de>,
+    {
+        let table = item.require_table(ctx)?;
+        let mut map = IndexMap::default();
+        let mut had_error = false;
+        for (key, item) in table {
+            match V::from_toml(ctx, item) {
+                Ok(v) => {
+                    map.insert(key.name.into(), v);
+                }
+                Err(_) => had_error = true,
+            }
+        }
+
+        if had_error { Err(Failed) } else { Ok(map) }
+    }
+
+    /// Helper function for serializing an `IndexMap` to TOML.
+    pub fn to_toml<'a, V>(
+        value: &'a IndexMap<String, V>,
+        arena: &'a Arena,
+    ) -> Result<Item<'a>, ToTomlError>
+    where
+        V: ToToml,
+    {
+        let Some(mut table) = Table::try_with_capacity(value.len(), arena) else {
+            return Err(ToTomlError::from(
+                "length of table exceeded maximum capacity",
+            ));
+        };
+
+        table.set_style(TableStyle::Implicit);
+
+        for (k, v) in value {
+            table.insert_unique(Key::new(k), v.to_toml(arena)?, arena);
+        }
+
+        Ok(table.into_item())
+    }
+}
 
 use crate::IGNORE_FILENAME;
 
@@ -50,11 +114,6 @@ const fn default_port() -> u16 {
 
 /// Default database filename.
 pub const DEFAULT_DATABASE_FILENAME: &str = "sprocket.db";
-
-/// Sentinel value for using a local database.
-fn sentinel_database_filename() -> &'static str {
-    "default"
-}
 
 /// The name of the Sprocket configuration file.
 pub(crate) const CONFIG_FILENAME: &str = "sprocket.toml";
@@ -208,6 +267,14 @@ pub struct Config {
     #[toml(default, style = Header)]
     #[schemars(default)]
     pub analyzer: AnalyzerConfig,
+    #[toml(default, style = Header, with = index_map)]
+    #[schemars(default)]
+    /// Task execution engines configuration.
+    pub engines: IndexMap<String, EngineConfig>,
+    #[toml(default, style = Header, with = index_map)]
+    #[schemars(default)]
+    /// Task execution backends configuration.
+    pub backends: IndexMap<String, BackendConfig>,
     /// Configuration for the `run` command.
     #[toml(default, style = Header)]
     #[schemars(default)]
@@ -246,6 +313,47 @@ impl Config {
     /// Gets a builder for the `[Config]`.
     pub fn builder() -> wdl::engine::config::ConfigBuilder<Self> {
         Default::default()
+    }
+
+    /// Creates an [`EvaluationConfig`] from the given config, selected engine,
+    /// and selected backend.
+    pub async fn create_evaluation_config(
+        &self,
+        engine_name: &str,
+        backend_name: &str,
+    ) -> Result<EvaluationConfig> {
+        let engine = if let Some(engine) = self.engines.get(engine_name) {
+            Some(engine.clone())
+        } else if engine_name == default_sentinel() {
+            Some(EngineConfig::default())
+        } else {
+            None
+        };
+        let backend = if let Some(backend) = self.backends.get(backend_name) {
+            Some(backend.clone())
+        } else if backend_name == default_sentinel() {
+            Some(BackendConfig::default())
+        } else {
+            None
+        };
+
+        match (engine, backend) {
+            (Some(engine), Some(backend)) => {
+                let conf = EvaluationConfig { engine, backend };
+                conf.validate().await?;
+                Ok(conf)
+            }
+            (None, Some(_)) => Err(anyhow!(
+                "an engine named `{engine_name}` is not present in the configuration"
+            )),
+            (Some(_), None) => Err(anyhow!(
+                "a backend named `{backend_name}` is not present in the configuration"
+            )),
+            (None, None) => Err(anyhow!(
+                "neither an engine named `{engine_name}` nor a backend named `{backend_name}` are \
+                 present in the configuration"
+            )),
+        }
     }
 }
 
@@ -470,10 +578,14 @@ pub struct AnalyzerConfig {
 #[toml(Toml, rename_all = "snake_case", warn_unknown_fields)]
 #[schemars(rename_all = "snake_case", deny_unknown_fields)]
 pub struct RunConfig {
-    /// The engine configuration.
-    #[toml(default, flatten, with = flatten_any)]
-    #[schemars(default, flatten)]
-    pub engine: EngineConfig,
+    /// The name of the engine to use.
+    #[toml(default = String::from(default_sentinel()))]
+    #[schemars(default = "default_sentinel")]
+    pub engine: String,
+    /// The name of the backend to use.
+    #[toml(default = String::from(default_sentinel()))]
+    #[schemars(default = "default_sentinel")]
+    pub backend: String,
 
     /// The capacity of the events channel used to display progress statistics.
     ///
@@ -495,7 +607,8 @@ pub struct RunConfig {
 impl Default for RunConfig {
     fn default() -> Self {
         Self {
-            engine: EngineConfig::default(),
+            engine: default_sentinel().into(),
+            backend: default_sentinel().into(),
             events_capacity: default_events_channel_capacity(),
         }
     }
@@ -508,15 +621,15 @@ impl Default for RunConfig {
 pub struct DatabaseConfig {
     /// Database URL (e.g., `sqlite://sprocket.db`). Defaults to `sprocket.db`
     /// in the output directory. in the output directory.
-    #[toml(default = String::from(sentinel_database_filename()))]
-    #[schemars(default = "sentinel_database_filename")]
+    #[toml(default = String::from(default_sentinel()))]
+    #[schemars(default = "default_sentinel")]
     pub url: String,
 }
 
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: sentinel_database_filename().into(),
+            url: default_sentinel().into(),
         }
     }
 }
@@ -524,7 +637,7 @@ impl Default for DatabaseConfig {
 impl DatabaseConfig {
     /// Resolves the database URL for the given output directory.
     pub(crate) fn resolve_url(&self, output_dir: &Path) -> String {
-        if self.url == sentinel_database_filename() {
+        if self.url == default_sentinel() {
             output_dir
                 .join(DEFAULT_DATABASE_FILENAME)
                 .to_string_lossy()
@@ -695,10 +808,14 @@ pub struct ServerConfig {
     #[toml(default)]
     #[schemars(default)]
     pub max_concurrent_runs: MaxConcurrentRuns,
-    /// The engine configuration to use during execution.
-    #[toml(default)]
-    #[schemars(default)]
-    pub engine: EngineConfig,
+    /// The name of the engine to use.
+    #[toml(default = String::from(default_sentinel()))]
+    #[schemars(default = "default_sentinel")]
+    pub engine: String,
+    /// The name of the backend to use.
+    #[toml(default = String::from(default_sentinel()))]
+    #[schemars(default = "default_sentinel")]
+    pub backend: String,
     /// How many minutes a session may go without recording a heartbeat before
     /// the runs it owns are marked `orphaned`. Applies to `sprocket run`
     /// invocations as well as servers.
@@ -721,7 +838,8 @@ impl Default for ServerConfig {
             allowed_file_paths: Vec::new(),
             allowed_urls: Vec::new(),
             max_concurrent_runs: Default::default(),
-            engine: EngineConfig::default(),
+            engine: default_sentinel().into(),
+            backend: default_sentinel().into(),
             orphan_timeout_minutes: default_orphan_timeout_minutes(),
             shutdown_timeout_minutes: None,
         }
@@ -1384,8 +1502,12 @@ impl Config {
 
         // Expand paths in the configuration for both the `run` and `server`
         // sections
-        self.run.engine.for_each_path_mut(expand)?;
-        self.server.engine.for_each_path_mut(expand)?;
+        for engine in self.engines.values_mut() {
+            engine.for_each_path_mut(expand)?;
+        }
+        for backend in self.backends.values_mut() {
+            backend.for_each_path_mut(expand)?;
+        }
 
         // Validate inner configs
         self.server.validate()?;
@@ -1972,7 +2094,6 @@ type = "snake_case"
             table: &mut Table<'a>,
             arena: &'a Arena,
             skip: bool,
-            is_engine_table: bool,
             count: &mut usize,
         ) {
             if !skip {
@@ -1982,8 +2103,8 @@ type = "snake_case"
 
             for entry in table.entries_mut() {
                 // Special case since values in
-                // `run.backends`/`server.engine.backends` are tagged
-                if is_engine_table && entry.0.name == "backends" {
+                // `backends` are tagged
+                if entry.0.name == "backends" {
                     for variant in ["local", "docker", "tes", "lsf_apptainer", "slurm_apptainer"] {
                         // Update the list above when extending this
                         match BackendConfig::default() {
@@ -1993,11 +2114,9 @@ type = "snake_case"
                             | BackendConfig::LsfApptainer { .. }
                             | BackendConfig::SlurmApptainer { .. } => {}
                         }
-
                         let ValueMut::Table(table) = entry.1.value_mut() else {
                             panic!("should be a table");
                         };
-
                         let mut backend_config = Table::new();
                         backend_config.insert(Key::new("type"), Item::string(variant), arena);
 
@@ -2021,11 +2140,18 @@ type = "snake_case"
                             );
                         }
 
-                        populate_table(&mut backend_config, arena, false, false, count);
+                        populate_table(&mut backend_config, arena, false, count);
 
                         table.insert(Key::new(variant), backend_config.into_item(), arena);
                     }
-
+                    continue;
+                } else if entry.0.name == "engines" {
+                    let ValueMut::Table(table) = entry.1.value_mut() else {
+                        panic!("should be a table");
+                    };
+                    let mut engine_config = Table::new();
+                    populate_table(&mut engine_config, arena, false, count);
+                    table.insert(Key::new("my-engine"), engine_config.into_item(), arena);
                     continue;
                 }
 
@@ -2033,13 +2159,7 @@ type = "snake_case"
                     continue;
                 };
 
-                populate_table(
-                    table,
-                    arena,
-                    false,
-                    entry.0.name == "run" || entry.0.name == "engine",
-                    count,
-                );
+                populate_table(table, arena, false, count);
             }
         }
 
@@ -2055,7 +2175,7 @@ type = "snake_case"
         };
 
         let mut unknown_entry_count = 0;
-        populate_table(table, &arena, true, false, &mut unknown_entry_count);
+        populate_table(table, &arena, true, &mut unknown_entry_count);
 
         let new_config_str = toml_spanner::to_string(&toml_item)?;
         std::fs::write(&config_path, &new_config_str)?;

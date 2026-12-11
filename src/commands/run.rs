@@ -46,9 +46,9 @@ use wdl::diagnostics::emit_diagnostics_with_backtrace;
 use wdl::engine::CLEANUP_TASK_NAME_PREFIX;
 use wdl::engine::CancellationContext;
 use wdl::engine::CancellationContextState;
-use wdl::engine::Config as EngineConfig;
 use wdl::engine::Engine;
 use wdl::engine::EngineEvent;
+use wdl::engine::EvaluationConfig;
 use wdl::engine::EvaluationError;
 use wdl::engine::EvaluationPath;
 use wdl::engine::Events;
@@ -63,6 +63,7 @@ use wdl::engine::config::SecretString;
 use crate::Config;
 use crate::FileReloadHandle;
 use crate::FilterReloadHandle;
+use crate::ServerConfig;
 use crate::analysis::Analysis;
 use crate::analysis::Source;
 use crate::commands::CommandError;
@@ -276,11 +277,16 @@ pub struct Args {
 }
 
 impl Args {
-    /// Applies the CLI arguments to the given engine configuration.
-    fn apply_engine_config(&self, config: &mut EngineConfig) {
-        // Apply the Azure auth to the engine config
+    /// Applies the CLI arguments to the given configurations.
+    fn apply_to_config(&self, eval_config: &mut EvaluationConfig) {
+        // Apply the Azure auth to the evaluation config
         if self.azure_account_name.is_some() || self.azure_access_key.is_some() {
-            let auth = config.storage.azure.auth.get_or_insert_default();
+            let auth = eval_config
+                .engine
+                .storage
+                .azure
+                .auth
+                .get_or_insert_default();
             if let Some(key) = &self.azure_account_name {
                 auth.account_name = key.clone();
             }
@@ -290,19 +296,19 @@ impl Args {
             }
         }
 
-        // Apply the AWS default region to the engine config
+        // Apply the AWS default region to the evaluation config
         if let Some(region) = &self.aws_default_region {
-            config.storage.s3.region = Some(region.clone());
+            eval_config.engine.storage.s3.region = Some(region.clone());
         }
 
-        // Apply the S3 endpoint URL to the engine config
+        // Apply the S3 endpoint URL to the evaluation config
         if let Some(endpoint) = &self.aws_endpoint_url {
-            config.storage.s3.endpoint = Some(endpoint.clone());
+            eval_config.engine.storage.s3.endpoint = Some(endpoint.clone());
         }
 
-        // Apply the AWS auth to the engine config
+        // Apply the AWS auth to the evaluation config
         if self.aws_access_key_id.is_some() || self.aws_secret_access_key.is_some() {
-            let auth = config.storage.s3.auth.get_or_insert_default();
+            let auth = eval_config.engine.storage.s3.auth.get_or_insert_default();
             if let Some(key) = &self.aws_access_key_id {
                 auth.access_key_id = key.clone();
             }
@@ -312,9 +318,14 @@ impl Args {
             }
         }
 
-        // Apply the Google auth to the engine config
+        // Apply the Google auth to the evaluation config
         if self.google_hmac_access_key.is_some() || self.google_hmac_secret.is_some() {
-            let auth = config.storage.google.auth.get_or_insert_default();
+            let auth = eval_config
+                .engine
+                .storage
+                .google
+                .auth
+                .get_or_insert_default();
             if let Some(key) = &self.google_hmac_access_key {
                 auth.access_key = key.clone();
             }
@@ -326,7 +337,7 @@ impl Args {
 
         // Disable the call cache if requested
         if self.no_call_cache {
-            config.task.cache = CallCachingMode::Off;
+            eval_config.engine.task.cache = CallCachingMode::Off;
         }
     }
 }
@@ -967,8 +978,17 @@ pub async fn run(
         file.unwrap_or_default()
     };
 
+    let mut eval_config = config
+        .create_evaluation_config(&config.run.engine, &config.run.backend)
+        .await?;
+
+    // make ServerConfig congruent with RunConfig for recording the proper
+    // names later.
+    config.server.engine = config.run.engine.clone();
+    config.server.backend = config.run.backend.clone();
+
     if let Some(output_dir) = &args.output_dir {
-        config.run.engine.output_dir.clone_from(output_dir);
+        eval_config.engine.output_dir.clone_from(output_dir);
     }
 
     // Respect the AWS SDK environment variables for endpoint
@@ -991,7 +1011,7 @@ pub async fn run(
         },
     );
 
-    args.apply_engine_config(&mut config.run.engine);
+    args.apply_to_config(&mut eval_config);
 
     // Bring a stale or missing module lockfile up to date before executing so
     // the run proceeds against a consistent, reproducible tree, unless
@@ -1095,25 +1115,28 @@ pub async fn run(
 
     // Held for the rest of this function: dropping it stops the heartbeat and
     // would make this run look abandoned while it is still executing.
-    let (ctx, run_dir, db, _heartbeat) =
-        setup_run_context(handle, &args, &config, &source, &target, &inputs).await?;
+    let (ctx, run_dir, db, _heartbeat) = setup_run_context(
+        handle,
+        &args,
+        &config.server,
+        &eval_config,
+        &source,
+        &target,
+        &inputs,
+    )
+    .await?;
 
     if args.disable_retries {
-        config.run.engine.task.retries = RetryConfig::Disabled;
+        eval_config.engine.task.retries = RetryConfig::Disabled;
     }
 
-    let uses_docker = uses_docker_backend(&config.run.engine);
-    let cancellation = CancellationContext::new(config.run.engine.failure_mode);
-    // Capture the backend before the engine configuration is moved into
+    let uses_docker = uses_docker_backend(&eval_config.backend);
+    let cancellation = CancellationContext::new(eval_config.engine.failure_mode);
+    // Capture the backend before the evaluation configuration is moved into
     // execution; used for the run's metrics summary.
-    let backend = config
-        .run
-        .engine
-        .backend()
-        .ok()
-        .map(|b| RunBackend::new(&config.run.engine.backend, &b));
+    let backend = RunBackend::new(config.run.backend, &eval_config.backend);
 
-    let engine = Engine::new(config.run.engine)
+    let engine = Engine::new(eval_config)
         .await
         .context("failed to create WDL evaluation engine")?;
 
@@ -1370,13 +1393,14 @@ async fn resolve_inputs(args: &Args, document: &Document) -> Result<(Arc<Target>
 async fn setup_run_context(
     log_handle: FileReloadHandle,
     args: &Args,
-    config: &Config,
+    server_config: &ServerConfig,
+    eval_config: &EvaluationConfig,
     source: &Source,
     target: &Target,
     inputs: &Inputs,
 ) -> Result<(RunContext, RunDirectory, Arc<dyn Database>, HeartbeatGuard)> {
     // Set up output directory structure
-    let output_dir = OutputDirectory::new(config.run.engine.output_dir.clone());
+    let output_dir = OutputDirectory::new(eval_config.engine.output_dir.clone());
 
     // Acquire an exclusive lock on the output directory to serialize setup
     // operations across concurrent processes (e.g., database creation,
@@ -1400,7 +1424,7 @@ async fn setup_run_context(
     );
 
     // Open or create the database for provenance tracking
-    let db_path = config.server.database.resolve_url(output_dir.root());
+    let db_path = server_config.database.resolve_url(output_dir.root());
     let db = open_database(&db_path).await?;
 
     // Create session and run records
@@ -1411,7 +1435,7 @@ async fn setup_run_context(
     // This process owns the session's runs, so it reports liveness while they
     // are in flight; a `sprocket run` killed outright leaves them non-terminal
     // for the sweep to close out.
-    let heartbeat = spawn_heartbeat(db.clone(), session.uuid, config.server.heartbeat_interval());
+    let heartbeat = spawn_heartbeat(db.clone(), session.uuid, server_config.heartbeat_interval());
 
     let (run_id, run_name, _run) = create_run_record(
         db.as_ref(),
@@ -1439,6 +1463,7 @@ async fn setup_run_context(
         run_id,
         run_generated_name: run_name,
         started_at: Utc::now(),
+        backend_name: Arc::new(server_config.backend.clone()),
     };
 
     Ok((ctx, run_dir, db, heartbeat))
