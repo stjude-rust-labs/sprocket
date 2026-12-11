@@ -62,8 +62,6 @@ mod eval;
 mod inputs;
 pub mod lock;
 mod metrics;
-// The report builder is wired into `check` and `lint` in the next step.
-#[allow(dead_code)]
 mod report;
 pub mod server;
 pub mod system;

@@ -1,18 +1,31 @@
 //! JSON diagnostic report data for `check` and `lint`.
 
-use anyhow::Result;
-use anyhow::anyhow;
 use serde::Serialize;
 use url::Url;
 use wdl::analysis::Document;
 use wdl::ast::AstNode as _;
 use wdl::ast::Diagnostic;
 
+// Identifies the JSON output format independently of the Sprocket release.
+// Incompatible structural or semantic changes require considering an increment;
+// this does not override COMPATIBILITY.md.
+pub(crate) const JSON_SCHEMA_VERSION: u32 = 1;
+
 /// A report containing the files selected by the caller.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Serialize)]
 pub(crate) struct JsonReport {
+    schema_version: u32,
     /// Reported files in insertion order.
     files: Vec<FileReport>,
+}
+
+impl Default for JsonReport {
+    fn default() -> Self {
+        Self {
+            schema_version: JSON_SCHEMA_VERSION,
+            files: Vec::new(),
+        }
+    }
 }
 
 impl JsonReport {
@@ -21,19 +34,19 @@ impl JsonReport {
         &mut self,
         document: &Document,
         diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
-    ) -> Result<()> {
+    ) {
         let uri = document.uri();
         let source_text = document.root().text().to_string();
         self.files
-            .push(FileReport::from_source(&uri, &source_text, diagnostics)?);
-        Ok(())
+            .push(FileReport::from_source(&uri, &source_text, diagnostics));
     }
 }
 
 /// A file and its selected diagnostics.
 #[derive(Debug, Serialize)]
 struct FileReport {
-    /// Absolute local path or unchanged remote URI.
+    /// Absolute UTF-8 local path, or the original URI if conversion fails or is
+    /// remote.
     source: String,
     /// Hash of the full analyzed UTF-8 source text.
     hash: SourceHash,
@@ -48,22 +61,18 @@ impl FileReport {
         uri: &Url,
         source_text: &str,
         diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
-    ) -> Result<Self> {
+    ) -> Self {
         let source = if uri.scheme() == "file" {
-            let path = uri
-                .to_file_path()
-                .map_err(|()| anyhow!("cannot convert file URI `{uri}` to a filesystem path"))?;
-            if !path.is_absolute() {
-                return Err(anyhow!("file URI `{uri}` did not produce an absolute path"));
-            }
-            path.into_os_string()
-                .into_string()
-                .map_err(|_| anyhow!("file URI `{uri}` has a non-UTF-8 filesystem path"))?
+            uri.to_file_path()
+                .ok()
+                .filter(|path| path.is_absolute())
+                .and_then(|path| path.to_str().map(str::to_owned))
+                .unwrap_or_else(|| uri.as_str().to_owned())
         } else {
             uri.as_str().to_owned()
         };
 
-        Ok(Self {
+        Self {
             source,
             hash: SourceHash {
                 algorithm: "blake3",
@@ -73,7 +82,7 @@ impl FileReport {
                 .into_iter()
                 .map(DiagnosticReport::from)
                 .collect(),
-        })
+        }
     }
 }
 
@@ -139,28 +148,30 @@ mod tests {
     use wdl::ast::Span;
 
     use super::FileReport;
+    use super::JSON_SCHEMA_VERSION;
     use super::JsonReport;
 
     fn file_value(uri: &Url, text: &str, diagnostics: &[Diagnostic]) -> Value {
-        serde_json::to_value(FileReport::from_source(uri, text, diagnostics).unwrap()).unwrap()
+        serde_json::to_value(FileReport::from_source(uri, text, diagnostics)).unwrap()
     }
 
     #[test]
     fn empty_report_and_clean_files() {
-        assert_eq!(
-            serde_json::to_value(JsonReport::default()).unwrap(),
-            json!({ "files": [] })
-        );
+        let empty = serde_json::to_value(JsonReport::default()).unwrap();
+        assert_eq!(empty["schema_version"].as_u64(), Some(1));
+        assert_eq!(empty, json!({ "schema_version": 1, "files": [] }));
 
         let uri = Url::parse("https://example.org/clean.wdl").unwrap();
         let mut report = JsonReport::default();
+        report.files.push(FileReport::from_source(&uri, "", &[]));
         report
             .files
-            .push(FileReport::from_source(&uri, "", &[]).unwrap());
-        report
-            .files
-            .push(FileReport::from_source(&uri, "version 1.0\n", &[]).unwrap());
+            .push(FileReport::from_source(&uri, "version 1.0\n", &[]));
         let value = serde_json::to_value(report).unwrap();
+        assert_eq!(
+            value["schema_version"].as_u64(),
+            Some(u64::from(JSON_SCHEMA_VERSION))
+        );
         assert_eq!(value["files"].as_array().unwrap().len(), 2);
         assert_eq!(value["files"][0]["diagnostics"], json!([]));
         assert_eq!(value["files"][1]["diagnostics"], json!([]));
@@ -282,29 +293,72 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn invalid_file_uri_and_non_utf8_path_return_errors() {
+    fn unconvertible_file_uri_preserves_source_identity() {
         let remote_host = Url::parse("file://example.org/workflow.wdl").unwrap();
-        let error = FileReport::from_source(&remote_host, "", &[])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("cannot convert file URI"), "{error}");
+        assert!(remote_host.to_file_path().is_err());
+        assert_eq!(
+            file_value(&remote_host, "", &[])["source"],
+            remote_host.as_str()
+        );
+    }
 
-        let non_utf8 = Url::parse("file:///tmp/%FF.wdl").unwrap();
-        assert!(non_utf8.to_file_path().is_ok());
-        let error = FileReport::from_source(&non_utf8, "", &[])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("non-UTF-8 filesystem path"), "{error}");
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_local_filename_keeps_hash_diagnostics_and_other_files() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let directory = tempfile::TempDir::new().unwrap();
+        let ordinary_path = directory.path().join("ordinary.wdl");
+        let unusual_path = directory
+            .path()
+            .join(OsString::from_vec(b"workflow-\xff.wdl".to_vec()));
+        let text = "version 1.1\n";
+        std::fs::write(&ordinary_path, text).unwrap();
+        std::fs::write(&unusual_path, text).unwrap();
+        let ordinary_uri = Url::from_file_path(&ordinary_path).unwrap();
+        let unusual_uri = Url::from_file_path(&unusual_path).unwrap();
+        assert!(unusual_uri.to_file_path().unwrap().to_str().is_none());
+
+        let diagnostic = Diagnostic::warning("selected").with_rule("ExampleRule");
+        let mut report = JsonReport::default();
+        report
+            .files
+            .push(FileReport::from_source(&ordinary_uri, text, &[]));
+        report.files.push(FileReport::from_source(
+            &unusual_uri,
+            text,
+            std::slice::from_ref(&diagnostic),
+        ));
+
+        let serialized = serde_json::to_string(&report).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        let files = value["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["source"], ordinary_path.to_str().unwrap());
+        assert_eq!(files[1]["source"], unusual_uri.as_str());
+        assert_eq!(
+            files[1]["hash"],
+            json!({
+                "algorithm": "blake3",
+                "value": blake3::hash(text.as_bytes()).to_hex().to_string()
+            })
+        );
+        assert_eq!(
+            files[1]["diagnostics"],
+            json!([{ "rule": "ExampleRule", "severity": "warning", "labels": [] }])
+        );
     }
 
     #[cfg(windows)]
     #[test]
-    fn invalid_windows_file_uri_returns_error() {
+    fn invalid_windows_file_uri_preserves_source_identity() {
         let invalid_drive = Url::parse("file:///not-a-drive/workflow.wdl").unwrap();
-        let error = FileReport::from_source(&invalid_drive, "", &[])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("cannot convert file URI"), "{error}");
+        assert!(invalid_drive.to_file_path().is_err());
+        assert_eq!(
+            file_value(&invalid_drive, "", &[])["source"],
+            invalid_drive.as_str()
+        );
     }
 
     #[tokio::test]
@@ -340,7 +394,7 @@ mod tests {
 
         std::fs::write(&path, "version 1.0\n# changed on disk\n").unwrap();
         let mut report = JsonReport::default();
-        report.push_file(document, diagnostics).unwrap();
+        report.push_file(document, diagnostics);
         let value = serde_json::to_value(report).unwrap();
         assert_eq!(value["files"][0]["source"], path.to_str().unwrap());
         assert_eq!(
