@@ -76,6 +76,8 @@ impl Visitor for ImportsVisitor {
             return;
         }
 
+        // WDL 1.4 re-exports selected members, so other documents may use them
+        // even without a local reference. Only warn when the list is empty.
         if let Some(severity) = self.unused_import
             && let Some(members) = stmt.members()
             && members.members().next().is_none()
