@@ -222,6 +222,16 @@ jobs:
           docker pull ghcr.io/multiqc/multiqc:v1.31
           docker pull ghcr.io/stjudecloud/util:3.0.1
           docker pull alpine:latest
+      - name: Install Apptainer
+        if: runner.os == 'Linux'
+        uses: eWaterCycle/setup-apptainer@95b5c781df5f72fd2271cc3cff06904a09d2a087 # v3.0.0
+        with:
+          apptainer-version: "1.6.0"
+      - name: Build the Apptainer test image from the local Docker cache
+        if: runner.os == 'Linux'
+        run: |
+          apptainer build "$RUNNER_TEMP/ubuntu.sif" docker-daemon:ubuntu:latest
+          echo "SPROCKET_TEST_APPTAINER_SIF=$RUNNER_TEMP/ubuntu.sif" >> "$GITHUB_ENV"
       - name: Run tests
         shell: bash
         run: |

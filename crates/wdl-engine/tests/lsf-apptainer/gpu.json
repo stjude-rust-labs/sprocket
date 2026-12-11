@@ -1,0 +1,18 @@
+[
+  "bsub",
+  "-q",
+  "accelerated",
+  "-gpu",
+  "num=2/host",
+  "-J",
+  "gpu",
+  "-oo",
+  "/test/attempts/0/job.%J.stdout",
+  "-eo",
+  "/test/attempts/0/job.%J.stderr",
+  "-R",
+  "affinity[cpu(2)]",
+  "-R",
+  "rusage[mem=3145728KB/job]",
+  "/test/attempts/0/apptainer_command"
+]
