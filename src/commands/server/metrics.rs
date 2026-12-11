@@ -322,7 +322,6 @@ mod tests {
                 status: RunStatus::Completed,
                 wall_time_ms: Some(83_000),
                 backend: Some(RunBackend::new(
-                    "hpc",
                     &wdl::engine::config::BackendConfig::LsfApptainer {
                         config: Default::default(),
                     },

@@ -960,9 +960,8 @@ async fn execute_task_target(
 ///   name, start time, etc).
 /// * `document` - The analysis document containing the task or workflow to
 ///   execute.
-/// * `config` - The WDL engine configuration to use during evaluation.
-/// * `cancellation` - The cancellation context for this run.
 /// * `events` - The events system for progress reporting.
+/// * `cancellation` - The cancellation context for this run.
 /// * `image_overrides` - Container image overrides, see [`ImageOverrideMap`].
 /// * `target` - The target we are attempting to execute.
 /// * `inputs` - The unparsed version of the inputs as JSON.
@@ -993,11 +992,9 @@ pub async fn execute_target(
         .map_err(anyhow::Error::from)?;
     // Record the execution backend for the run's environment tracking. This
     // is best-effort.
-    // TODO: name of the backend is not passed through to here. Is "unknown" the
-    // right thing to log?
     let backend = &engine.config().backend;
     if let Err(e) = db
-        .update_run_backend(ctx.run_id, &RunBackend::new("unknown", backend))
+        .update_run_backend(ctx.run_id, &RunBackend::new(backend))
         .await
     {
         tracing::warn!("failed to record run backend: {e:#}");

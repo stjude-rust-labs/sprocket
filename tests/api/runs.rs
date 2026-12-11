@@ -2374,7 +2374,7 @@ async fn submit_run_records_backend(pool: sqlx::SqlitePool) {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         json["backend"],
-        json!({"name": "my-local", "type": "local", "info": {"cpu": null, "memory": null}})
+        json!({"type": "local", "info": {"cpu": null, "memory": null}})
     );
 }
 
@@ -2462,9 +2462,7 @@ async fn backend_secrets_are_never_persisted(pool: sqlx::SqlitePool) {
     let run = db.get_run(run_id).await.unwrap().expect("run should exist");
     assert_eq!(
         run.backend.as_deref(),
-        Some(
-            r#"{"name":"cloud","type":"tes","info":{"service":"http://127.0.0.1:9/","max_concurrency":null}}"#
-        )
+        Some(r#"{"type":"tes","info":{"service":"http://127.0.0.1:9/","max_concurrency":null}}"#)
     );
 
     // Check every value in every table, not just the backend columns.

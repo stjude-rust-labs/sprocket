@@ -1119,7 +1119,7 @@ pub async fn run(
     let cancellation = CancellationContext::new(eval_config.engine.failure_mode);
     // Capture the backend before the evaluation configuration is moved into
     // execution; used for the run's metrics summary.
-    let backend = RunBackend::new(&config.run.backend, &eval_config.backend);
+    let backend = RunBackend::new(&eval_config.backend);
 
     let engine = Engine::new(eval_config)
         .await
