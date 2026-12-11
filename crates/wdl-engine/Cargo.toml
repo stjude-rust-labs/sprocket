@@ -14,7 +14,7 @@ documentation = "https://docs.rs/wdl-engine"
 anyhow = { workspace = true }
 arrayvec = { workspace = true }
 bimap = { workspace = true }
-blake3 = { workspace = true }
+blake3 = { workspace = true, features = ["rayon"] }
 bytesize = { workspace = true }
 chrono = { workspace = true }
 cloud-copy = { workspace = true }

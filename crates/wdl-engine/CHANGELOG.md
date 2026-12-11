@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Fixed
+
+* Strong file digests now use a 4 MiB buffer per file to prevent memory spikes when hashing large
+  files ([#541](https://github.com/stjude-rust-labs/sprocket/issues/541)).
+
 ## 0.22.0 - 2026-12-09
 
 ### Added
