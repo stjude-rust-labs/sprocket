@@ -62,6 +62,7 @@ mod eval;
 mod inputs;
 pub mod lock;
 mod metrics;
+mod report;
 pub mod server;
 pub mod system;
 

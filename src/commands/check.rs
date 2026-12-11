@@ -1,6 +1,7 @@
 //! Implementation of the `check` and `lint` subcommands.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -14,6 +15,7 @@ use tracing::warn;
 use wdl::ast::AstNode;
 use wdl::ast::Severity;
 use wdl::diagnostics::DiagnosticCounts;
+use wdl::diagnostics::Mode;
 use wdl::diagnostics::emit_diagnostics;
 use wdl::lint::Baseline;
 use wdl::lint::BaselineEntry;
@@ -28,6 +30,8 @@ use crate::commands::Action;
 use crate::commands::CommandError;
 use crate::commands::CommandOutput;
 use crate::commands::CommandResult;
+use crate::report::JSON_SCHEMA_VERSION;
+use crate::report::JsonReport;
 
 /// Baseline generation action.
 const GENERATE: Action = Action::new("Generated", "generate");
@@ -309,6 +313,26 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
         new_baseline
             .write(&baseline_path)
             .context("failed to write baseline file")?;
+        if report_mode == Mode::Json {
+            let saved_path = std::fs::canonicalize(&baseline_path)
+                .context("failed to resolve saved baseline file")?;
+            let summary = serde_json::json!({
+                "schema_version": JSON_SCHEMA_VERSION,
+                "baseline": {
+                    "path": saved_path,
+                    "entry_count": new_baseline.entries().len(),
+                }
+            });
+            let mut bytes =
+                serde_json::to_vec(&summary).context("failed to serialize baseline summary")?;
+            bytes.push(b'\n');
+            let stdout = std::io::stdout();
+            let mut stdout = stdout.lock();
+            stdout
+                .write_all(&bytes)
+                .context("failed to write baseline summary")?;
+            stdout.flush().context("failed to flush baseline summary")?;
+        }
         output.completed_stderr(
             GENERATE,
             format!(
@@ -321,6 +345,7 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
     }
 
     let mut counts = DiagnosticCounts::default();
+    let mut json_report = (report_mode == Mode::Json).then(JsonReport::default);
 
     for result in results {
         let uri = &result.document().uri();
@@ -338,53 +363,63 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
             }
         };
 
-        let mut diagnostics = result.document().diagnostics().peekable();
+        let diagnostics: Vec<_> = result
+            .document()
+            .diagnostics()
+            .filter(|d| {
+                if matches!(d.severity(), Severity::Warning | Severity::Note)
+                    && args.common.suppress_imports
+                    && !provided_source_uris.contains(uri)
+                {
+                    return false;
+                }
 
-        if diagnostics.peek().is_some() {
+                let matched = d.severity() != Severity::Error
+                    && matcher
+                        .as_mut()
+                        .is_some_and(|m| m.is_suppressed(d, result.document()));
+
+                let hidden = match d.severity() {
+                    Severity::Error => false,
+                    Severity::Warning => hide_warnings,
+                    Severity::Note => hide_notes,
+                };
+                if hidden {
+                    return false;
+                }
+
+                if matched {
+                    return false;
+                }
+
+                match d.severity() {
+                    Severity::Error => counts.errors += 1,
+                    Severity::Warning => counts.warnings += 1,
+                    Severity::Note => counts.notes += 1,
+                }
+                true
+            })
+            .collect();
+
+        if let Some(report) = json_report.as_mut() {
+            report.push_file(result.document(), diagnostics);
+        } else if !diagnostics.is_empty() {
             let path = result.document().path().to_string();
             let source = result.document().root().text().to_string();
-
-            emit_diagnostics(
-                &path,
-                &source,
-                diagnostics.filter(|d| {
-                    if matches!(d.severity(), Severity::Warning | Severity::Note)
-                        && args.common.suppress_imports
-                        && !provided_source_uris.contains(uri)
-                    {
-                        return false;
-                    }
-
-                    let matched = d.severity() != Severity::Error
-                        && matcher
-                            .as_mut()
-                            .is_some_and(|m| m.is_suppressed(d, result.document()));
-
-                    let hidden = match d.severity() {
-                        Severity::Error => false,
-                        Severity::Warning => hide_warnings,
-                        Severity::Note => hide_notes,
-                    };
-                    if hidden {
-                        return false;
-                    }
-
-                    if matched {
-                        return false;
-                    }
-
-                    match d.severity() {
-                        Severity::Error => counts.errors += 1,
-                        Severity::Warning => counts.warnings += 1,
-                        Severity::Note => counts.notes += 1,
-                    }
-                    true
-                }),
-                report_mode,
-                output.colorize(),
-            )
-            .context("failed to emit diagnostics")?;
+            emit_diagnostics(&path, &source, diagnostics, report_mode, output.colorize())
+                .context("failed to emit diagnostics")?;
         }
+    }
+
+    if let Some(report) = json_report {
+        let mut bytes = serde_json::to_vec(&report).context("failed to serialize JSON report")?;
+        bytes.push(b'\n');
+        let stdout = std::io::stdout();
+        let mut stdout = stdout.lock();
+        stdout
+            .write_all(&bytes)
+            .context("failed to write JSON report")?;
+        stdout.flush().context("failed to flush JSON report")?;
     }
 
     if let Some(matcher) = &matcher {
