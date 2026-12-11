@@ -3,6 +3,9 @@
 //! This is used by the call cache and for uploading inputs for remote backends.
 
 use std::fs;
+use std::io;
+use std::io::BufRead;
+use std::io::BufReader;
 use std::io::Read;
 use std::io::copy;
 use std::num::NonZeroUsize;
@@ -98,6 +101,9 @@ impl UrlDigestExt for Url {
         url
     }
 }
+
+/// The maximum number of bytes read at a time for a strong digest.
+const STRONG_DIGEST_BUFFER_SIZE: usize = 4 * 1024 * 1024;
 
 /// The number of bytes from the start of a file that are hashed when
 /// calculating a "strongish" digest.
@@ -426,18 +432,14 @@ impl DigestCalculator {
     async fn calculate_file_digest(path: &Path, mode: ContentDigestMode) -> Result<Digest> {
         match mode {
             ContentDigestMode::Strong => {
-                // Calculate a Blake3 digest for the file's contents
                 let path = path.to_path_buf();
                 spawn_blocking(move || {
-                    let mut hasher = Hasher::new();
-                    hasher.update_mmap_rayon(&path).with_context(|| {
+                    Self::calculate_strong_file_digest(&path).with_context(|| {
                         format!(
                             "failed to calculate digest of `{path}`",
                             path = path.display()
                         )
-                    })?;
-
-                    anyhow::Ok(Digest::File(hasher.finalize()))
+                    })
                 })
                 .await
                 .context("file digest task panicked")?
@@ -471,6 +473,27 @@ impl DigestCalculator {
                 Ok(Digest::File(hasher.finalize()))
             }
         }
+    }
+
+    /// Calculates a strong digest without mapping the entire file into memory.
+    fn calculate_strong_file_digest(path: &Path) -> io::Result<Digest> {
+        // Hash each buffer in parallel while keeping the resident memory
+        // used for file contents bounded, even for very large files.
+        let mut reader = BufReader::with_capacity(STRONG_DIGEST_BUFFER_SIZE, fs::File::open(path)?);
+        let mut hasher = Hasher::new();
+        loop {
+            let buf = match reader.fill_buf() {
+                Ok([]) => break,
+                Ok(buf) => buf,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            hasher.update_rayon(buf);
+            let len = buf.len();
+            reader.consume(len);
+        }
+
+        Ok(Digest::File(hasher.finalize()))
     }
 
     /// Hashes a file's metadata (size and last modified time) into the given
@@ -656,6 +679,24 @@ pub(crate) mod tests {
             *digest.to_hex(),
             *"3aa61c409fd7717c9d9c639202af2fae470c0ef669be7ba2caea5779cb534e9d"
         );
+    }
+
+    #[tokio::test]
+    async fn strong_digest_matches_blake3_across_buffer_boundaries() {
+        let file = NamedTempFile::new().unwrap();
+        let mut contents = vec![b'a'; 2 * STRONG_DIGEST_BUFFER_SIZE + 123];
+        contents[STRONG_DIGEST_BUFFER_SIZE..].fill(b'b');
+        contents[2 * STRONG_DIGEST_BUFFER_SIZE..].fill(b'c');
+
+        for len in [0, STRONG_DIGEST_BUFFER_SIZE, contents.len()] {
+            let bytes = &contents[..len];
+            fs::write(file.path(), bytes).unwrap();
+            let digest =
+                DigestCalculator::calculate_file_digest(file.path(), ContentDigestMode::Strong)
+                    .await
+                    .unwrap();
+            assert_eq!(digest, Digest::File(blake3::hash(bytes)));
+        }
     }
 
     #[tokio::test]

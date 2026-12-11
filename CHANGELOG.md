@@ -10,6 +10,11 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Fixed
+
+* Fixed excessive memory use when calculating strong digests of large files for call caching and TES
+  input uploads ([#541](https://github.com/stjude-rust-labs/sprocket/issues/541)).
+
 ## 0.35.0 - 2026-12-09
 
 ### Added
