@@ -10,6 +10,10 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Changed
+
+* The `UnusedImport` rule now fires for `import {} from "foo.wdl"`.
+
 ## 0.35.0 - 2026-12-09
 
 ### Added

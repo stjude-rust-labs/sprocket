@@ -2,12 +2,15 @@
 
 use wdl_ast::AstNode;
 use wdl_ast::Diagnostic;
+use wdl_ast::Severity;
 use wdl_ast::Span;
 use wdl_ast::SupportedVersion;
 use wdl_ast::v1;
 use wdl_ast::v1::StringPart;
+use wdl_ast::version::V1;
 
 use crate::Diagnostics;
+use crate::UnusedImportRule;
 use crate::VisitReason;
 use crate::Visitor;
 use crate::document::Document as AnalysisDocument;
@@ -15,6 +18,14 @@ use crate::document::Document as AnalysisDocument;
 /// Creates an "empty import" diagnostic
 fn empty_import(span: Span) -> Diagnostic {
     Diagnostic::error("import URI cannot be empty").with_highlight(span)
+}
+
+/// Creates a diagnostic for an empty import member list.
+fn empty_import_members(span: Span) -> Diagnostic {
+    Diagnostic::warning("import selects no members")
+        .with_rule(UnusedImportRule::ID)
+        .with_highlight(span)
+        .with_fix("select at least one member or remove the import")
 }
 
 /// Creates a "placeholder in import" diagnostic
@@ -34,8 +45,8 @@ fn invalid_import_namespace(span: Span) -> Diagnostic {
 /// An AST visitor that ensures that imports are valid.
 #[derive(Debug, Default)]
 pub struct ImportsVisitor {
-    /// The version of the document currently being visited.
-    version: Option<SupportedVersion>,
+    /// Severity of the `UnusedImport` rule for empty member lists.
+    unused_import: Option<Severity>,
 }
 
 impl Visitor for ImportsVisitor {
@@ -47,11 +58,11 @@ impl Visitor for ImportsVisitor {
         &mut self,
         _diagnostics: &mut Diagnostics,
         reason: VisitReason,
-        _doc: &AnalysisDocument,
+        doc: &AnalysisDocument,
         version: SupportedVersion,
     ) {
-        if reason == VisitReason::Enter {
-            self.version = Some(version);
+        if reason == VisitReason::Enter && version >= SupportedVersion::V1(V1::Four) {
+            self.unused_import = doc.config().diagnostics_config().unused_import;
         }
     }
 
@@ -63,6 +74,17 @@ impl Visitor for ImportsVisitor {
     ) {
         if reason == VisitReason::Exit {
             return;
+        }
+
+        if let Some(severity) = self.unused_import
+            && let Some(members) = stmt.members()
+            && members.members().next().is_none()
+        {
+            diagnostics.exceptable_add(
+                empty_import_members(members.span()).with_severity(severity),
+                stmt.inner(),
+                &UnusedImportRule::EXCEPTABLE_NODES,
+            );
         }
 
         let uri = match stmt.source() {
