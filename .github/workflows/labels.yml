@@ -2,7 +2,7 @@ name: Adds labels
 
 on:
   workflow_run:
-    workflows: ["Rust CI"]
+    workflows: ["CI"]
     types:
       - completed
 

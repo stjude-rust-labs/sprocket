@@ -1,4 +1,4 @@
-name: Rust CI
+name: CI
 
 on:
   push:
@@ -58,7 +58,7 @@ jobs:
       - name: Check for sorted `Cargo.toml`
         run: cargo --locked sort -w --check
 
-  workspace-lints-enabled:
+  workspace-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -93,10 +93,69 @@ jobs:
       - name: Check source code for lints
         run: cargo --locked clippy --workspace --tests --all-features -- --deny warnings
 
-  # GitHub accepts skipped checks for merging, so every job in the first
-  # stage must itself be a required check on main.
+  python-format:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check formatting
+        uses: psf/black@stable
+        with:
+          use_pyproject: true
+
+  sort-imports:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+
+      # `isort` requires third-party dependencies to be installed before running. We skip this
+      # because `sprocket_bio` doesn't have any dependencies.
+      - name: Check import sorting
+        run: |
+          python -m pip install "isort~=9.0"
+          isort --check-only --diff python/
+
+  approve:
+    name: Approve full suite
+    needs: [spelling, format, sort, workspace-checks, lint-linux, python-format, sort-imports]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # The full-ci environment requires a review by @stjude-rust-labs/sprocket.
+    environment:
+      name: full-ci
+      deployment: false
+    outputs:
+      nix: ${{ steps.changes.outputs.nix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Compare the PR merge commit to its first parent (the base branch).
+      - name: Check whether the PR affects the Nix build
+        id: changes
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- .github/workflows/nix.yml '*.nix' flake.lock Cargo.lock Cargo.toml; then
+            echo "nix=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "nix=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Pushes to main and manual runs skip approval but still need the quick checks.
   lint:
-    needs: &preflight [spelling, format, sort, workspace-lints-enabled, lint-linux]
+    needs: approve
+    if: &run-suite >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.result == 'success') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -105,7 +164,8 @@ jobs:
     steps: *clippy
 
   check-fuzz:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -116,7 +176,8 @@ jobs:
       - run: cargo check -p fuzz --bins --locked
 
   test:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -190,7 +251,8 @@ jobs:
           exclude: "crates/gauntlet"
 
   a11y:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -227,7 +289,8 @@ jobs:
           exit "$status"
 
   engine-test:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -274,7 +337,8 @@ jobs:
           fail_ci_if_error: true
 
   docs:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -285,7 +349,8 @@ jobs:
       - run: cargo --locked doc --workspace --no-deps
 
   gauntlet:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -299,7 +364,8 @@ jobs:
       - run: cargo --locked run -p gauntlet --release --bin gauntlet
 
   arena:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -314,7 +380,8 @@ jobs:
       - run: cargo --locked run -p gauntlet --release --bin gauntlet -- --arena
 
   msrv:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -329,7 +396,8 @@ jobs:
         run: cargo --locked msrv verify --output-format minimal --all-features
 
   udeps:
-    needs: *preflight
+    needs: approve
+    if: *run-suite
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -341,3 +409,66 @@ jobs:
           tool: cargo-udeps@0.1
       - name: Ensure no unused dependencies
         run: cargo --locked udeps
+
+  python:
+    needs: approve
+    if: *run-suite
+    uses: ./.github/workflows/python-ci.yml
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  spec:
+    needs: approve
+    if: *run-suite
+    uses: ./.github/workflows/spec-compliance.yml
+
+  nix:
+    needs: approve
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.nix == 'true') }}
+    uses: ./.github/workflows/nix.yml
+
+  # GitHub accepts skipped checks for merging. Report the workspace lints
+  # and the full suite under a check name main already requires, so older
+  # PRs do not need a new check before this workflow lands.
+  full-ci:
+    name: workspace-lints-enabled
+    if: always()
+    needs:
+      - spelling
+      - format
+      - sort
+      - workspace-checks
+      - lint-linux
+      - python-format
+      - sort-imports
+      - approve
+      - lint
+      - check-fuzz
+      - test
+      - a11y
+      - engine-test
+      - docs
+      - gauntlet
+      - arena
+      - msrv
+      - udeps
+      - python
+      - spec
+      - nix
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require successful checks and full suite approval
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -er '
+            if env.GITHUB_EVENT_NAME != "pull_request" and .approve.result == "skipped" then del(.approve)
+            elif .approve.outputs.nix == "false" and .nix.result == "skipped" then del(.nix)
+            else . end
+            | with_entries(select(.value.result != "success"))
+            | if length == 0 then "All required jobs passed"
+              else error("Unsuccessful jobs: " + (keys | join(", "))) end
+          ' <<< "$RESULTS"

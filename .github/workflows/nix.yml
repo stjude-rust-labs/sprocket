@@ -1,26 +1,10 @@
 name: Nix
 
-# Builds the flake to keep the `nix build`/`nix run` install path working. The
-# heavy build runs on every push to `main` and on pull requests that touch the
-# flake, Cargo inputs, or this workflow. Releases are gated separately in
-# `release.yml`.
-on:
-  push:
-    branches:
-      - main
-  pull_request:
-    paths:
-      - ".github/workflows/nix.yml"
-      - "flake.nix"
-      - "flake.lock"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "**/*.nix"
-  workflow_dispatch:
+# CI.yml selects PRs that affect the flake. Releases check it separately in release.yml.
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+on:
+  workflow_dispatch:
+  workflow_call:
 
 jobs:
   build:

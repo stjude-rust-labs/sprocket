@@ -4,15 +4,11 @@ permissions:
   contents: read
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
   workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
 
 env:
   RUST_BACKTRACE: full
@@ -124,32 +120,3 @@ jobs:
 
       - name: Check stubs
         run: python -m mypy.stubtest sprocket_bio
-
-  format:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Check formatting
-        uses: psf/black@stable
-        with:
-          use_pyproject: true
-
-  sort-imports:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version-file: .python-version
-
-      # `isort` requires third-party dependencies to be installed before running. We skip this
-      # because `sprocket_bio` doesn't have any dependencies.
-      - name: Check import sorting
-        run: |
-          python -m pip install "isort~=9.0"
-          isort --check-only --diff python/
