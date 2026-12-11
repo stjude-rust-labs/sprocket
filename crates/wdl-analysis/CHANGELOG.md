@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+* The `UnusedImport` rule now fires for `import {} from "foo.wdl"`.
+
 ## 0.29.0 - 2026-12-09
 
 ### Added
