@@ -969,8 +969,8 @@ mod tests {
         use wdl_analysis::Config as AnalysisConfig;
         use wdl_analysis::DiagnosticsConfig;
 
-        use crate::EvaluationConfig;
         use crate::Engine;
+        use crate::EvaluationConfig;
         use crate::Events;
         use crate::WorkflowInputs;
 
