@@ -199,6 +199,9 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v6
+        with:
+          # On Linux PRs, compare the merge commit with its base branch parent.
+          fetch-depth: ${{ runner.os == 'Linux' && github.event_name == 'pull_request' && 2 || 1 }}
       - uses: ./.github/actions/install-shellcheck
       - name: Update Rust
         run: rustup update stable && rustup default stable && rustup component add llvm-tools
@@ -222,6 +225,24 @@ jobs:
           docker pull ghcr.io/multiqc/multiqc:v1.31
           docker pull ghcr.io/stjudecloud/util:3.0.1
           docker pull alpine:latest
+      - name: Check whether to run the Apptainer smoke test
+        if: runner.os == 'Linux'
+        id: apptainer
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]] || ! git diff --quiet HEAD^ HEAD -- \
+            crates/wdl-engine/ Cargo.toml Cargo.lock .github/workflows/CI.yml; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Apptainer
+        if: steps.apptainer.outputs.run == 'true'
+        uses: eWaterCycle/setup-apptainer@95b5c781df5f72fd2271cc3cff06904a09d2a087 # v3.0.0
+        with:
+          apptainer-version: "1.6.0"
+      - name: Build the Apptainer test image from the local Docker cache
+        if: steps.apptainer.outputs.run == 'true'
+        run: |
+          apptainer build "$RUNNER_TEMP/ubuntu.sif" docker-daemon:ubuntu:latest
+          echo "SPROCKET_TEST_APPTAINER_SIF=$RUNNER_TEMP/ubuntu.sif" >> "$GITHUB_ENV"
       - name: Run tests
         shell: bash
         run: |

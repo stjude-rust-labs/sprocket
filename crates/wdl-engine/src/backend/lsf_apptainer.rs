@@ -3,12 +3,6 @@
 //! This experimental backend submits each task as an LSF job which invokes
 //! Apptainer to provide the appropriate container environment for the WDL
 //! command to execute.
-//!
-//! Due to the proprietary nature of LSF, and limited ability to install
-//! Apptainer locally or in CI, this is currently tested by hand; expect (and
-//! report) bugs! In follow-up work, we hope to build a limited test suite based
-//! on mocking CLI invocations and/or golden testing of generated
-//! `bsub`/`apptainer` scripts.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -442,17 +436,12 @@ impl Monitor {
         }
     }
 
-    /// Submits a new LSF job with the monitor by spawning `bsub`.
-    ///
-    /// Upon success, returns information about the submitted job.
-    async fn submit_job(
-        &self,
+    /// Builds the submission command without contacting LSF.
+    async fn build_bsub_command(
         config: &LsfApptainerBackendConfig,
         request: &ExecuteTaskRequest<'_>,
-        crankshaft_id: TaskId,
         command_path: &Path,
-    ) -> Result<SubmittedJob> {
-        let task_name = request.name.to_string();
+    ) -> Result<Command> {
         let mut command = Command::new("bsub");
 
         // Set the queue to use if specified in configuration
@@ -481,6 +470,7 @@ impl Monitor {
         // but we should not truncate the prefix
         let job_name = format!(
             "{prefix}{sep}{task_name}",
+            task_name = request.name,
             prefix = config.job_name_prefix.as_deref().unwrap_or(""),
             sep = if config.job_name_prefix.is_some() {
                 "-"
@@ -522,6 +512,21 @@ impl Monitor {
             ))
             .arg(command_path);
 
+        Ok(command)
+    }
+
+    /// Submits a new LSF job with the monitor by spawning `bsub`.
+    ///
+    /// Upon success, returns information about the submitted job.
+    async fn submit_job(
+        &self,
+        config: &LsfApptainerBackendConfig,
+        request: &ExecuteTaskRequest<'_>,
+        crankshaft_id: TaskId,
+        command_path: &Path,
+    ) -> Result<SubmittedJob> {
+        let task_name = request.name;
+        let mut command = Self::build_bsub_command(config, request, command_path).await?;
         trace!(
             "spawning `bsub` to queue task: `{command:?}`",
             command = command.as_std()
@@ -569,7 +574,7 @@ impl Monitor {
         record_job_id(
             request.context.events(),
             request.attempt_dir,
-            &task_name,
+            task_name,
             job_id,
         )
         .await;
@@ -1083,6 +1088,9 @@ impl TaskExecutionBackend for LsfApptainerBackend {
         }.boxed()
     }
 }
+
+#[cfg(all(test, unix))]
+mod command_tests;
 
 #[cfg(test)]
 mod tests {
