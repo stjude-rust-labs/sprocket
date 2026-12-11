@@ -10,6 +10,16 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Added
+
+* Documented the [Sprocket 1.0 execution contract and backend support matrix](EXECUTION.md) and
+  added qualification scenarios for all five backend types.
+
+### Fixed
+
+* Corrected the configuration reference for Slurm and LSF. Neither backend requires
+  `experimental_features_enabled`.
+
 ## 0.35.0 - 2026-12-09
 
 ### Added

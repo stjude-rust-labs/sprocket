@@ -1,0 +1,6 @@
+[run.backends.default]
+type = "slurm_apptainer"
+# Replace the example partition and limits with values for your site.
+default_slurm_partition.name = "standard"
+default_slurm_partition.max_cpu_per_task = 4
+default_slurm_partition.max_memory_per_task = "16 GiB"
