@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Completion and definition requests support WDL 1.4 input and output `validation` blocks from
   [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
   ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+* Added support for the `textDocument/typeDefinition` request
+  ([#1442](https://github.com/stjude-rust-labs/sprocket/pull/1442)).
 
 ### Fixed
 
