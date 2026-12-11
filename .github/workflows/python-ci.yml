@@ -85,6 +85,7 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: codecov-py.json,codecov-rust.json
+          flags: python
           fail_ci_if_error: true
 
   type-check:

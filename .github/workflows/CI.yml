@@ -134,21 +134,20 @@ jobs:
       name: full-ci
       deployment: false
     outputs:
+      gauntlet: ${{ steps.changes.outputs.gauntlet }}
+      check-fuzz: ${{ steps.changes.outputs.check-fuzz }}
+      python: ${{ steps.changes.outputs.python }}
+      cli: ${{ steps.changes.outputs.cli }}
+      msrv: ${{ steps.changes.outputs.msrv }}
       nix: ${{ steps.changes.outputs.nix }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
           persist-credentials: false
-      # Compare the PR merge commit to its first parent (the base branch).
-      - name: Check whether the PR affects the Nix build
+      - name: Select checks affected by this PR
         id: changes
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- .github/workflows/nix.yml '*.nix' flake.lock Cargo.lock Cargo.toml; then
-            echo "nix=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "nix=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash .github/scripts/ci-changes.sh >> "$GITHUB_OUTPUT"
 
   # Pushes to main and manual runs skip approval but still need the quick checks.
   lint:
@@ -165,7 +164,9 @@ jobs:
 
   check-fuzz:
     needs: approve
-    if: *run-suite
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.check-fuzz == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -252,7 +253,9 @@ jobs:
 
   a11y:
     needs: approve
-    if: *run-suite
+    if: &run-cli >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.cli == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -348,30 +351,42 @@ jobs:
         run: rustup update stable && rustup default stable
       - run: cargo --locked doc --workspace --no-deps
 
-  gauntlet:
+  # GitHub evaluates a job's condition before expanding its matrix. Use
+  # explicit names so each required OS check is reported even when skipped.
+  gauntlet-linux:
+    name: gauntlet (ubuntu-latest)
     needs: approve
-    if: *run-suite
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    steps:
+    if: &run-gauntlet >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.gauntlet == 'true') }}
+    runs-on: ubuntu-latest
+    steps: &gauntlet
       - uses: actions/checkout@v7
       - run: git config --global core.autocrlf false
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - run: cargo --locked run -p gauntlet --release --bin gauntlet
 
-  arena:
+  gauntlet-macos:
+    name: gauntlet (macos-latest)
     needs: approve
-    if: *run-suite
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    steps:
+    if: *run-gauntlet
+    runs-on: macos-latest
+    steps: *gauntlet
+
+  gauntlet-windows:
+    name: gauntlet (windows-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: windows-latest
+    steps: *gauntlet
+
+  arena-linux:
+    name: arena (ubuntu-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: ubuntu-latest
+    steps: &arena
       - uses: actions/checkout@v7
       - uses: ./.github/actions/install-shellcheck
       - run: git config --global core.autocrlf false
@@ -379,9 +394,25 @@ jobs:
         run: rustup update stable && rustup default stable
       - run: cargo --locked run -p gauntlet --release --bin gauntlet -- --arena
 
+  arena-macos:
+    name: arena (macos-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: macos-latest
+    steps: *arena
+
+  arena-windows:
+    name: arena (windows-latest)
+    needs: approve
+    if: *run-gauntlet
+    runs-on: windows-latest
+    steps: *arena
+
   msrv:
     needs: approve
-    if: *run-suite
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.msrv == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -412,14 +443,16 @@ jobs:
 
   python:
     needs: approve
-    if: *run-suite
+    if: >-
+      ${{ !cancelled() && !failure() &&
+          (github.event_name != 'pull_request' || needs.approve.outputs.python == 'true') }}
     uses: ./.github/workflows/python-ci.yml
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   spec:
     needs: approve
-    if: *run-suite
+    if: *run-cli
     uses: ./.github/workflows/spec-compliance.yml
 
   nix:
@@ -450,8 +483,12 @@ jobs:
       - a11y
       - engine-test
       - docs
-      - gauntlet
-      - arena
+      - gauntlet-linux
+      - gauntlet-macos
+      - gauntlet-windows
+      - arena-linux
+      - arena-macos
+      - arena-windows
       - msrv
       - udeps
       - python
@@ -465,8 +502,15 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -er '
-            if env.GITHUB_EVENT_NAME != "pull_request" and .approve.result == "skipped" then del(.approve)
-            elif .approve.outputs.nix == "false" and .nix.result == "skipped" then del(.nix)
+            # Only accept a skipped PR job when its selector explicitly returned false.
+            def selector:
+              if startswith("gauntlet-") or startswith("arena-") then "gauntlet"
+              elif . == "a11y" or . == "spec" then "cli"
+              else . end;
+            .approve.outputs as $changes
+            | if env.GITHUB_EVENT_NAME == "pull_request" then
+                with_entries(select(.value.result != "skipped" or $changes[.key | selector] != "false"))
+            elif .approve.result == "skipped" then del(.approve)
             else . end
             | with_entries(select(.value.result != "success"))
             | if length == 0 then "All required jobs passed"
