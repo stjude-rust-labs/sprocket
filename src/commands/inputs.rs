@@ -14,6 +14,7 @@ use wdl::analysis::Document;
 use wdl::analysis::types::CallKind;
 use wdl::ast::AstNode;
 use wdl::ast::AstToken;
+use wdl::ast::v1::Ast;
 use wdl::ast::v1::Decl;
 use wdl::ast::v1::Expr;
 use wdl::ast::v1::InputSection;
@@ -26,6 +27,7 @@ use crate::analysis::Source;
 use crate::analysis::analyze_singular_source;
 use crate::commands::CommandOutput;
 use crate::commands::CommandResult;
+use crate::system::v1::exec::Target;
 
 /// Arguments for the `inputs` subcommand.
 #[derive(Parser, Debug)]
@@ -120,6 +122,35 @@ impl InputProcessor {
             hide_defaults,
             type_signatures,
         }
+    }
+
+    /// Processes the inputs of the selected target.
+    pub(super) fn target(&mut self, document: &Document, ast: &Ast, target: &Target) -> Result<()> {
+        let namespace = Key::new(target.name().to_owned());
+        match target {
+            Target::Workflow(name) => {
+                let workflow = ast
+                    .workflows()
+                    .find(|workflow| workflow.name().text() == name)
+                    .expect("selected workflow should exist");
+                self.workflow(
+                    namespace,
+                    document,
+                    document
+                        .local_workflow_by_name(name)
+                        .expect("selected workflow should exist"),
+                    &workflow,
+                )?;
+            }
+            Target::Task(name) => {
+                let task = ast
+                    .tasks()
+                    .find(|task| task.name().text() == name)
+                    .expect("selected task should exist");
+                self.task(namespace, &task, &Default::default());
+            }
+        };
+        Ok(())
     }
 
     /// Consumes `self` and returns the inner results.
