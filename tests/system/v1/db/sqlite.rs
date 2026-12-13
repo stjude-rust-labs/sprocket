@@ -3,6 +3,7 @@
 use chrono::Utc;
 use sprocket::system::v1::db::Cursor;
 use sprocket::system::v1::db::Database;
+use sprocket::system::v1::db::DatabaseError;
 use sprocket::system::v1::db::RunStatus;
 use sprocket::system::v1::db::SprocketCommand;
 use sprocket::system::v1::db::SqliteDatabase;
@@ -540,13 +541,31 @@ async fn run_status_transitions(pool: SqlitePool) {
     let run = db.get_run(run_id).await.unwrap().unwrap();
     assert_eq!(run.status, RunStatus::Completed);
 
-    db.fail_run(run_id, "test error", Utc::now()).await.unwrap();
+    // A terminal outcome cannot be overwritten.
+    let error = db
+        .fail_run(run_id, "test error", Utc::now())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        DatabaseError::InvalidRunTransition {
+            from: RunStatus::Completed,
+            to: RunStatus::Failed,
+            ..
+        }
+    ));
+    let error = db.cancel_run(run_id, Utc::now()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        DatabaseError::InvalidRunTransition {
+            from: RunStatus::Completed,
+            to: RunStatus::Canceled,
+            ..
+        }
+    ));
     let run = db.get_run(run_id).await.unwrap().unwrap();
-    assert_eq!(run.status, RunStatus::Failed);
-
-    db.cancel_run(run_id, Utc::now()).await.unwrap();
-    let run = db.get_run(run_id).await.unwrap().unwrap();
-    assert_eq!(run.status, RunStatus::Canceled);
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.error, None);
 }
 
 #[sqlx::test]
@@ -1117,6 +1136,7 @@ async fn list_runs_filtered_by_status(pool: SqlitePool) {
     )
     .await
     .unwrap();
+    db.start_run(completed_id, Utc::now()).await.unwrap();
     db.complete_run(completed_id, Utc::now()).await.unwrap();
 
     let failed_id = Uuid::new_v4();

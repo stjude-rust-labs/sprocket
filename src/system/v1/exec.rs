@@ -406,6 +406,14 @@ pub struct RunnableExecutor {
 }
 
 impl RunnableExecutor {
+    /// Records a failure before task monitoring starts.
+    async fn fail(&self, message: &str) {
+        if let Err(e) = retry_on_lock(|| self.db.fail_run(self.run_id, message, Utc::now())).await {
+            tracing::error!("failed to record failure for run {}: {e:#}", self.run_id);
+        }
+        self.runs.lock().await.remove(&self.run_id);
+    }
+
     /// Executes a runnable.
     ///
     /// This method performs all steps of execution in order:
@@ -422,16 +430,23 @@ impl RunnableExecutor {
     pub async fn execute(self) {
         // The run has left the queue and is doing work; say so before analysis,
         // which resolves and type checks every import and can take a while.
-        if let Err(e) = self
-            .db
-            .update_run_status(self.run_id, RunStatus::Analyzing)
-            .await
-        {
-            tracing::error!(
+        match retry_on_lock(|| self.db.update_run_status(self.run_id, RunStatus::Analyzing)).await {
+            Ok(()) => {}
+            Err(DatabaseError::InvalidRunTransition { from, .. }) if from.is_terminal() => {
+                self.runs.lock().await.remove(&self.run_id);
+                return;
+            }
+            // Cancellation won the race with leaving the queue. The select
+            // below will finalize the cancellation without starting analysis.
+            Err(DatabaseError::InvalidRunTransition {
+                from: RunStatus::Canceling,
+                ..
+            }) if self.cancellation.user_canceled() => {}
+            Err(e) => tracing::error!(
                 "run `{}` ({}) failed to update status: {e:#}",
                 &self.run_name,
                 self.run_id
-            );
+            ),
         }
 
         let analysis = analyze_wdl_document(
@@ -448,7 +463,7 @@ impl RunnableExecutor {
         let result = tokio::select! {
             biased;
             _ = canceled.cancelled() => {
-                if let Err(e) = self.db.cancel_run(self.run_id, Utc::now()).await {
+                if let Err(e) = retry_on_lock(|| self.db.cancel_run(self.run_id, Utc::now())).await {
                     tracing::error!("failed to record run cancellation: {e:#}");
                 }
                 self.runs.lock().await.remove(&self.run_id);
@@ -464,11 +479,7 @@ impl RunnableExecutor {
                     &self.run_name,
                     self.run_id
                 );
-                let _ = self
-                    .db
-                    .fail_run(self.run_id, &format!("{e:#}"), Utc::now())
-                    .await;
-                self.runs.lock().await.remove(&self.run_id);
+                self.fail(&format!("{e:#}")).await;
                 return;
             }
         };
@@ -483,11 +494,7 @@ impl RunnableExecutor {
                     self.run_id,
                     e
                 );
-                let _ = self
-                    .db
-                    .fail_run(self.run_id, &e.to_string(), Utc::now())
-                    .await;
-                self.runs.lock().await.remove(&self.run_id);
+                self.fail(&e.to_string()).await;
                 return;
             }
         };
@@ -507,8 +514,7 @@ impl RunnableExecutor {
                         self.run_id,
                         error
                     );
-                    let _ = self.db.fail_run(self.run_id, error, Utc::now()).await;
-                    self.runs.lock().await.remove(&self.run_id);
+                    self.fail(error).await;
                     return;
                 }
                 Err(e) => {
@@ -518,11 +524,7 @@ impl RunnableExecutor {
                         self.run_id,
                         e
                     );
-                    let _ = self
-                        .db
-                        .fail_run(self.run_id, &e.to_string(), Utc::now())
-                        .await;
-                    self.runs.lock().await.remove(&self.run_id);
+                    self.fail(&e.to_string()).await;
                     return;
                 }
                 Ok(true) => {}
@@ -540,11 +542,7 @@ impl RunnableExecutor {
                     self.run_id,
                     e
                 );
-                let _ = self
-                    .db
-                    .fail_run(self.run_id, &e.to_string(), Utc::now())
-                    .await;
-                self.runs.lock().await.remove(&self.run_id);
+                self.fail(&e.to_string()).await;
                 return;
             }
         };
@@ -559,11 +557,7 @@ impl RunnableExecutor {
                 self.run_id,
                 e
             );
-            let _ = self
-                .db
-                .fail_run(self.run_id, &e.to_string(), Utc::now())
-                .await;
-            self.runs.lock().await.remove(&self.run_id);
+            self.fail(&e.to_string()).await;
             return;
         }
 
@@ -579,18 +573,6 @@ impl RunnableExecutor {
             "run `{}` ({}) execution started",
             &ctx.run_generated_name, self.run_id
         );
-
-        // SAFETY: the run manager enables all three event channels.
-        let monitor_shutdown = CancellationToken::new();
-        let task_monitor_svc = TaskMonitorSvc::new(
-            self.run_id,
-            self.db.clone(),
-            self.events.subscribe_crankshaft().unwrap(),
-            self.events.subscribe_engine().unwrap(),
-            self.events.subscribe_transfer().unwrap(),
-            monitor_shutdown.clone(),
-        );
-        let task_monitor = tokio::spawn(task_monitor_svc.run());
 
         // Resolve relative paths in inputs from the current working directory.
         let cwd = std::env::current_dir().expect("failed to get current working directory");
@@ -608,30 +590,25 @@ impl RunnableExecutor {
                     self.run_id
                 );
 
-                let _ = self
-                    .db
-                    .fail_run(self.run_id, &format!("{e:#}"), Utc::now())
-                    .await;
-
-                // Drain and flush the monitor before removing the run.
-                monitor_shutdown.cancel();
-                match task_monitor.await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
-                    }
-                    Err(e) => {
-                        tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
-                    }
-                }
-
-                self.runs.lock().await.remove(&self.run_id);
+                self.fail(&format!("{e:#}")).await;
                 return;
             }
         };
 
-        if let Err(e) = execute_target(
+        // SAFETY: the run manager enables all three event channels.
+        let monitor_shutdown = CancellationToken::new();
+        let monitor = TaskMonitorSvc::new(
+            self.run_id,
             self.db.clone(),
+            self.events.subscribe_crankshaft().unwrap(),
+            self.events.subscribe_engine().unwrap(),
+            self.events.subscribe_transfer().unwrap(),
+            monitor_shutdown.clone(),
+        );
+        let task_monitor = tokio::spawn(monitor.run());
+
+        let outcome = evaluate_target(
+            self.db.as_ref(),
             &ctx,
             result.document().clone(),
             self.engine,
@@ -642,6 +619,29 @@ impl RunnableExecutor {
             inputs,
             &run_dir,
             &base_dir,
+        )
+        .await;
+
+        // Until the last task write commits, a crash must leave the run
+        // eligible for recovery, not publish a terminal run with live tasks.
+        monitor_shutdown.cancel();
+        let flush = task_monitor
+            .await
+            .context("task monitor did not finish")
+            .and_then(|result| result.context("failed to persist task events"));
+        if let Err(e) = &flush {
+            tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
+        }
+        let outcome = outcome.and_then(|outputs| {
+            flush?;
+            Ok(outputs)
+        });
+        if let Err(e) = finish_run(
+            self.db.as_ref(),
+            &ctx,
+            &resolved_target,
+            outcome,
+            &run_dir,
             self.index_on.as_ref(),
         )
         .await
@@ -652,21 +652,6 @@ impl RunnableExecutor {
                 self.run_id,
                 e.to_string()
             );
-        }
-
-        // Evaluation is over, so no further events can be emitted. Let the
-        // monitor consume what is left and reconcile any task that
-        // never reached a terminal status before the run is considered
-        // finished.
-        monitor_shutdown.cancel();
-        match task_monitor.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
-            }
-            Err(e) => {
-                tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
-            }
         }
 
         self.runs.lock().await.remove(&self.run_id);
@@ -824,8 +809,6 @@ async fn set_run_success(
 /// Returns `Ok(None)` if the workflow was canceled.
 #[allow(clippy::too_many_arguments)]
 async fn execute_workflow_target(
-    db: &dyn Database,
-    ctx: &RunContext,
     document: &AnalysisDocument,
     engine: Engine,
     events: Events,
@@ -851,11 +834,7 @@ async fn execute_workflow_target(
 
     // Ensure the inputs are for a workflow
     if inputs.as_workflow_inputs().is_none() {
-        let error = "inputs are for a task, not a workflow";
-        retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
-            .await
-            .context("failed to update database")?;
-        return Err(anyhow!(error).into());
+        return Err(anyhow!("inputs are for a task, not a workflow").into());
     }
 
     let mut inputs = inputs.unwrap_workflow_inputs();
@@ -892,8 +871,6 @@ async fn execute_workflow_target(
 /// Returns `Ok(None)` if the task was canceled.
 #[allow(clippy::too_many_arguments)]
 async fn execute_task_target(
-    db: &dyn Database,
-    ctx: &RunContext,
     document: &AnalysisDocument,
     engine: Engine,
     events: Events,
@@ -915,11 +892,7 @@ async fn execute_task_target(
 
     // Ensure the inputs are for a task
     if inputs.as_task_inputs().is_none() {
-        let error = "inputs are for a workflow, not a task";
-        retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
-            .await
-            .context("failed to update database")?;
-        return Err(anyhow!(error).into());
+        return Err(anyhow!("inputs are for a workflow, not a task").into());
     }
 
     let mut inputs = inputs.unwrap_task_inputs();
@@ -985,11 +958,45 @@ pub async fn execute_target(
     base_dir: &EvaluationPath,
     index_on: Option<&IndexPath>,
 ) -> Result<(), EvaluationError> {
-    let cancellation_status = cancellation.clone();
+    let outcome = evaluate_target(
+        db.as_ref(),
+        ctx,
+        document,
+        engine,
+        events,
+        cancellation,
+        image_overrides,
+        target,
+        inputs,
+        run_dir,
+        base_dir,
+    )
+    .await;
+    finish_run(db.as_ref(), ctx, target, outcome, run_dir, index_on).await
+}
+
+/// Evaluates the target without publishing a terminal status.
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_target(
+    db: &dyn Database,
+    ctx: &RunContext,
+    document: AnalysisDocument,
+    engine: Engine,
+    events: Events,
+    cancellation: CancellationContext,
+    image_overrides: ContainerImageOverrides,
+    target: &Target,
+    inputs: Inputs,
+    run_dir: &RunDirectory,
+    base_dir: &EvaluationPath,
+) -> Result<Option<Outputs>, EvaluationError> {
     // Retry lock errors so temporary contention does not prevent execution.
     retry_on_lock(|| db.start_run(ctx.run_id, ctx.started_at))
         .await
         .map_err(anyhow::Error::from)?;
+    if cancellation.user_canceled() {
+        return Ok(None);
+    }
     // Record the execution backend for the run's environment tracking. This
     // is best-effort.
     if let Ok(backend) = engine.config().backend()
@@ -1003,77 +1010,72 @@ pub async fn execute_target(
         tracing::warn!("failed to record run backend: {e:#}");
     }
 
-    let result: Result<Option<Outputs>, EvaluationError> = async {
-        match target {
-            Target::Task(_) => {
-                execute_task_target(
-                    db.as_ref(),
-                    ctx,
-                    &document,
-                    engine,
-                    events,
-                    cancellation.clone(),
-                    image_overrides,
-                    target,
-                    inputs,
-                    run_dir,
-                    base_dir,
-                )
-                .await
-            }
-            Target::Workflow(workflow_name) => {
-                execute_workflow_target(
-                    db.as_ref(),
-                    ctx,
-                    &document,
-                    engine,
-                    events,
-                    cancellation,
-                    workflow_name,
-                    image_overrides,
-                    inputs,
-                    run_dir,
-                    base_dir,
-                )
-                .await
-            }
+    let result = match target {
+        Target::Task(_) => {
+            execute_task_target(
+                &document,
+                engine,
+                events,
+                cancellation.clone(),
+                image_overrides,
+                target,
+                inputs,
+                run_dir,
+                base_dir,
+            )
+            .await
         }
-    }
-    .await;
+        Target::Workflow(workflow_name) => {
+            execute_workflow_target(
+                &document,
+                engine,
+                events,
+                cancellation.clone(),
+                workflow_name,
+                image_overrides,
+                inputs,
+                run_dir,
+                base_dir,
+            )
+            .await
+        }
+    };
 
-    match result {
+    // Aborted transfers can surface as evaluation errors. Only a user
+    // cancellation, not one triggered by an evaluation error, counts here.
+    if result.is_err() && cancellation.user_canceled() {
+        return Ok(None);
+    }
+    result
+}
+
+/// Publishes the evaluator's outcome once task monitoring has finished.
+async fn finish_run(
+    db: &dyn Database,
+    ctx: &RunContext,
+    target: &Target,
+    outcome: Result<Option<Outputs>, EvaluationError>,
+    run_dir: &RunDirectory,
+    index_on: Option<&IndexPath>,
+) -> Result<(), EvaluationError> {
+    let error = match outcome {
         Ok(Some(outputs)) => {
-            set_run_success(db.as_ref(), ctx, target, outputs, run_dir, index_on).await?;
-            Ok(())
+            match set_run_success(db, ctx, target, outputs, run_dir, index_on).await {
+                Ok(()) => return Ok(()),
+                Err(e) => EvaluationError::from(e),
+            }
         }
         Ok(None) => {
-            if let Err(e) = db.cancel_run(ctx.run_id, Utc::now()).await {
-                tracing::error!("failed to record run cancellation: {e:#}");
-            }
-            Ok(())
+            retry_on_lock(|| db.cancel_run(ctx.run_id, Utc::now()))
+                .await
+                .context("failed to record run cancellation")?;
+            return Ok(());
         }
-        Err(e) => {
-            // Cancelling a run aborts whatever it is doing, and work that is
-            // not a task execution reports that abort as an
-            // ordinary evaluation error. Localizing a large input
-            // is the common case: the transfer is torn down by the
-            // cancellation token and fails. The run was canceled, not
-            // failed, and only the user's own cancellation counts here — a
-            // cancellation triggered by an error must still be recorded as a
-            // failure.
-            if cancellation_status.user_canceled() {
-                if let Err(db_err) = db.cancel_run(ctx.run_id, Utc::now()).await {
-                    tracing::error!("failed to record run cancellation: {db_err:#}");
-                }
-
-                return Ok(());
-            }
-
-            let error = e.to_string();
-            if let Err(db_err) = db.fail_run(ctx.run_id, &error, Utc::now()).await {
-                tracing::error!("failed to record run failure: {db_err:#}");
-            }
-            Err(e)
-        }
+        Err(e) => e,
+    };
+    let message = error.to_string();
+    if let Err(e) = retry_on_lock(|| db.fail_run(ctx.run_id, &message, Utc::now())).await {
+        tracing::error!("failed to record run failure: {e:#}");
     }
+    Err(error)
 }

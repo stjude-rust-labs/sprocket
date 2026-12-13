@@ -34,6 +34,119 @@ use super::models::Task;
 use super::models::TaskLog;
 use super::models::TaskStatus;
 
+/// Expands to the SQL list of run statuses that are not terminal.
+///
+/// Must match [`RunStatus::is_terminal`].
+macro_rules! unfinished_runs {
+    () => {
+        "('queued', 'analyzing', 'running', 'canceling')"
+    };
+}
+
+/// Expands to the SQL list of task statuses that are not terminal.
+///
+/// Must match [`TaskStatus::is_terminal`].
+macro_rules! unfinished_tasks {
+    () => {
+        "('initializing', 'localizing', 'pending', 'running')"
+    };
+}
+
+/// Returns the SQL list of run statuses that may move to `to`.
+///
+/// See [`RunStatus`] for the transitions.
+fn run_sources(to: RunStatus) -> &'static str {
+    match to {
+        RunStatus::Queued => "('queued')",
+        RunStatus::Analyzing => "('queued', 'analyzing')",
+        RunStatus::Running => "('queued', 'analyzing', 'running')",
+        RunStatus::Completed => "('running', 'canceling')",
+        RunStatus::Canceling | RunStatus::Failed | RunStatus::Canceled | RunStatus::Orphaned => {
+            unfinished_runs!()
+        }
+    }
+}
+
+/// Returns the error for a run that does not exist.
+fn run_not_found(id: Uuid) -> DatabaseError {
+    DatabaseError::NotFound(format!("the run with id `{id}` was not found"))
+}
+
+/// Reads the status of a run, returning [`DatabaseError::NotFound`] if it
+/// does not exist.
+async fn read_run_status<'e, E>(executor: E, id: Uuid) -> Result<RunStatus>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query_scalar("select status from runs where uuid = ?")
+        .bind(id.to_string())
+        .fetch_optional(executor)
+        .await?
+        .ok_or_else(|| run_not_found(id))
+}
+
+/// Moves an attempt to `localizing`.
+const TASK_LOCALIZING: &str =
+    "update tasks set status = ? where name = ? and status = 'initializing'";
+
+/// Moves an attempt to `pending`, keeping the first observed submission time
+/// if the update is repeated.
+const TASK_PENDING: &str = "update tasks set status = ?, submitted_at = coalesce(submitted_at, ?) \
+                            where name = ? and status in ('initializing', 'localizing', 'pending')";
+
+/// Moves an attempt to `running`.
+const TASK_STARTED: &str = "update tasks set status = ?, started_at = ? where name = ? and status \
+                            in ('initializing', 'localizing', 'pending')";
+
+/// Moves an unfinished attempt to a terminal status with no further details.
+const TASK_FINISHED: &str = concat!(
+    "update tasks set status = ?, completed_at = ? where name = ? and status in ",
+    unfinished_tasks!()
+);
+
+/// Moves an unfinished attempt to `completed`.
+const TASK_COMPLETED: &str = concat!(
+    "update tasks set status = ?, exit_status = ?, completed_at = ? where name = ? and status in ",
+    unfinished_tasks!()
+);
+
+/// Moves an unfinished attempt to `failed`.
+const TASK_FAILED: &str = concat!(
+    "update tasks set status = ?, error = ?, completed_at = ? where name = ? and status in ",
+    unfinished_tasks!()
+);
+
+/// Creates a task, or merges the call ID and attempt number into an existing
+/// one.
+///
+/// The upsert makes this idempotent: a task row is created by whichever event
+/// observes the task first, and any later creation leaves the row and its
+/// status untouched. Only the engine's announcement carries the call ID and
+/// attempt number, so a conflicting insert fills in a missing call ID and
+/// raises the attempt number to the larger of the two rather than discarding
+/// them.
+///
+/// A new unfinished task is only inserted under an unfinished run, so a
+/// terminal run never gains unfinished tasks.
+///
+/// Binds the name, status, call ID, attempt, creation time, run ID, status,
+/// and name.
+macro_rules! create_task_sql {
+    ($($returning:literal)?) => {
+        concat!(
+            "insert into tasks (name, run_id, status, call_id, attempt, created_at) select ?, \
+             r.id, ?, ?, ?, ? from runs r where r.uuid = ? and (r.status in ",
+            unfinished_runs!(),
+            " or ? not in ",
+            unfinished_tasks!(),
+            " or exists (select 1 from tasks where name = ?)) on conflict(\"name\") do update \
+             set call_id = coalesce(tasks.call_id, excluded.call_id), attempt = \
+             max(tasks.attempt, excluded.attempt)",
+            $($returning)?
+        )
+    };
+}
+
 /// Default page size for pagination.
 const DEFAULT_PAGE_SIZE: i64 = 100;
 
@@ -194,6 +307,106 @@ impl SqliteDatabase {
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
+
+    /// Moves a run to the terminal status `to` and closes out its unfinished
+    /// tasks in one transaction.
+    ///
+    /// `error` and `outputs` are recorded only when given. A run completes
+    /// only when it has no unfinished tasks; failing or canceling a run
+    /// cancels its unfinished tasks and orphaning it orphans them. Repeating
+    /// the write that produced the current status succeeds without changes,
+    /// so the first outcome wins.
+    async fn finish_run(
+        &self,
+        id: Uuid,
+        to: RunStatus,
+        completed_at: DateTime<Utc>,
+        error: Option<&str>,
+        outputs: Option<&str>,
+    ) -> Result<()> {
+        debug_assert!(to.is_terminal(), "`{to}` is not a terminal run status");
+
+        let no_unfinished_tasks = if to == RunStatus::Completed {
+            concat!(
+                " and not exists (select 1 from tasks t where t.run_id = runs.id and t.status in ",
+                unfinished_tasks!(),
+                ")"
+            )
+        } else {
+            ""
+        };
+        let query = format!(
+            "update runs set status = ?, completed_at = ?, error = coalesce(?, error), outputs = \
+             coalesce(?, outputs) where uuid = ? and status in {sources}{no_unfinished_tasks} \
+             returning id",
+            sources = run_sources(to),
+        );
+
+        let mut tx = self.pool.begin().await?;
+        let run: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+            .bind(to)
+            .bind(completed_at)
+            .bind(error)
+            .bind(outputs)
+            .bind(id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+
+        let Some(run) = run else {
+            let (from, unfinished): (RunStatus, i64) = sqlx::query_as(concat!(
+                "select r.status, (select count(*) from tasks t where t.run_id = r.id and \
+                 t.status in ",
+                unfinished_tasks!(),
+                ") from runs r where r.uuid = ?"
+            ))
+            .bind(id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| run_not_found(id))?;
+
+            return if from == to {
+                Ok(())
+            } else if to == RunStatus::Completed && !from.is_terminal() && unfinished > 0 {
+                Err(DatabaseError::UnfinishedTasks {
+                    id,
+                    count: unfinished,
+                })
+            } else {
+                Err(DatabaseError::InvalidRunTransition { id, from, to })
+            };
+        };
+
+        // A completed run has no unfinished tasks to close.
+        let task_status = match to {
+            RunStatus::Completed => {
+                tx.commit().await?;
+                return Ok(());
+            }
+            RunStatus::Orphaned => TaskStatus::Orphaned,
+            _ => TaskStatus::Canceled,
+        };
+        sqlx::query(concat!(
+            "update tasks set status = ?, completed_at = ? where run_id = ? and status in ",
+            unfinished_tasks!()
+        ))
+        .bind(task_status)
+        .bind(completed_at)
+        .bind(run)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Returns the error for an outcome field write that matched no
+    /// unfinished run.
+    async fn reject_run_field_write(&self, id: Uuid) -> DatabaseError {
+        match read_run_status(&self.pool, id).await {
+            Ok(status) => DatabaseError::RunFinished { id, status },
+            Err(e) => e,
+        }
+    }
 }
 
 #[async_trait]
@@ -310,21 +523,37 @@ impl Database for SqliteDatabase {
     }
 
     async fn update_run_status(&self, id: Uuid, status: RunStatus) -> Result<()> {
-        sqlx::query("update runs set status = ? where uuid = ?")
+        if status.is_terminal() {
+            return self.finish_run(id, status, Utc::now(), None, None).await;
+        }
+
+        let query = format!(
+            "update runs set status = ? where uuid = ? and status in {}",
+            run_sources(status)
+        );
+        let result = sqlx::query(sqlx::AssertSqlSafe(query))
             .bind(status)
             .bind(id.to_string())
             .execute(&self.pool)
             .await?;
 
+        if result.rows_affected() == 0 {
+            let from = read_run_status(&self.pool, id).await?;
+            return Err(DatabaseError::InvalidRunTransition {
+                id,
+                from,
+                to: status,
+            });
+        }
+
         Ok(())
     }
 
     async fn mark_run_canceling(&self, id: Uuid) -> Result<bool> {
-        let result = sqlx::query(
-            "update runs
-             set status = ?
-             where uuid = ? and status not in ('completed', 'failed', 'canceled')",
-        )
+        let result = sqlx::query(concat!(
+            "update runs set status = ? where uuid = ? and status in ",
+            unfinished_runs!()
+        ))
         .bind(RunStatus::Canceling)
         .bind(id.to_string())
         .execute(&self.pool)
@@ -338,11 +567,18 @@ impl Database for SqliteDatabase {
         id: Uuid,
         started_at: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        sqlx::query("update runs set started_at = ? where uuid = ?")
-            .bind(started_at)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(concat!(
+            "update runs set started_at = ? where uuid = ? and status in ",
+            unfinished_runs!()
+        ))
+        .bind(started_at)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(self.reject_run_field_write(id).await);
+        }
 
         Ok(())
     }
@@ -352,101 +588,102 @@ impl Database for SqliteDatabase {
         id: Uuid,
         completed_at: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        sqlx::query("update runs set completed_at = ? where uuid = ?")
-            .bind(completed_at)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(concat!(
+            "update runs set completed_at = ? where uuid = ? and status in ",
+            unfinished_runs!()
+        ))
+        .bind(completed_at)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(self.reject_run_field_write(id).await);
+        }
 
         Ok(())
     }
 
     async fn update_run_outputs(&self, id: Uuid, outputs: &str) -> Result<()> {
-        sqlx::query("update runs set outputs = ? where uuid = ?")
-            .bind(outputs)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(concat!(
+            "update runs set outputs = ? where uuid = ? and status in ",
+            unfinished_runs!()
+        ))
+        .bind(outputs)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(self.reject_run_field_write(id).await);
+        }
 
         Ok(())
     }
 
-    // Overrides the trait's default two-write implementation (status, then
-    // started_at) with a single statement/commit; every run takes this
-    // path, so halving its commit count matters on slow/contended storage.
     async fn start_run(&self, id: Uuid, started_at: DateTime<Utc>) -> Result<()> {
-        sqlx::query("update runs set status = ?, started_at = ? where uuid = ?")
-            .bind(RunStatus::Running)
-            .bind(started_at)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        // A concurrent cancellation request keeps the run `canceling`.
+        let result = sqlx::query(concat!(
+            "update runs set status = case when status = 'canceling' then status else ? end, \
+             started_at = coalesce(started_at, ?) where uuid = ? and status in ",
+            unfinished_runs!()
+        ))
+        .bind(RunStatus::Running)
+        .bind(started_at)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            let from = read_run_status(&self.pool, id).await?;
+            return Err(DatabaseError::InvalidRunTransition {
+                id,
+                from,
+                to: RunStatus::Running,
+            });
+        }
 
         Ok(())
     }
 
-    // See the note on `start_run` above
     async fn complete_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()> {
-        sqlx::query("update runs set status = ?, completed_at = ? where uuid = ?")
-            .bind(RunStatus::Completed)
-            .bind(completed_at)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
+        self.finish_run(id, RunStatus::Completed, completed_at, None, None)
+            .await
     }
 
-    // See the note on `start_run` above
     async fn fail_run(&self, id: Uuid, error: &str, completed_at: DateTime<Utc>) -> Result<()> {
-        sqlx::query("update runs set status = ?, error = ?, completed_at = ? where uuid = ?")
-            .bind(RunStatus::Failed)
-            .bind(error)
-            .bind(completed_at)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
+        self.finish_run(id, RunStatus::Failed, completed_at, Some(error), None)
+            .await
     }
 
-    // See the note on `start_run` above
     async fn cancel_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()> {
-        sqlx::query("update runs set status = ?, completed_at = ? where uuid = ?")
-            .bind(RunStatus::Canceled)
-            .bind(completed_at)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
+        self.finish_run(id, RunStatus::Canceled, completed_at, None, None)
+            .await
     }
 
-    // Combines `update_run_outputs` + `complete_run` into one statement/
-    // commit
     async fn complete_run_with_outputs(
         &self,
         id: Uuid,
         completed_at: DateTime<Utc>,
         outputs: &str,
     ) -> Result<()> {
-        sqlx::query("update runs set status = ?, completed_at = ?, outputs = ? where uuid = ?")
-            .bind(RunStatus::Completed)
-            .bind(completed_at)
-            .bind(outputs)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
+        self.finish_run(id, RunStatus::Completed, completed_at, None, Some(outputs))
+            .await
     }
 
     async fn update_run_error(&self, id: Uuid, error: &str) -> Result<()> {
-        sqlx::query("update runs set error = ? where uuid = ?")
-            .bind(error)
-            .bind(id.to_string())
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(concat!(
+            "update runs set error = ? where uuid = ? and status in ",
+            unfinished_runs!()
+        ))
+        .bind(error)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(self.reject_run_field_write(id).await);
+        }
 
         Ok(())
     }
@@ -604,14 +841,16 @@ impl Database for SqliteDatabase {
         // the cutoff are RFC 3339 from sqlx. Compared as text they sort on the
         // separator (`' ' < 'T'`), which would orphan live runs immediately.
         //
-        // Tasks are marked first so they don't linger as `pending`/`running`
-        // under an `orphaned` run; this reads the runs' pre-update status.
-        sqlx::query(
-            "update tasks set status = ?, error = ?, completed_at = ? where status in ('pending', \
-             'running') and run_id in (select r.id from runs r join sessions s on r.session_id = \
-             s.id where unixepoch(coalesce(s.heartbeat_at, s.created_at)) < unixepoch(?) and \
-             r.status in ('queued', 'running', 'canceling'))",
-        )
+        // Tasks are marked first so they don't linger unfinished under an
+        // `orphaned` run; this reads the runs' pre-update status.
+        sqlx::query(concat!(
+            "update tasks set status = ?, error = ?, completed_at = ? where status in ",
+            unfinished_tasks!(),
+            " and run_id in (select r.id from runs r join sessions s on r.session_id = s.id where \
+             unixepoch(coalesce(s.heartbeat_at, s.created_at)) < unixepoch(?) and r.status in ",
+            unfinished_runs!(),
+            ")"
+        ))
         .bind(TaskStatus::Orphaned)
         .bind(error)
         .bind(now)
@@ -621,11 +860,12 @@ impl Database for SqliteDatabase {
 
         // A single bulk statement (not `list_runs`, which pages) so this
         // scales regardless of how many runs were orphaned.
-        let result = sqlx::query(
-            "update runs set status = ?, error = ?, completed_at = ? where status in ('queued', \
-             'running', 'canceling') and session_id in (select id from sessions where \
-             unixepoch(coalesce(heartbeat_at, created_at)) < unixepoch(?))",
-        )
+        let result = sqlx::query(concat!(
+            "update runs set status = ?, error = ?, completed_at = ? where status in ",
+            unfinished_runs!(),
+            " and session_id in (select id from sessions where unixepoch(coalesce(heartbeat_at, \
+             created_at)) < unixepoch(?))"
+        ))
         .bind(RunStatus::Orphaned)
         .bind(error)
         .bind(now)
@@ -682,31 +922,36 @@ impl Database for SqliteDatabase {
     }
 
     async fn create_task(&self, task: NewTask<'_>) -> Result<Task> {
-        // The upsert makes this idempotent: a task row is created by whichever
-        // event observes the task first, and any later creation leaves the row
-        // and its status untouched. Only the engine's announcement carries the
-        // call id and attempt number, so a conflicting insert fills in a
-        // missing call id and raises the attempt number to the larger of the
-        // two rather than discarding them.
-        let task: Task = sqlx::query_as(
-            "insert into tasks (name, run_id, status, call_id, attempt, created_at) select ?, \
-             r.id, ?, ?, ?, ? from runs r where r.uuid = ? on conflict(\"name\") do update set \
-             call_id = coalesce(tasks.call_id, excluded.call_id), attempt = max(tasks.attempt, \
-             excluded.attempt) returning name, (select uuid from runs where id = run_id) as \
-             run_uuid, status, exit_status, error, call_id, attempt, \"constraints\", \
-             retry_cause, utilization, submitted_at, external_id, created_at, started_at, \
-             completed_at",
-        )
+        let created: Option<Task> = sqlx::query_as(create_task_sql!(
+            " returning name, (select uuid from runs where id = run_id) as run_uuid, status, \
+             exit_status, error, call_id, attempt, \"constraints\", retry_cause, utilization, \
+             submitted_at, external_id, created_at, started_at, completed_at"
+        ))
         .bind(task.name)
         .bind(task.status)
         .bind(task.call_id)
         .bind(task.attempt)
         .bind(task.created_at)
         .bind(task.run_id.to_string())
-        .fetch_one(&self.pool)
+        .bind(task.status)
+        .bind(task.name)
+        .fetch_optional(&self.pool)
         .await?;
 
-        Ok(task)
+        if let Some(created) = created {
+            return Ok(created);
+        }
+
+        // Runs never leave a terminal status, so the run rejected above is
+        // still finished.
+        match read_run_status(&self.pool, task.run_id).await {
+            Ok(status) => Err(DatabaseError::RunFinished {
+                id: task.run_id,
+                status,
+            }),
+            Err(DatabaseError::NotFound(_)) => Err(sqlx::Error::RowNotFound.into()),
+            Err(e) => Err(e),
+        }
     }
 
     async fn update_task_constraints(&self, name: &str, constraints: &str) -> Result<bool> {
@@ -777,63 +1022,44 @@ impl Database for SqliteDatabase {
     }
 
     async fn update_task_localizing(&self, name: &str) -> Result<bool> {
-        let result = sqlx::query(
-            "update tasks
-             set status = ?
-             where name = ? and status = 'initializing'",
-        )
-        .bind(TaskStatus::Localizing)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_LOCALIZING)
+            .bind(TaskStatus::Localizing)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
 
     async fn update_task_pending(&self, name: &str, submitted_at: DateTime<Utc>) -> Result<bool> {
-        // `coalesce` keeps the first observed submission time if the update
-        // is ever repeated.
-        let result = sqlx::query(
-            "update tasks
-             set status = ?, submitted_at = coalesce(submitted_at, ?)
-             where name = ? and status in ('initializing', 'localizing', 'pending')",
-        )
-        .bind(TaskStatus::Pending)
-        .bind(submitted_at)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_PENDING)
+            .bind(TaskStatus::Pending)
+            .bind(submitted_at)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
 
     async fn update_task_cached(&self, name: &str, completed_at: DateTime<Utc>) -> Result<bool> {
-        let result = sqlx::query(
-            "update tasks
-             set status = ?, completed_at = ?
-             where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-             'cached')",
-        )
-        .bind(TaskStatus::Cached)
-        .bind(completed_at)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_FINISHED)
+            .bind(TaskStatus::Cached)
+            .bind(completed_at)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
 
     async fn update_task_started(&self, name: &str, started_at: DateTime<Utc>) -> Result<bool> {
-        let result = sqlx::query(
-            "update tasks
-             set status = ?, started_at = ?
-             where name = ? and status in ('initializing', 'localizing', 'pending')",
-        )
-        .bind(TaskStatus::Running)
-        .bind(started_at)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_STARTED)
+            .bind(TaskStatus::Running)
+            .bind(started_at)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -844,18 +1070,13 @@ impl Database for SqliteDatabase {
         exit_status: Option<i32>,
         completed_at: DateTime<Utc>,
     ) -> Result<bool> {
-        let result = sqlx::query(
-            "update tasks
-             set status = ?, exit_status = ?, completed_at = ?
-             where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-             'cached')",
-        )
-        .bind(TaskStatus::Completed)
-        .bind(exit_status)
-        .bind(completed_at)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_COMPLETED)
+            .bind(TaskStatus::Completed)
+            .bind(exit_status)
+            .bind(completed_at)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -866,50 +1087,35 @@ impl Database for SqliteDatabase {
         error: &str,
         completed_at: DateTime<Utc>,
     ) -> Result<bool> {
-        let result = sqlx::query(
-            "update tasks
-             set status = ?, error = ?, completed_at = ?
-             where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-             'cached')",
-        )
-        .bind(TaskStatus::Failed)
-        .bind(error)
-        .bind(completed_at)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_FAILED)
+            .bind(TaskStatus::Failed)
+            .bind(error)
+            .bind(completed_at)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
 
     async fn update_task_canceled(&self, name: &str, completed_at: DateTime<Utc>) -> Result<bool> {
-        let result = sqlx::query(
-            "update tasks
-             set status = ?, completed_at = ?
-             where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-             'cached')",
-        )
-        .bind(TaskStatus::Canceled)
-        .bind(completed_at)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_FINISHED)
+            .bind(TaskStatus::Canceled)
+            .bind(completed_at)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
 
     async fn update_task_preempted(&self, name: &str, completed_at: DateTime<Utc>) -> Result<bool> {
-        let result = sqlx::query(
-            "update tasks
-             set status = ?, completed_at = ?
-             where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-             'cached')",
-        )
-        .bind(TaskStatus::Preempted)
-        .bind(completed_at)
-        .bind(name)
-        .execute(&self.pool)
-        .await?;
+        let result = sqlx::query(TASK_FINISHED)
+            .bind(TaskStatus::Preempted)
+            .bind(completed_at)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -1113,9 +1319,11 @@ impl Database for SqliteDatabase {
 
 /// Applies a single buffered task write using the given executor.
 ///
-/// Generic over the executor so the exact same statements run whether
-/// applying one write directly against the pool or applying many as part of
-/// an open transaction (see [`SqliteDatabase::apply_task_writes`]).
+/// Shares its statements with the corresponding per-operation trait methods,
+/// so buffered and direct writes enforce the same lifecycle. Writes the
+/// lifecycle rejects are skipped rather than failing the batch, including the
+/// creation of an unfinished task under a finished run and, since such a task
+/// does not exist, its logs.
 ///
 /// Unlike the corresponding per-operation trait methods, task creation here
 /// does not `returning` the created row. `TaskMonitorSvc` tracks the state it
@@ -1125,7 +1333,7 @@ async fn apply_task_write<'e, E>(executor: E, write: &TaskWrite) -> Result<()>
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    match write {
+    let query = match write {
         TaskWrite::Create {
             name,
             run_id,
@@ -1133,193 +1341,98 @@ where
             call_id,
             attempt,
             created_at,
-        } => {
-            sqlx::query(
-                "insert into tasks (name, run_id, status, call_id, attempt, created_at) select ?, \
-                 r.id, ?, ?, ?, ? from runs r where r.uuid = ? on conflict(\"name\") do update \
-                 set call_id = coalesce(tasks.call_id, excluded.call_id), attempt = \
-                 max(tasks.attempt, excluded.attempt)",
-            )
+        } => sqlx::query(create_task_sql!())
             .bind(name)
             .bind(*status)
             .bind(call_id.as_deref())
             .bind(*attempt)
             .bind(*created_at)
             .bind(run_id.to_string())
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Localizing { name } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?
-                 where name = ? and status = 'initializing'",
-            )
+            .bind(*status)
+            .bind(name),
+        TaskWrite::Localizing { name } => sqlx::query(TASK_LOCALIZING)
             .bind(TaskStatus::Localizing)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Constraints { name, constraints } => {
-            sqlx::query(
-                "update tasks
-                 set \"constraints\" = ?
-                 where name = ?",
-            )
-            .bind(constraints)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::RetryCause { name, cause } => {
-            sqlx::query(
-                "update tasks
-                 set retry_cause = ?
-                 where name = ?",
-            )
-            .bind(cause)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::ExternalId { name, external_id } => {
-            sqlx::query(
-                "update tasks
-                 set external_id = ?
-                 where name = ?",
-            )
-            .bind(external_id)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Utilization { name, patch } => {
-            sqlx::query(
-                "update tasks
-                 set utilization = json_patch(coalesce(utilization, '{}'), ?)
-                 where name = ?",
-            )
-            .bind(patch)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Pending { name, submitted_at } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?, submitted_at = coalesce(submitted_at, ?)
-                 where name = ? and status in ('initializing', 'localizing', 'pending')",
-            )
+            .bind(name),
+        TaskWrite::Constraints { name, constraints } => sqlx::query(
+            "update tasks
+             set \"constraints\" = ?
+             where name = ?",
+        )
+        .bind(constraints)
+        .bind(name),
+        TaskWrite::RetryCause { name, cause } => sqlx::query(
+            "update tasks
+             set retry_cause = ?
+             where name = ?",
+        )
+        .bind(cause)
+        .bind(name),
+        TaskWrite::ExternalId { name, external_id } => sqlx::query(
+            "update tasks
+             set external_id = ?
+             where name = ?",
+        )
+        .bind(external_id)
+        .bind(name),
+        TaskWrite::Utilization { name, patch } => sqlx::query(
+            "update tasks
+             set utilization = json_patch(coalesce(utilization, '{}'), ?)
+             where name = ?",
+        )
+        .bind(patch)
+        .bind(name),
+        TaskWrite::Pending { name, submitted_at } => sqlx::query(TASK_PENDING)
             .bind(TaskStatus::Pending)
-            .bind(submitted_at)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Cached { name, completed_at } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?, completed_at = ?
-                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-                 'cached')",
-            )
+            .bind(*submitted_at)
+            .bind(name),
+        TaskWrite::Cached { name, completed_at } => sqlx::query(TASK_FINISHED)
             .bind(TaskStatus::Cached)
-            .bind(completed_at)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Started { name, started_at } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?, started_at = ?
-                 where name = ? and status in ('initializing', 'localizing', 'pending')",
-            )
+            .bind(*completed_at)
+            .bind(name),
+        TaskWrite::Started { name, started_at } => sqlx::query(TASK_STARTED)
             .bind(TaskStatus::Running)
-            .bind(started_at)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
+            .bind(*started_at)
+            .bind(name),
         TaskWrite::Completed {
             name,
             exit_status,
             completed_at,
-        } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?, exit_status = ?, completed_at = ?
-                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-                 'cached')",
-            )
+        } => sqlx::query(TASK_COMPLETED)
             .bind(TaskStatus::Completed)
-            .bind(exit_status)
-            .bind(completed_at)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
+            .bind(*exit_status)
+            .bind(*completed_at)
+            .bind(name),
         TaskWrite::Failed {
             name,
             error,
             completed_at,
-        } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?, error = ?, completed_at = ?
-                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-                 'cached')",
-            )
+        } => sqlx::query(TASK_FAILED)
             .bind(TaskStatus::Failed)
             .bind(error)
-            .bind(completed_at)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Canceled { name, completed_at } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?, completed_at = ?
-                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-                 'cached')",
-            )
+            .bind(*completed_at)
+            .bind(name),
+        TaskWrite::Canceled { name, completed_at } => sqlx::query(TASK_FINISHED)
             .bind(TaskStatus::Canceled)
-            .bind(completed_at)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
-        TaskWrite::Preempted { name, completed_at } => {
-            sqlx::query(
-                "update tasks
-                 set status = ?, completed_at = ?
-                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
-                 'cached')",
-            )
+            .bind(*completed_at)
+            .bind(name),
+        TaskWrite::Preempted { name, completed_at } => sqlx::query(TASK_FINISHED)
             .bind(TaskStatus::Preempted)
-            .bind(completed_at)
-            .bind(name)
-            .execute(executor)
-            .await?;
-        }
+            .bind(*completed_at)
+            .bind(name),
         TaskWrite::Log {
             name,
             source,
             chunk,
-        } => {
-            sqlx::query(
-                "insert into task_logs (task_name, source, chunk)
-                 values (?, ?, ?)",
-            )
-            .bind(name)
-            .bind(*source)
-            .bind(chunk.as_slice())
-            .execute(executor)
-            .await?;
-        }
-    }
+        } => sqlx::query(
+            "insert into task_logs (task_name, source, chunk) select name, ?, ? from tasks where \
+             name = ?",
+        )
+        .bind(*source)
+        .bind(chunk.as_slice())
+        .bind(name),
+    };
 
+    query.execute(executor).await?;
     Ok(())
 }
 
@@ -3215,6 +3328,9 @@ mod tests {
         )
         .await
         .expect("failed to create run");
+        db.start_run(completed_id, now)
+            .await
+            .expect("failed to start run");
         db.complete_run(completed_id, now)
             .await
             .expect("failed to complete run");
@@ -3505,5 +3621,624 @@ mod tests {
             .await
             .expect("failed to mark orphaned runs");
         assert_eq!(count, 0);
+    }
+
+    /// Every run status.
+    const RUN_STATUSES: [RunStatus; 8] = [
+        RunStatus::Queued,
+        RunStatus::Analyzing,
+        RunStatus::Running,
+        RunStatus::Canceling,
+        RunStatus::Completed,
+        RunStatus::Failed,
+        RunStatus::Canceled,
+        RunStatus::Orphaned,
+    ];
+
+    /// Every task status.
+    const TASK_STATUSES: [TaskStatus; 10] = [
+        TaskStatus::Initializing,
+        TaskStatus::Localizing,
+        TaskStatus::Pending,
+        TaskStatus::Running,
+        TaskStatus::Completed,
+        TaskStatus::Failed,
+        TaskStatus::Canceled,
+        TaskStatus::Preempted,
+        TaskStatus::Orphaned,
+        TaskStatus::Cached,
+    ];
+
+    /// Returns whether a run may move from `from` to `to`, per the table on
+    /// [`RunStatus`].
+    fn run_transition_allowed(from: RunStatus, to: RunStatus) -> bool {
+        use RunStatus::*;
+        match (from, to) {
+            (Completed | Failed | Canceled | Orphaned, _) => false,
+            (_, Queued) => from == Queued,
+            (_, Analyzing) => matches!(from, Queued | Analyzing),
+            (_, Running) => matches!(from, Queued | Analyzing | Running),
+            (_, Completed) => matches!(from, Running | Canceling),
+            (_, Canceling | Failed | Canceled | Orphaned) => true,
+        }
+    }
+
+    /// Creates a session, heartbeated at `heartbeat`.
+    async fn seed_session(db: &SqliteDatabase, heartbeat: DateTime<Utc>) -> Uuid {
+        let id = Uuid::new_v4();
+        db.create_session(id, SprocketCommand::Server, "test-user")
+            .await
+            .expect("failed to create session");
+        db.heartbeat_session(id, heartbeat)
+            .await
+            .expect("failed to heartbeat session");
+        id
+    }
+
+    /// Creates a run in `status` with one task named `{run}-{status}` in each
+    /// of `tasks`.
+    ///
+    /// Statuses are written directly, bypassing the lifecycle, to build
+    /// fixtures in any state.
+    async fn seed_run(
+        db: &SqliteDatabase,
+        session: Uuid,
+        status: RunStatus,
+        tasks: &[TaskStatus],
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        db.create_run(id, session, "seeded", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+        for task in tasks {
+            let name = format!("{id}-{task}");
+            db.create_task(NewTask::from_backend_event(&name, id, *task))
+                .await
+                .expect("failed to create task");
+        }
+        sqlx::query("update runs set status = ? where uuid = ?")
+            .bind(status)
+            .bind(id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("failed to set run status");
+        id
+    }
+
+    /// Returns a run's status.
+    async fn run_status(db: &SqliteDatabase, id: Uuid) -> RunStatus {
+        db.get_run(id)
+            .await
+            .expect("failed to get run")
+            .expect("run should exist")
+            .status
+    }
+
+    #[sqlx::test]
+    async fn upgrade_repairs_only_unfinished_attempts_of_finished_runs(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool.clone()).await.unwrap();
+        let session = seed_session(&db, Utc::now()).await;
+        let mut runs = Vec::new();
+        for status in RUN_STATUSES {
+            runs.push((status, seed_run(&db, session, status, &TASK_STATUSES).await));
+        }
+        // Reopen with the repair migration pending, as on an older database.
+        sqlx::query("delete from _sqlx_migrations where version = 20261212000000")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let db = SqliteDatabase::from_pool(pool).await.unwrap();
+        for (status, id) in runs {
+            assert_eq!(run_status(&db, id).await, status);
+            for original in TASK_STATUSES {
+                let task = db.get_task(&format!("{id}-{original}")).await.unwrap();
+                if status.is_terminal() && !original.is_terminal() {
+                    assert_eq!(task.status, TaskStatus::Orphaned);
+                    assert!(task.completed_at.is_some());
+                } else {
+                    assert_eq!(task.status, original);
+                }
+            }
+        }
+    }
+
+    #[sqlx::test]
+    async fn run_status_only_moves_forward(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let session = seed_session(&db, Utc::now()).await;
+
+        for from in RUN_STATUSES {
+            for to in RUN_STATUSES {
+                let id = seed_run(&db, session, from, &[]).await;
+                let result = db.update_run_status(id, to).await;
+                if run_transition_allowed(from, to) || (from.is_terminal() && from == to) {
+                    result.unwrap_or_else(|e| panic!("{from} -> {to} failed: {e}"));
+                    assert_eq!(run_status(&db, id).await, to, "{from} -> {to}");
+                } else {
+                    let error = result.expect_err("invalid transition should fail");
+                    assert!(
+                        matches!(
+                            error,
+                            DatabaseError::InvalidRunTransition { id: e, from: f, to: t }
+                                if e == id && f == from && t == to
+                        ),
+                        "{from} -> {to}: {error}"
+                    );
+                    assert_eq!(run_status(&db, id).await, from, "{from} -> {to}");
+                }
+            }
+        }
+
+        let missing = db
+            .update_run_status(Uuid::new_v4(), RunStatus::Running)
+            .await
+            .expect_err("a missing run should not update");
+        assert!(matches!(missing, DatabaseError::NotFound(_)));
+    }
+
+    #[sqlx::test]
+    async fn start_run_never_regresses_a_run(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let session = seed_session(&db, Utc::now()).await;
+        let started_at = Utc::now();
+
+        // A cancellation requested before the executor starts the run is kept.
+        let canceling = seed_run(&db, session, RunStatus::Canceling, &[]).await;
+        db.start_run(canceling, started_at)
+            .await
+            .expect("failed to start run");
+        let run = db.get_run(canceling).await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Canceling);
+        assert_eq!(run.started_at, Some(started_at));
+
+        // A repeated start keeps the first start time.
+        let queued = seed_run(&db, session, RunStatus::Queued, &[]).await;
+        db.start_run(queued, started_at)
+            .await
+            .expect("failed to start run");
+        db.start_run(queued, started_at + chrono::Duration::seconds(1))
+            .await
+            .expect("failed to restart run");
+        let run = db.get_run(queued).await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Running);
+        assert_eq!(run.started_at, Some(started_at));
+
+        for status in RUN_STATUSES.into_iter().filter(|s| s.is_terminal()) {
+            let id = seed_run(&db, session, status, &[]).await;
+            let error = db
+                .start_run(id, started_at)
+                .await
+                .expect_err("a finished run should not start");
+            assert!(matches!(
+                error,
+                DatabaseError::InvalidRunTransition { from, to: RunStatus::Running, .. }
+                    if from == status
+            ));
+            let run = db.get_run(id).await.unwrap().unwrap();
+            assert_eq!(run.status, status);
+            assert_eq!(run.started_at, None);
+        }
+
+        let missing = db
+            .start_run(Uuid::new_v4(), started_at)
+            .await
+            .expect_err("a missing run should not start");
+        assert!(matches!(missing, DatabaseError::NotFound(_)));
+    }
+
+    #[sqlx::test]
+    async fn finished_runs_keep_their_outcome(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let session = seed_session(&db, Utc::now()).await;
+        let completed_at = Utc::now();
+        let later = completed_at + chrono::Duration::seconds(1);
+
+        let id = seed_run(&db, session, RunStatus::Running, &[]).await;
+        db.fail_run(id, "first", completed_at)
+            .await
+            .expect("failed to fail run");
+
+        // A duplicate failure succeeds but keeps the first error and time.
+        db.fail_run(id, "second", later)
+            .await
+            .expect("a repeated failure should succeed");
+
+        for error in [
+            db.cancel_run(id, later).await.unwrap_err(),
+            db.complete_run(id, later).await.unwrap_err(),
+            db.complete_run_with_outputs(id, later, "{}")
+                .await
+                .unwrap_err(),
+            db.update_run_status(id, RunStatus::Canceling)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    DatabaseError::InvalidRunTransition {
+                        from: RunStatus::Failed,
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+        }
+
+        for error in [
+            db.update_run_outputs(id, "{}").await.unwrap_err(),
+            db.update_run_error(id, "late").await.unwrap_err(),
+            db.update_run_started_at(id, Some(later)).await.unwrap_err(),
+            db.update_run_completed_at(id, Some(later))
+                .await
+                .unwrap_err(),
+            db.update_run_completed_at(id, None).await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    DatabaseError::RunFinished { id: e, status: RunStatus::Failed } if e == id
+                ),
+                "{error}"
+            );
+        }
+        assert!(!db.mark_run_canceling(id).await.unwrap());
+
+        let run = db.get_run(id).await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Failed);
+        assert_eq!(run.error.as_deref(), Some("first"));
+        assert_eq!(run.outputs, None);
+        assert_eq!(run.started_at, None);
+        assert_eq!(run.completed_at, Some(completed_at));
+
+        // A stale completion of a run that was swept is not reported as a
+        // success.
+        let orphaned = seed_run(&db, session, RunStatus::Orphaned, &[]).await;
+        let error = db
+            .complete_run_with_outputs(orphaned, later, "{}")
+            .await
+            .expect_err("an orphaned run should not complete");
+        assert!(matches!(
+            error,
+            DatabaseError::InvalidRunTransition {
+                from: RunStatus::Orphaned,
+                to: RunStatus::Completed,
+                ..
+            }
+        ));
+
+        for error in [
+            db.fail_run(Uuid::new_v4(), "missing", later)
+                .await
+                .unwrap_err(),
+            db.update_run_outputs(Uuid::new_v4(), "{}")
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, DatabaseError::NotFound(_)), "{error}");
+        }
+    }
+
+    #[sqlx::test]
+    async fn runs_complete_only_after_their_tasks(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let session = seed_session(&db, Utc::now()).await;
+        let completed_at = Utc::now();
+
+        for status in [RunStatus::Running, RunStatus::Canceling] {
+            let id = seed_run(
+                &db,
+                session,
+                status,
+                &[TaskStatus::Running, TaskStatus::Completed],
+            )
+            .await;
+            let error = db
+                .complete_run_with_outputs(id, completed_at, "{}")
+                .await
+                .expect_err("a run with unfinished tasks should not complete");
+            assert!(matches!(
+                error,
+                DatabaseError::UnfinishedTasks { id: e, count: 1 } if e == id
+            ));
+            let run = db.get_run(id).await.unwrap().unwrap();
+            assert_eq!(run.status, status);
+            assert_eq!(run.outputs, None);
+
+            assert!(
+                db.update_task_completed(&format!("{id}-running"), Some(0), completed_at)
+                    .await
+                    .unwrap()
+            );
+            db.complete_run_with_outputs(id, completed_at, "{}")
+                .await
+                .expect("failed to complete run");
+            // A duplicate completion succeeds and keeps the first outputs.
+            db.complete_run_with_outputs(id, completed_at, r#"{"late":1}"#)
+                .await
+                .expect("a repeated completion should succeed");
+
+            let run = db.get_run(id).await.unwrap().unwrap();
+            assert_eq!(run.status, RunStatus::Completed);
+            assert_eq!(run.outputs.as_deref(), Some("{}"));
+            assert_eq!(run.completed_at, Some(completed_at));
+        }
+    }
+
+    #[sqlx::test]
+    async fn ending_a_run_closes_its_unfinished_tasks(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let session = seed_session(&db, Utc::now()).await;
+        let completed_at = Utc::now();
+
+        for (end, closed) in [
+            (RunStatus::Failed, TaskStatus::Canceled),
+            (RunStatus::Canceled, TaskStatus::Canceled),
+            (RunStatus::Orphaned, TaskStatus::Orphaned),
+        ] {
+            let id = seed_run(&db, session, RunStatus::Running, &TASK_STATUSES).await;
+            let result = match end {
+                RunStatus::Failed => db.fail_run(id, "failed", completed_at).await,
+                RunStatus::Canceled => db.cancel_run(id, completed_at).await,
+                _ => db.update_run_status(id, end).await,
+            };
+            result.expect("failed to end run");
+
+            assert_eq!(run_status(&db, id).await, end);
+            for status in TASK_STATUSES {
+                let task = db.get_task(&format!("{id}-{status}")).await.unwrap();
+                if status.is_terminal() {
+                    assert_eq!(task.status, status);
+                    assert_eq!(task.completed_at, None);
+                } else {
+                    assert_eq!(task.status, closed, "{end} with a {status} task");
+                    assert!(task.completed_at.is_some());
+                }
+            }
+        }
+    }
+
+    #[sqlx::test]
+    async fn finished_runs_gain_no_unfinished_tasks(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let session = seed_session(&db, Utc::now()).await;
+        let id = seed_run(&db, session, RunStatus::Running, &[TaskStatus::Running]).await;
+        let existing = format!("{id}-running");
+        db.cancel_run(id, Utc::now())
+            .await
+            .expect("failed to cancel run");
+
+        for status in TASK_STATUSES.into_iter().filter(|s| !s.is_terminal()) {
+            let error = db
+                .create_task(NewTask::from_backend_event("late", id, status))
+                .await
+                .expect_err("an unfinished task should not be created");
+            assert!(matches!(
+                error,
+                DatabaseError::RunFinished { id: e, status: RunStatus::Canceled } if e == id
+            ));
+        }
+
+        // A terminal attempt, such as a cache hit, does not reopen the run.
+        let cached = db
+            .create_task(NewTask::from_backend_event(
+                "cached",
+                id,
+                TaskStatus::Cached,
+            ))
+            .await
+            .expect("failed to create task");
+        assert_eq!(cached.status, TaskStatus::Cached);
+
+        // Late announcements of an existing attempt still merge its details.
+        let merged = db
+            .create_task(NewTask {
+                call_id: Some("call"),
+                attempt: 2,
+                ..NewTask::from_backend_event(&existing, id, TaskStatus::Initializing)
+            })
+            .await
+            .expect("failed to merge task");
+        assert_eq!(merged.status, TaskStatus::Canceled);
+        assert_eq!(merged.call_id.as_deref(), Some("call"));
+        assert_eq!(merged.attempt, 2);
+
+        let missing = db
+            .create_task(NewTask::from_backend_event(
+                "orphan",
+                Uuid::new_v4(),
+                TaskStatus::Initializing,
+            ))
+            .await
+            .expect_err("a task without a run should not be created");
+        assert!(matches!(
+            missing,
+            DatabaseError::Sqlx(sqlx::Error::RowNotFound)
+        ));
+
+        // Buffered writes skip the rejected creation and its follow-ups but
+        // still apply the rest of the batch.
+        db.apply_task_writes(vec![
+            TaskWrite::Create {
+                name: "late".to_string(),
+                run_id: id,
+                status: TaskStatus::Initializing,
+                call_id: None,
+                attempt: 0,
+                created_at: Utc::now(),
+            },
+            TaskWrite::Started {
+                name: "late".to_string(),
+                started_at: Utc::now(),
+            },
+            TaskWrite::Log {
+                name: "late".to_string(),
+                source: LogSource::Stdout,
+                chunk: b"late".to_vec(),
+            },
+            TaskWrite::RetryCause {
+                name: existing.clone(),
+                cause: "preempted".to_string(),
+            },
+        ])
+        .await
+        .expect("failed to apply writes");
+
+        assert!(matches!(
+            db.get_task("late").await,
+            Err(DatabaseError::NotFound(_))
+        ));
+        assert_eq!(db.count_task_logs("late", None).await.unwrap(), 0);
+        let task = db.get_task(&existing).await.unwrap();
+        assert_eq!(task.retry_cause.as_deref(), Some("preempted"));
+        assert_eq!(
+            db.count_tasks(Some(id), None).await.unwrap(),
+            2,
+            "only the existing and cached attempts"
+        );
+    }
+
+    #[sqlx::test]
+    async fn late_task_writes_keep_the_outcome(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let session = seed_session(&db, Utc::now()).await;
+        let id = seed_run(&db, session, RunStatus::Running, &TASK_STATUSES).await;
+        let now = Utc::now();
+
+        for status in TASK_STATUSES.into_iter().filter(|s| s.is_terminal()) {
+            let name = format!("{id}-{status}");
+            assert!(!db.update_task_localizing(&name).await.unwrap());
+            assert!(!db.update_task_pending(&name, now).await.unwrap());
+            assert!(!db.update_task_started(&name, now).await.unwrap());
+            assert!(!db.update_task_completed(&name, Some(0), now).await.unwrap());
+            assert!(!db.update_task_failed(&name, "late", now).await.unwrap());
+            assert!(!db.update_task_canceled(&name, now).await.unwrap());
+            assert!(!db.update_task_preempted(&name, now).await.unwrap());
+            assert!(!db.update_task_cached(&name, now).await.unwrap());
+            db.apply_task_writes(vec![
+                TaskWrite::Started {
+                    name: name.clone(),
+                    started_at: now,
+                },
+                TaskWrite::Completed {
+                    name: name.clone(),
+                    exit_status: Some(0),
+                    completed_at: now,
+                },
+                TaskWrite::Failed {
+                    name: name.clone(),
+                    error: "late".to_string(),
+                    completed_at: now,
+                },
+                TaskWrite::Log {
+                    name: name.clone(),
+                    source: LogSource::Stderr,
+                    chunk: b"late".to_vec(),
+                },
+            ])
+            .await
+            .expect("failed to apply writes");
+
+            // Metadata that arrives after the outcome is still recorded.
+            assert!(db.update_task_retry_cause(&name, "late").await.unwrap());
+            assert!(db.update_task_constraints(&name, "{}").await.unwrap());
+            assert!(db.update_task_external_id(&name, "job").await.unwrap());
+            assert!(
+                db.update_task_utilization(&name, r#"{"cpu":1}"#)
+                    .await
+                    .unwrap()
+            );
+
+            let task = db.get_task(&name).await.unwrap();
+            assert_eq!(task.status, status);
+            assert_eq!(task.exit_status, None);
+            assert_eq!(task.error, None);
+            assert_eq!(task.started_at, None);
+            assert_eq!(task.completed_at, None);
+            assert_eq!(task.retry_cause.as_deref(), Some("late"));
+            assert_eq!(db.count_task_logs(&name, None).await.unwrap(), 1);
+        }
+    }
+
+    #[sqlx::test]
+    async fn sweep_orphans_every_unfinished_status(pool: SqlitePool) {
+        /// How long a session may go unheartbeated before it is stale.
+        const TIMEOUT: Duration = Duration::from_secs(300);
+
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+        let now = Utc::now();
+        let stale = seed_session(&db, now - chrono::Duration::minutes(10)).await;
+        let live = seed_session(&db, now).await;
+
+        let mut runs = Vec::new();
+        for session in [stale, live] {
+            for status in RUN_STATUSES {
+                let id = seed_run(&db, session, status, &TASK_STATUSES).await;
+                runs.push((session == stale, status, id));
+            }
+        }
+
+        let swept = db
+            .mark_orphaned_runs("stale", TIMEOUT, now)
+            .await
+            .expect("failed to sweep");
+        assert_eq!(swept, 4);
+
+        for (stale, status, id) in &runs {
+            let orphaned = *stale && !status.is_terminal();
+            let run = db.get_run(*id).await.unwrap().unwrap();
+            if orphaned {
+                assert_eq!(run.status, RunStatus::Orphaned);
+                assert_eq!(run.error.as_deref(), Some("stale"));
+            } else {
+                assert_eq!(run.status, *status);
+                assert_eq!(run.error, None);
+            }
+
+            for task_status in TASK_STATUSES {
+                let task = db.get_task(&format!("{id}-{task_status}")).await.unwrap();
+                if orphaned && !task_status.is_terminal() {
+                    assert_eq!(task.status, TaskStatus::Orphaned);
+                    assert_eq!(task.error.as_deref(), Some("stale"));
+                } else {
+                    assert_eq!(task.status, task_status, "{status} run, {task_status} task");
+                    assert_eq!(task.error, None);
+                }
+            }
+        }
+
+        // Repeated sweeps change nothing.
+        for _ in 0..2 {
+            assert_eq!(
+                db.mark_orphaned_runs("again", TIMEOUT, now)
+                    .await
+                    .expect("failed to sweep"),
+                0
+            );
+        }
+        assert_eq!(
+            db.count_tasks(None, Some(TaskStatus::Orphaned))
+                .await
+                .unwrap(),
+            // The four swept runs' unfinished tasks plus one seeded `orphaned`
+            // task per run.
+            4 * 4 + runs.len() as i64
+        );
     }
 }

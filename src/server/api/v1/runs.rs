@@ -335,14 +335,16 @@ pub async fn list_runs(
 /// ## Slow Failure Mode (default)
 ///
 /// The first call transitions the run to `Canceling` status, allowing currently
-/// executing tasks to complete before stopping the workflow. A second call to
-/// this endpoint will force immediate cancellation, transitioning the run to
-/// `Canceled` status and halting all executing tasks.
+/// executing tasks to complete before stopping the workflow. A second call
+/// signals all executing tasks to stop immediately.
 ///
 /// ## Fast Failure Mode
 ///
-/// A single call immediately transitions the run to `Canceled` status and halts
-/// all executing tasks without waiting for them to complete.
+/// A single call signals all executing tasks to stop immediately.
+///
+/// In either mode, the run stays `Canceling` until the executor records the
+/// final task outcomes. A run that finishes normally during slow cancellation
+/// can still reach `Completed`.
 #[utoipa::path(
     post,
     path = super::paths::CANCEL_RUN,
@@ -350,7 +352,7 @@ pub async fn list_runs(
         ("id" = String, Path, description = "Run ID")
     ),
     responses(
-        (status = 200, description = "Run cancelled", body = CancelRunResponse),
+        (status = 200, description = "Cancellation requested", body = CancelRunResponse),
         (status = 404, description = "Run not found"),
         (status = 409, description = "Run cannot be cancelled"),
     ),

@@ -142,12 +142,7 @@ async fn poll_for_completion(
     poll_for_run(
         db,
         run_id,
-        |run| {
-            matches!(
-                run.status,
-                RunStatus::Completed | RunStatus::Failed | RunStatus::Canceled
-            ) && run.completed_at.is_some()
-        },
+        |run| run.status.is_terminal() && run.completed_at.is_some(),
         timeout_secs,
         "run did not complete",
     )
@@ -808,8 +803,6 @@ task final_task {
     assert_eq!(cancel_response.status(), StatusCode::OK);
 
     // The run should be canceled because the workflow could not fully complete.
-    // Use `poll_for_completion` rather than `poll_for_status` to avoid a race
-    // where the status is updated to `Canceled` before `completed_at` is set.
     let status = poll_for_completion(&db, run_uuid, 30)
         .await
         .expect("run should reach a terminal status after lazy cancellation");
@@ -952,8 +945,7 @@ task sleep_task {
         .await
         .expect("sleep_task should be running");
 
-    // With fast failure mode, single cancel request should go straight to
-    // Cancelled
+    // In fast mode a single request stops the executing task.
     let cancel_response = app
         .clone()
         .oneshot(
@@ -977,6 +969,16 @@ task sleep_task {
     assert!(run.started_at.is_some());
     assert!(run.completed_at.is_some());
     assert!(run.outputs.is_none());
+
+    let tasks = db
+        .list_tasks(Some(run.uuid), None, None, None)
+        .await
+        .unwrap();
+    assert!(!tasks.records.is_empty());
+    for task in tasks.records {
+        assert!(task.status.is_terminal());
+        assert!(task.completed_at.unwrap() <= run.completed_at.unwrap());
+    }
 }
 
 #[sqlx::test]

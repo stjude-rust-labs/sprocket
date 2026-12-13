@@ -35,6 +35,7 @@ use crate::system::v1::db::LogSource;
 use crate::system::v1::db::RunStatus;
 use crate::system::v1::db::SprocketCommand;
 use crate::system::v1::db::TaskStatus;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::exec::ConfigError;
 use crate::system::v1::exec::JsonObject;
 use crate::system::v1::exec::RunnableExecutor;
@@ -516,7 +517,7 @@ impl RunManagerSvc {
             let _permit = tokio::select! {
                 biased;
                 _ = canceled.cancelled() => {
-                    if let Err(e) = db.cancel_run(run_id, Utc::now()).await {
+                    if let Err(e) = retry_on_lock(|| db.cancel_run(run_id, Utc::now())).await {
                         error!(error = %e, "failed to record canceled queued run");
                     }
                     runs.lock().await.remove(&run_id);
@@ -609,7 +610,8 @@ pub enum CancelRunError {
     NotFound(Uuid),
     /// Invalid status for cancellation.
     #[error(
-        "only running, queued, or canceling runs can be canceled; run `{id}` has status `{status}`"
+        "only queued, analyzing, running, or canceling runs can be canceled; run `{id}` has \
+         status `{status}`"
     )]
     InvalidStatus {
         /// The run ID.
@@ -638,64 +640,22 @@ async fn cancel_run(
 ) -> Result<CancelRunResponse, CancelRunError> {
     let run = db.get_run(id).await?.ok_or(CancelRunError::NotFound(id))?;
 
-    if !matches!(
-        run.status,
-        RunStatus::Running | RunStatus::Analyzing | RunStatus::Queued | RunStatus::Canceling
-    ) {
+    if run.status.is_terminal() {
         return Err(CancelRunError::InvalidStatus {
             id,
             status: run.status,
         });
     }
 
-    let mut runs_guard = runs.lock().await;
-
-    if let Some(ctx) = runs_guard.get(&id) {
-        let state = ctx.cancel();
-
-        match state {
-            CancellationContextState::NotCanceled => {
-                unreachable!("calling `cancel()` should always transition to a canceled state")
-            }
-            // Getting a `Waiting` state means that we're in lazy
-            // cancellation mode. In this case, we should report to the
-            // database that we're in the process of canceling
-            // (`Canceling`), unless the run reached its outcome in the
-            // meantime: the run was already signaled above, and work that is
-            // not a task execution — a transfer, say — stops right away.
-            CancellationContextState::Waiting => {
-                let _ = db.mark_run_canceling(id).await?;
-            }
-            // If we we `Canceling` back from the call, that means the task
-            // is being actively canceled. As such, we can mark it as
-            // `Canceled` in the database.
-            CancellationContextState::Canceling => {
-                db.cancel_run(id, Utc::now()).await?;
-                // NOTE: when a run is actually canceled, remove it from the
-                // runs map, as it won't remove itself at the
-                // end of execution.
-                runs_guard.remove(&id);
-            }
-        }
-    } else if run.status == RunStatus::Canceling {
-        // The run is no longer in the active runs map but the DB status
-        // is still `Canceling`. This happens when the execution completes
-        // after a lazy cancellation (first cancel in slow mode) but
-        // before the second cancel arrives—the execution returns
-        // `Ok(None)` for the cancellation and removes itself from the
-        // map without updating the DB. Finalize the cancellation here.
-        db.cancel_run(id, Utc::now()).await?;
-    } else {
-        // `run.status` is `Running` or `Queued` but there is no tracking
-        // entry for it in this process. Every DB status transition for a
-        // run happens strictly before its entry is removed from `runs`
-        // (see `RunnableExecutor::execute`), so this can only mean the run
-        // was never submitted by this process in the first place: it was
-        // orphaned by a previous server instance. Report this explicitly
-        // instead of returning success for a cancellation that did
-        // nothing.
-        return Err(CancelRunError::Orphaned(id));
-    }
+    // Even a forceful cancel only signals the executor. It owns the final
+    // outcome and must drain the task monitor before publishing it.
+    let _ = runs
+        .lock()
+        .await
+        .get(&id)
+        .ok_or(CancelRunError::Orphaned(id))?
+        .cancel();
+    let _ = db.mark_run_canceling(id).await?;
 
     Ok(CancelRunResponse { id })
 }
@@ -884,6 +844,77 @@ mod tests {
         assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
     }
 
+    /// Executes a successful local command with the given WDL output section.
+    async fn run_local_task(
+        db: &Arc<dyn Database>,
+        session_id: Uuid,
+        output: &str,
+    ) -> crate::system::v1::db::Run {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("test.wdl");
+        std::fs::write(
+            &source,
+            format!("version 1.2\n\ntask test {{\n    command <<< true >>>\n    {output}\n}}\n"),
+        )
+        .unwrap();
+        let manager = test_manager(
+            local_config(temp.path(), FailureMode::Fast),
+            db.clone(),
+            CancellationContext::default(),
+        )
+        .await;
+        let response = manager
+            .submit_run(
+                session_id,
+                source.to_str().unwrap().to_string(),
+                Default::default(),
+                Some("test".into()),
+                None,
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), response.handle)
+            .await
+            .unwrap()
+            .unwrap();
+
+        db.get_run(response.id).await.unwrap().unwrap()
+    }
+
+    #[sqlx::test]
+    async fn successful_command_does_not_imply_successful_evaluation(pool: SqlitePool) {
+        let (db, session_id) = test_db(pool).await;
+        let run =
+            run_local_task(&db, session_id, r#"output { File result = "missing.txt" }"#).await;
+        let tasks = db
+            .list_tasks(Some(run.uuid), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(tasks.records.len(), 1);
+        assert_eq!(tasks.records[0].exit_status, Some(0));
+        assert_eq!(run.status, RunStatus::Failed);
+        assert!(run.error.unwrap().contains("missing.txt"));
+        assert!(run.outputs.is_none());
+    }
+
+    #[sqlx::test]
+    async fn failed_task_flush_prevents_run_success(pool: SqlitePool) {
+        let (db, session_id) = test_db(pool.clone()).await;
+        // Let evaluation succeed but reject even the monitor's last retry.
+        sqlx::query(
+            "create trigger reject_task before insert on tasks
+             begin select raise(abort, 'task write rejected'); end",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let run = run_local_task(&db, session_id, "").await;
+        assert_eq!(run.status, RunStatus::Failed);
+        assert!(run.error.unwrap().contains("failed to persist task events"));
+        assert!(run.completed_at.is_some());
+        assert!(run.outputs.is_none());
+    }
+
     #[sqlx::test]
     async fn read_compatibility_helpers_preserve_not_found_errors(pool: SqlitePool) {
         let db: Arc<dyn Database> = Arc::new(
@@ -930,27 +961,19 @@ mod tests {
         )
         .await
         .expect("failed to create run");
-        db.update_run_status(run_id, RunStatus::Running)
-            .await
-            .expect("failed to update run status");
-
         // No in-memory tracking entry for this run — simulates a run left
         // behind by a server process that stopped reporting, which is what
         // `mark_orphaned_runs` sweeps.
         let runs: Arc<Mutex<HashMap<Uuid, CancellationContext>>> = Default::default();
 
-        let error = cancel_run(&db, &runs, run_id)
-            .await
-            .expect_err("cancel of an untracked run should error, not silently succeed");
-        assert!(matches!(error, CancelRunError::Orphaned(id) if id == run_id));
-
-        // Must be left completely alone: no silent status transition.
-        let run = db
-            .get_run(run_id)
-            .await
-            .expect("failed to get run")
-            .unwrap();
-        assert_eq!(run.status, RunStatus::Running);
+        for status in [RunStatus::Running, RunStatus::Canceling] {
+            db.update_run_status(run_id, status).await.unwrap();
+            let error = cancel_run(&db, &runs, run_id)
+                .await
+                .expect_err("cancel of an untracked run should error, not silently succeed");
+            assert!(matches!(error, CancelRunError::Orphaned(id) if id == run_id));
+            assert_eq!(db.get_run(run_id).await.unwrap().unwrap().status, status);
+        }
     }
 
     #[sqlx::test]
@@ -997,8 +1020,7 @@ mod tests {
         assert_eq!(run.status, RunStatus::Canceling);
         assert!(runs.lock().await.contains_key(&run_id));
 
-        // Second cancel: forceful/`Canceling` — marked `Canceled` and
-        // removed from the tracking map.
+        // Only the executor knows when the final task writes have committed.
         cancel_run(&db, &runs, run_id)
             .await
             .expect("second cancel should succeed");
@@ -1007,8 +1029,8 @@ mod tests {
             .await
             .expect("failed to get run")
             .unwrap();
-        assert_eq!(run.status, RunStatus::Canceled);
-        assert!(!runs.lock().await.contains_key(&run_id));
+        assert_eq!(run.status, RunStatus::Canceling);
+        assert!(runs.lock().await[&run_id].second().is_cancelled());
     }
 
     /// A WDL task that runs until canceled.
@@ -1108,13 +1130,7 @@ mod tests {
                     return;
                 }
                 let run = db.get_run(id).await.unwrap().unwrap();
-                if matches!(
-                    run.status,
-                    RunStatus::Completed
-                        | RunStatus::Failed
-                        | RunStatus::Canceled
-                        | RunStatus::Orphaned
-                ) {
+                if run.status.is_terminal() {
                     panic!(
                         "run ended `{}` before its task started: {:?}",
                         run.status, run.error
@@ -1145,13 +1161,7 @@ mod tests {
                 if run.status == status {
                     return;
                 }
-                if matches!(
-                    run.status,
-                    RunStatus::Completed
-                        | RunStatus::Failed
-                        | RunStatus::Canceled
-                        | RunStatus::Orphaned
-                ) {
+                if run.status.is_terminal() {
                     panic!(
                         "run ended `{}` before reaching `{status}`: {:?}",
                         run.status, run.error
@@ -1236,6 +1246,14 @@ mod tests {
 
         let run = db.get_run(response.id).await.unwrap().unwrap();
         assert_eq!(run.status, RunStatus::Canceled, "{:?}", run.error);
+        let tasks = db
+            .list_tasks(Some(response.id), None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(tasks.records.len(), 1);
+        let task = &tasks.records[0];
+        assert_eq!(task.status, TaskStatus::Canceled);
+        assert!(task.completed_at.unwrap() <= run.completed_at.unwrap());
     }
 
     #[sqlx::test]

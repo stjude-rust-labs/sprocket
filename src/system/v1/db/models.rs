@@ -13,6 +13,23 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 /// The status of a run.
+///
+/// A run is created `queued` and only moves forward:
+///
+/// | From | Allowed next statuses |
+/// | --- | --- |
+/// | `queued` | `analyzing`, `running`, `canceling`, `failed`, `canceled`, `orphaned` |
+/// | `analyzing` | `running`, `canceling`, `failed`, `canceled`, `orphaned` |
+/// | `running` | `canceling`, `completed`, `failed`, `canceled`, `orphaned` |
+/// | `canceling` | `completed`, `failed`, `canceled`, `orphaned` |
+/// | terminal | none |
+///
+/// A run completes only from `running` or `canceling` (slow cancellation lets
+/// running work finish), and only when none of its tasks are unfinished.
+/// Failing, canceling, or orphaning a run closes out its unfinished tasks in
+/// the same write, so a terminal run never has unfinished tasks. Repeating
+/// the write that produced a terminal status is a no-op that succeeds; any
+/// other write leaves the terminal outcome unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, SqlxType)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -44,6 +61,19 @@ pub enum RunStatus {
     /// because the workflow never reported an error; work already dispatched
     /// to an external backend may still be running.
     Orphaned,
+}
+
+impl RunStatus {
+    /// Returns `true` if the run has reached its final outcome.
+    ///
+    /// Adding a status requires updating the SQL status lists in
+    /// [`sqlite`](super::sqlite) to match.
+    pub fn is_terminal(self) -> bool {
+        match self {
+            Self::Queued | Self::Analyzing | Self::Running | Self::Canceling => false,
+            Self::Completed | Self::Failed | Self::Canceled | Self::Orphaned => true,
+        }
+    }
 }
 
 impl fmt::Display for RunStatus {
@@ -112,6 +142,22 @@ impl FromStr for SprocketCommand {
 }
 
 /// Task execution status.
+///
+/// Each row records one execution attempt; a retry creates a new row rather
+/// than reopening the previous one. An attempt only moves forward:
+///
+/// | From | Allowed next statuses |
+/// | --- | --- |
+/// | `initializing` | `localizing`, `pending`, `running`, any terminal status |
+/// | `localizing` | `pending`, `running`, any terminal status |
+/// | `pending` | `running`, any terminal status |
+/// | `running` | any terminal status |
+/// | terminal | none |
+///
+/// The first terminal status wins. Metadata that legitimately arrives late
+/// (constraints, retry cause, utilization, external ID, and logs) is still
+/// recorded on a terminal attempt. An unfinished attempt can only be created
+/// while its run is unfinished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema, SqlxType)]
 #[serde(rename_all = "lowercase")]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -130,7 +176,8 @@ pub enum TaskStatus {
     Localizing,
     /// Task is executing.
     Running,
-    /// Task completed successfully.
+    /// The backend finished executing the attempt. The WDL evaluator still
+    /// determines whether the exit status and outputs are acceptable.
     Completed,
     /// Task execution failed.
     Failed,
@@ -143,6 +190,24 @@ pub enum TaskStatus {
     /// Task execution was skipped because a previous result was reused from
     /// the call cache.
     Cached,
+}
+
+impl TaskStatus {
+    /// Returns `true` if the attempt has reached its final outcome.
+    ///
+    /// Adding a status requires updating the SQL status lists in
+    /// [`sqlite`](super::sqlite) to match.
+    pub fn is_terminal(self) -> bool {
+        match self {
+            Self::Initializing | Self::Localizing | Self::Pending | Self::Running => false,
+            Self::Completed
+            | Self::Failed
+            | Self::Canceled
+            | Self::Preempted
+            | Self::Orphaned
+            | Self::Cached => true,
+        }
+    }
 }
 
 impl fmt::Display for TaskStatus {
