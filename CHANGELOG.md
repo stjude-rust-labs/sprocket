@@ -10,6 +10,11 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Changed
+
+* `config default` now prints descriptions as comments above each configuration setting
+  ([#1516](https://github.com/stjude-rust-labs/sprocket/pull/1516)).
+
 ### Fixed
 
 * When a brace style command mixes tabs and spaces, the formatter keeps both braces.
