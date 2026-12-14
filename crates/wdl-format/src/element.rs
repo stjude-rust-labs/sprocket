@@ -3,9 +3,13 @@
 use std::iter::Peekable;
 
 use nonempty::NonEmpty;
+use wdl_ast::AstNode as _;
+use wdl_ast::AstToken;
 use wdl_ast::Element;
 use wdl_ast::Node;
+use wdl_ast::SupportedVersion;
 use wdl_ast::SyntaxTokenExt;
+use wdl_ast::VersionStatement;
 
 pub mod node;
 
@@ -53,12 +57,25 @@ pub struct FormatElement {
 
     /// Children as format elements.
     children: Option<NonEmpty<Box<FormatElement>>>,
+
+    /// Version of the document this element is from.
+    // TODO: first PR which implements version aware formatting should remove this expect
+    #[expect(dead_code)]
+    document_version: SupportedVersion,
 }
 
 impl FormatElement {
     /// Creates a new [`FormatElement`].
-    pub fn new(element: Element, children: Option<NonEmpty<Box<FormatElement>>>) -> Self {
-        Self { element, children }
+    pub fn new(
+        element: Element,
+        children: Option<NonEmpty<Box<FormatElement>>>,
+        document_version: SupportedVersion,
+    ) -> Self {
+        Self {
+            element,
+            children,
+            document_version,
+        }
     }
 
     /// Gets the inner element.
@@ -101,27 +118,42 @@ impl FormatElement {
 /// An extension trait for formatting [`Element`]s.
 pub trait AstElementFormatExt {
     /// Consumes `self` and returns the [`Element`] as a [`FormatElement`].
-    fn into_format_element(self) -> FormatElement;
+    fn into_format_element(self, fallback_version: Option<SupportedVersion>) -> FormatElement;
+}
+
+/// Find the supported version of the document containing an element.
+fn supported_version_of_element(element: &Element) -> Option<SupportedVersion> {
+    element
+        .inner()
+        .tree_top()
+        .descendants()
+        .find_map(VersionStatement::cast)
+        .map(|v| v.version().text().parse::<SupportedVersion>().ok())?
 }
 
 impl AstElementFormatExt for Element {
-    fn into_format_element(self) -> FormatElement
+    fn into_format_element(self, fallback_version: Option<SupportedVersion>) -> FormatElement
     where
         Self: Sized,
     {
+        let version =
+            supported_version_of_element(&self).unwrap_or(fallback_version.unwrap_or_default());
         let children = match &self {
-            Element::Node(node) => collate(node),
+            Element::Node(node) => collate(node, version),
             Element::Token(_) => None,
         };
 
-        FormatElement::new(self, children)
+        FormatElement::new(self, children, version)
     }
 }
 
 /// Collates the children of a particular node.
 ///
 /// This function ignores trivia.
-fn collate(node: &Node) -> Option<NonEmpty<Box<FormatElement>>> {
+fn collate(
+    node: &Node,
+    document_version: SupportedVersion,
+) -> Option<NonEmpty<Box<FormatElement>>> {
     let mut results = Vec::new();
     let stream = node.inner().children_with_tokens().filter_map(|syntax| {
         if syntax.kind().is_trivia() {
@@ -133,11 +165,15 @@ fn collate(node: &Node) -> Option<NonEmpty<Box<FormatElement>>> {
 
     for element in stream {
         let children = match element {
-            Element::Node(ref node) => collate(node),
+            Element::Node(ref node) => collate(node, document_version),
             Element::Token(_) => None,
         };
 
-        results.push(Box::new(FormatElement { element, children }));
+        results.push(Box::new(FormatElement {
+            element,
+            children,
+            document_version,
+        }));
     }
 
     if !results.is_empty() {
@@ -184,7 +220,7 @@ workflow bar # This is an inline comment on the workflow ident.
         assert!(diagnostics.is_empty());
         let document = document.ast().into_v1().unwrap();
 
-        let format_element = Node::Ast(document).into_format_element();
+        let format_element = Node::Ast(document).into_format_element(None);
         let mut children = format_element.children().unwrap();
 
         // Version statement.
@@ -289,7 +325,7 @@ task foo # This is an inline comment on the task ident.
         assert!(diagnostics.is_empty());
         let document = document.ast().into_v1().unwrap();
 
-        let format_element = Node::Ast(document).into_format_element();
+        let format_element = Node::Ast(document).into_format_element(None);
         fn inner(format_element: &crate::element::FormatElement) {
             let mut _children = format_element.children().unwrap();
         }
