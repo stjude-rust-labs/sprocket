@@ -3,6 +3,8 @@
 use std::fs;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use ::tes::v1::Client;
 use anyhow::Context;
@@ -256,6 +258,14 @@ impl TesBackend {
             ),
             Some(TesBackendAuthConfig::OAuth { config }) => {
                 let require_refresh = config.require_refresh;
+
+                // The authorizer keeps the prompt callback for its lifetime, so
+                // the pinned prompt is stored in a shared slot that is cleared
+                // once the initial authorization completes; any later prompt is
+                // only printed
+                let pinning = Arc::new(AtomicBool::new(true));
+                let pinned: Arc<Mutex<Option<Span>>> = Arc::default();
+
                 let authorizer = OAuthAuthorizer::new(
                     oauth::Config {
                         client_id: config.client_id.clone(),
@@ -270,13 +280,18 @@ impl TesBackend {
                         token: config.token.clone(),
                         scopes: config.scopes.clone(),
                     },
-                    |r| {
-                        indicatif_eprintln!(
-                            "TES backend authorization is required: visit {url} and enter code \
-                             `{code}`",
-                            url = r.verification_uri(),
-                            code = r.user_code().secret(),
-                        );
+                    {
+                        let pinning = pinning.clone();
+                        let pinned = pinned.clone();
+                        move |r| {
+                            if let Some(span) = show_oauth_prompt(
+                                r.verification_uri().as_str(),
+                                r.user_code().secret(),
+                                pinning.load(Ordering::Relaxed),
+                            ) {
+                                *pinned.lock().expect("failed to lock pinned prompt") = Some(span);
+                            }
+                        }
                     },
                 )
                 .on_reauthorization(move |e| {
@@ -289,7 +304,14 @@ impl TesBackend {
                     }
                     .boxed()
                 });
-                let can_refresh = authorizer.initialize().await?;
+                let result = authorizer.initialize().await;
+
+                // Unpin the prompt now that the initial authorization has
+                // completed, whether or not it succeeded
+                pinning.store(false, Ordering::Relaxed);
+                pinned.lock().expect("failed to lock pinned prompt").take();
+
+                let can_refresh = result?;
                 if require_refresh && !can_refresh {
                     bail!(
                         "TES backend initialization failed: an OAuth refresh token was not \
@@ -796,6 +818,85 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, false).is_none());
         });
+    }
+
+    /// Creates a TES backend configuration that uses OAuth authentication
+    /// against the given mock server, along with a mock for the server's
+    /// device authorization endpoint.
+    async fn oauth_config(server: &mut mockito::ServerGuard) -> (Arc<Config>, mockito::Mock) {
+        let address = server.url();
+        let device = server
+            .mock("POST", "/device")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{"device_code":"dc","user_code":"{PROMPT_CODE}","verification_uri":"{address}/activate","expires_in":600,"interval":1}}"#
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let config = toml_spanner::from_str::<Config>(&format!(
+            r#"
+backend = "tes"
+[backends.tes]
+type = "tes"
+service = "{address}"
+inputs = "{address}/inputs/"
+outputs = "{address}/outputs/"
+insecure = true
+[backends.tes.auth]
+type = "oauth"
+client_id = "sprocket"
+authorization = "{address}/device"
+token = "{address}/token"
+require_refresh = true
+"#
+        ))
+        .unwrap();
+
+        (Arc::new(config), device)
+    }
+
+    #[tokio::test]
+    async fn oauth_sign_in_initializes_backend() {
+        use std::time::Duration;
+
+        let mut server = mockito::Server::new_async().await;
+        let (config, device) = oauth_config(&mut server).await;
+        let token = server
+            .mock("POST", "/token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"access_token":"at","token_type":"Bearer","expires_in":3600,"refresh_token":"rt"}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let result = tokio::time::timeout(Duration::from_secs(30), TesBackend::new(config)).await;
+        assert!(result.unwrap().is_ok());
+        device.assert_async().await;
+        token.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn oauth_denied_sign_in_returns_error() {
+        use std::time::Duration;
+
+        let mut server = mockito::Server::new_async().await;
+        let (config, _device) = oauth_config(&mut server).await;
+        let _token = server
+            .mock("POST", "/token")
+            .with_status(400)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"error":"access_denied"}"#)
+            .create_async()
+            .await;
+
+        let result = tokio::time::timeout(Duration::from_secs(30), TesBackend::new(config)).await;
+        assert!(result.unwrap().is_err());
     }
 
     #[tokio::test]

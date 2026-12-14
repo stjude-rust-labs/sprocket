@@ -66,6 +66,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* Fixed the TES OAuth sign-in prompt scrolling off screen under log output; it now stays pinned
+  to the bottom of the terminal until sign-in finishes
+  ([#1440](https://github.com/stjude-rust-labs/sprocket/issues/1440)).
 * Fixed the LSF backend monitor to query by set of job identifiers rather than using a tag prefix
   ([#1487](https://github.com/stjude-rust-labs/sprocket/pull/1487)).
 * Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is
