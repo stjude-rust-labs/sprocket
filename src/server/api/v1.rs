@@ -151,7 +151,6 @@ pub async fn send_command<T, E>(
 ) -> Result<T, Error>
 where
     Error: From<E>,
-    E: std::error::Error,
 {
     let (tx, rx) = oneshot::channel();
 
@@ -166,7 +165,8 @@ where
             Err(Error::Internal)
         }
         Ok(Err(e)) => {
-            warn!("manager rejected command: {:#}", e);
+            // A rejection can echo a submitted URL, including its credentials.
+            warn!("manager rejected command");
             Err(Error::from(e))
         }
         Ok(Ok(response)) => Ok(response),

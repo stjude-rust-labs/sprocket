@@ -64,6 +64,10 @@ pub struct StartArgs {
     #[arg(long)]
     pub port: Option<u16>,
 
+    /// Allow the unauthenticated server to listen on non-loopback addresses.
+    #[arg(long)]
+    pub allow_non_loopback: bool,
+
     /// Database URL.
     #[arg(long)]
     pub database_url: Option<String>,
@@ -129,6 +133,7 @@ impl StartArgs {
 /// Starts the HTTP API server.
 async fn start(args: StartArgs, mut config: Config, output: CommandOutput) -> CommandResult<()> {
     let report_mode = config.common.report_mode;
+    let allow_non_loopback = args.allow_non_loopback;
     args.apply(&mut config);
     config
         .validate()
@@ -142,7 +147,7 @@ async fn start(args: StartArgs, mut config: Config, output: CommandOutput) -> Co
         .into());
     }
 
-    crate::server::run(config, report_mode, output)
+    crate::server::run(config, report_mode, output, allow_non_loopback)
         .await
         .map_err(Into::into)
 }

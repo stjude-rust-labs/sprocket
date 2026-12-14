@@ -1,18 +1,21 @@
 //! The API server for executing runs (WDL tasks and workflows).
 
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::bail;
 use axum::Router;
+use axum::extract::MatchedPath;
+use axum::extract::Request;
 use axum::http::HeaderValue;
 use tokio::net::TcpListener;
+use tokio::net::lookup_host;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower_http::LatencyUnit;
 use tower_http::cors::CorsLayer;
-use tower_http::trace::DefaultMakeSpan;
 use tower_http::trace::DefaultOnRequest;
 use tower_http::trace::DefaultOnResponse;
 use tower_http::trace::TraceLayer;
@@ -73,7 +76,20 @@ const DEFAULT_CHANNEL_BUFFER_SIZE: usize = 2048;
 #[bon::builder]
 pub fn create_router(state: AppState, cors_layer: CorsLayer) -> Router {
     let trace_layer = TraceLayer::new_for_http()
-        .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+        .make_span_with(|request: &Request| {
+            // Log the route template without user-supplied path or query
+            // values.
+            let route = request
+                .extensions()
+                .get::<MatchedPath>()
+                .map(MatchedPath::as_str);
+            tracing::info_span!(
+                "request",
+                method = %request.method(),
+                route,
+                version = ?request.version()
+            )
+        })
         .on_request(DefaultOnRequest::new().level(Level::INFO))
         .on_response(
             DefaultOnResponse::new()
@@ -167,12 +183,24 @@ async fn create_server_app(
     })
 }
 
-/// Run the server with a pre-defined listener.
+/// Run the server with a pre-bound loopback listener.
 ///
 /// # Errors
 ///
-/// Returns an error if the server fails to start.
+/// Returns an error if the listener is not on loopback or the server fails to
+/// start.
 pub async fn run_with_listener(
+    config: Config,
+    report_mode: Mode,
+    output: CommandOutput,
+    tcp_listener: TcpListener,
+) -> anyhow::Result<()> {
+    require_loopback(&[tcp_listener.local_addr()?])?;
+    run_listener(config, report_mode, output, tcp_listener).await
+}
+
+/// Runs the server with a listener whose bind address has been checked.
+async fn run_listener(
     config: Config,
     report_mode: Mode,
     output: CommandOutput,
@@ -312,18 +340,62 @@ async fn wait_for_runs(tx: &mpsc::Sender<RunManagerCmd>) {
     }
 }
 
-/// Run the server.
+/// Returns whether an address is on loopback, including IPv4-mapped loopback.
+fn is_loopback(addr: &SocketAddr) -> bool {
+    addr.ip().to_canonical().is_loopback()
+}
+
+/// Rejects the entire address set if any candidate is non-loopback.
+fn require_loopback(addrs: &[SocketAddr]) -> anyhow::Result<()> {
+    if let Some(addr) = addrs.iter().find(|addr| !is_loopback(addr)) {
+        bail!(
+            "refusing to listen on non-loopback address `{addr}`. The server has no \
+             authentication. Pass `--allow-non-loopback` to acknowledge this risk."
+        );
+    }
+
+    Ok(())
+}
+
+/// Run the server, binding only to loopback unless explicitly allowed.
 ///
 /// # Errors
 ///
-/// Returns an error if the server fails to start or bind to the address.
-pub async fn run(config: Config, report_mode: Mode, output: CommandOutput) -> anyhow::Result<()> {
-    let addr = format!("{}:{}", config.server.host, config.server.port);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!("server listening on {}", addr);
-    run_with_listener(config, report_mode, output, listener).await?;
+/// Returns an error if the address cannot be resolved or bound, if a resolved
+/// address is non-loopback without explicit opt-in, or if the server fails to
+/// start.
+pub(crate) async fn run(
+    config: Config,
+    report_mode: Mode,
+    output: CommandOutput,
+    allow_non_loopback: bool,
+) -> anyhow::Result<()> {
+    let host = config.server.host.as_str();
+    let port = config.server.port;
+    // Accept bracketed IPv6 literals as well as bare ones.
+    let lookup_name = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    let addrs: Vec<SocketAddr> = lookup_host((lookup_name, port))
+        .await
+        .with_context(|| format!("failed to resolve server host `{host}` on port {port}"))?
+        .collect();
 
-    Ok(())
+    if !allow_non_loopback {
+        require_loopback(&addrs)?;
+    }
+
+    // Bind the checked addresses directly to avoid resolving the host again.
+    let listener = TcpListener::bind(addrs.as_slice())
+        .await
+        .with_context(|| format!("failed to bind server host `{host}` on port {port}"))?;
+    let addr = listener.local_addr()?;
+    if !is_loopback(&addr) {
+        warn!("server listening on non-loopback address `{addr}` without authentication");
+    }
+    info!("server listening on {addr}");
+    run_listener(config, report_mode, output, listener).await
 }
 
 #[cfg(test)]
@@ -339,6 +411,38 @@ mod tests {
     use super::*;
     use crate::system::v1::db::RunStatus;
     use crate::system::v1::db::SqliteDatabase;
+
+    #[test]
+    fn bind_address_check_rejects_mixed_results() -> anyhow::Result<()> {
+        let ipv4 = "127.0.0.1:0".parse()?;
+        let ipv6 = "[::1]:0".parse()?;
+        let mapped_ipv4 = "[::ffff:127.0.0.1]:0".parse()?;
+        require_loopback(&[ipv4, ipv6, mapped_ipv4])?;
+
+        for addr in ["192.0.2.1:0", "10.0.0.1:0", "[::]:0", "[::ffff:10.0.0.1]:0"] {
+            let err = require_loopback(&[ipv4, ipv6, addr.parse()?]).unwrap_err();
+            assert!(err.to_string().contains(addr));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pre_bound_listener_rejects_non_loopback() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("0.0.0.0:0").await?;
+        let err = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_with_listener(
+                Config::default(),
+                Mode::default(),
+                CommandOutput::new(false),
+                listener,
+            ),
+        )
+        .await?
+        .unwrap_err();
+        assert!(err.to_string().contains("non-loopback address `0.0.0.0:"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn router_serves_openapi_and_nested_api_routes() -> anyhow::Result<()> {

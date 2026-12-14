@@ -9,6 +9,9 @@ Options:
       --port <PORT>
           Port to bind to
 
+      --allow-non-loopback
+          Allow the unauthenticated server to listen on non-loopback addresses
+
       --database-url <DATABASE_URL>
           Database URL
 

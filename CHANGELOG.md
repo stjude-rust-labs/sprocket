@@ -10,6 +10,15 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Security
+
+* `sprocket dev server start` now requires `--allow-non-loopback` to listen outside loopback. For
+  remote access, keep the default `127.0.0.1` and use a
+  [trusted reverse proxy](https://sprocket.bio/reference/cli/dev/server#security-considerations)
+  that authenticates clients. Server request logs omit query strings and path parameters, and
+  startup logs omit workflow source URLs and paths
+  ([#1073](https://github.com/stjude-rust-labs/sprocket/issues/1073)).
+
 ## 0.35.0 - 2026-12-09
 
 ### Added
