@@ -12,8 +12,7 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
-* When a brace style command mixes tabs and spaces,
-  the formatter keeps both braces.
+* When a brace style command mixes tabs and spaces, the formatter keeps both braces.
   ([#1503](https://github.com/stjude-rust-labs/sprocket/pull/1503)).
 
 ## 0.35.0 - 2026-12-09
