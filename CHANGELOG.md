@@ -10,6 +10,12 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Fixed
+
+* `sprocket server` now marks interrupted runs and tasks as `orphaned` even during analysis,
+  initialization, or localization. It records final task outcomes before reporting a run as
+  finished, including after a forced cancellation.
+
 ## 0.35.0 - 2026-12-09
 
 ### Added

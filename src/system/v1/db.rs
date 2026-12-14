@@ -66,6 +66,42 @@ pub enum DatabaseError {
     /// Resource not found.
     #[error("{0}")]
     NotFound(String),
+
+    /// A run status write was rejected because the run's current status
+    /// cannot move to the requested one.
+    ///
+    /// This includes any attempt to change a terminal outcome.
+    #[error("run `{id}` cannot move from `{from}` to `{to}`")]
+    InvalidRunTransition {
+        /// The run ID.
+        id: Uuid,
+        /// The run's current status.
+        from: RunStatus,
+        /// The requested status.
+        to: RunStatus,
+    },
+
+    /// A write was rejected because the run already reached a terminal
+    /// status.
+    ///
+    /// Returned for late writes to a run's outcome fields and for attempts to
+    /// create an unfinished task under a finished run.
+    #[error("run `{id}` already finished with status `{status}`")]
+    RunFinished {
+        /// The run ID.
+        id: Uuid,
+        /// The run's terminal status.
+        status: RunStatus,
+    },
+
+    /// A run completion was rejected because the run has unfinished tasks.
+    #[error("run `{id}` cannot complete with {count} unfinished task(s)")]
+    UnfinishedTasks {
+        /// The run ID.
+        id: Uuid,
+        /// The number of unfinished tasks.
+        count: i64,
+    },
 }
 
 /// Result type for database operations.
@@ -366,6 +402,25 @@ pub enum TaskWrite {
 }
 
 /// A database trait containing needed provenance operations.
+///
+/// # Lifecycle
+///
+/// Implementations enforce the run and task attempt transitions documented on
+/// [`RunStatus`] and [`TaskStatus`] atomically, so concurrent or late writers
+/// cannot move a record backwards or change a terminal outcome:
+///
+/// - Run status writes that the current status does not allow fail with
+///   [`DatabaseError::InvalidRunTransition`], except that repeating the write
+///   that produced the current terminal status succeeds without changes.
+/// - Late writes to a finished run's timestamps, outputs, or error fail with
+///   [`DatabaseError::RunFinished`].
+/// - A run completes only when it has no unfinished tasks; otherwise
+///   [`DatabaseError::UnfinishedTasks`] is returned. Failing or canceling a run
+///   cancels its unfinished tasks in the same write, and orphaning one orphans
+///   them.
+/// - Unfinished tasks can only be created under unfinished runs.
+/// - Task status writes report `false` rather than move an attempt backwards or
+///   change its terminal outcome.
 #[async_trait]
 pub trait Database: Send + Sync {
     /// Create a new session.
@@ -429,9 +484,19 @@ pub trait Database: Send + Sync {
     async fn update_run_target(&self, id: Uuid, target: &str) -> Result<bool>;
 
     /// Update run status.
+    ///
+    /// Moving to a terminal status behaves like the matching terminal write
+    /// (for example, [`fail_run`](Self::fail_run)) with the current time as
+    /// the completion time and no new error or outputs.
+    ///
+    /// Returns [`DatabaseError::NotFound`] if the run does not exist and
+    /// [`DatabaseError::InvalidRunTransition`] if the transition is not
+    /// allowed.
     async fn update_run_status(&self, id: Uuid, status: RunStatus) -> Result<()>;
 
     /// Update run started at.
+    ///
+    /// Returns [`DatabaseError::RunFinished`] if the run already finished.
     async fn update_run_started_at(
         &self,
         id: Uuid,
@@ -439,6 +504,8 @@ pub trait Database: Send + Sync {
     ) -> Result<()>;
 
     /// Update run completed at.
+    ///
+    /// Returns [`DatabaseError::RunFinished`] if the run already finished.
     async fn update_run_completed_at(
         &self,
         id: Uuid,
@@ -446,9 +513,13 @@ pub trait Database: Send + Sync {
     ) -> Result<()>;
 
     /// Update run outputs.
+    ///
+    /// Returns [`DatabaseError::RunFinished`] if the run already finished.
     async fn update_run_outputs(&self, id: Uuid, outputs: &str) -> Result<()>;
 
     /// Update run error.
+    ///
+    /// Returns [`DatabaseError::RunFinished`] if the run already finished.
     async fn update_run_error(&self, id: Uuid, error: &str) -> Result<()>;
 
     /// Update run directory.
@@ -549,6 +620,9 @@ pub trait Database: Send + Sync {
     /// independent channels with no ordering between them, so either may be
     /// the first to observe a task, and only the engine's announcement carries
     /// the call id and attempt number.
+    ///
+    /// Creating a new unfinished task under a finished run returns
+    /// [`DatabaseError::RunFinished`].
     async fn create_task(&self, task: NewTask<'_>) -> Result<Task>;
 
     /// Record the resolved execution constraints for a task.
@@ -747,6 +821,11 @@ pub trait Database: Send + Sync {
 
     /// Applies buffered task writes in order.
     ///
+    /// Writes that the lifecycle rejects are skipped rather than failing the
+    /// batch: a status update that would move an attempt backwards or change
+    /// its outcome, the creation of an unfinished task under a finished run,
+    /// and logs for a task that does not exist.
+    ///
     /// The default implementation uses separate operations without a shared
     /// transaction. Database implementations can override it to use one
     /// transaction for the whole batch.
@@ -761,15 +840,20 @@ pub trait Database: Send + Sync {
                     attempt,
                     created_at,
                 } => {
-                    self.create_task(NewTask {
-                        name: &name,
-                        run_id,
-                        status,
-                        call_id: call_id.as_deref(),
-                        attempt,
-                        created_at,
-                    })
-                    .await?;
+                    let result = self
+                        .create_task(NewTask {
+                            name: &name,
+                            run_id,
+                            status,
+                            call_id: call_id.as_deref(),
+                            attempt,
+                            created_at,
+                        })
+                        .await;
+                    match result {
+                        Ok(_) | Err(DatabaseError::RunFinished { .. }) => {}
+                        Err(e) => return Err(e),
+                    }
                 }
                 TaskWrite::Localizing { name } => {
                     self.update_task_localizing(&name).await?;
@@ -820,9 +904,11 @@ pub trait Database: Send + Sync {
                     name,
                     source,
                     chunk,
-                } => {
-                    self.insert_task_log(&name, source, &chunk).await?;
-                }
+                } => match self.get_task(&name).await {
+                    Ok(_) => self.insert_task_log(&name, source, &chunk).await?,
+                    Err(DatabaseError::NotFound(_)) => {}
+                    Err(e) => return Err(e),
+                },
             }
         }
         Ok(())
@@ -830,61 +916,60 @@ pub trait Database: Send + Sync {
 
     /// Transition a run to `Running` status with `started_at` timestamp.
     ///
-    /// The default uses separate writes. Database implementations can
-    /// override it to store both fields in one statement.
-    async fn start_run(&self, id: Uuid, started_at: DateTime<Utc>) -> Result<()> {
-        self.update_run_status(id, RunStatus::Running).await?;
-        self.update_run_started_at(id, Some(started_at)).await?;
-        Ok(())
-    }
-
-    /// Transition a run to `Completed` status with `completed_at` timestamp.
+    /// A run that is already `canceling` keeps that status, since slow
+    /// cancellation may still let it run, but records `started_at`. The first
+    /// recorded `started_at` is kept, so repeating the write succeeds without
+    /// changes.
     ///
-    /// See the note on [`start_run`](Self::start_run) about overriding for a
-    /// single-write implementation.
-    async fn complete_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()> {
-        self.update_run_status(id, RunStatus::Completed).await?;
-        self.update_run_completed_at(id, Some(completed_at)).await?;
-        Ok(())
-    }
+    /// Returns [`DatabaseError::NotFound`] if the run does not exist and
+    /// [`DatabaseError::InvalidRunTransition`] if it already finished.
+    async fn start_run(&self, id: Uuid, started_at: DateTime<Utc>) -> Result<()>;
+
+    /// Transition a run to `Completed` status with `completed_at` timestamp,
+    /// keeping any outputs already recorded.
+    ///
+    /// See [`complete_run_with_outputs`](Self::complete_run_with_outputs) for
+    /// the conditions and errors.
+    async fn complete_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()>;
 
     /// Transition a run to `Failed` status with error message and
     /// `completed_at` timestamp.
     ///
-    /// See the note on [`start_run`](Self::start_run) about overriding for a
-    /// single-write implementation.
-    async fn fail_run(&self, id: Uuid, error: &str, completed_at: DateTime<Utc>) -> Result<()> {
-        self.update_run_status(id, RunStatus::Failed).await?;
-        self.update_run_error(id, error).await?;
-        self.update_run_completed_at(id, Some(completed_at)).await?;
-        Ok(())
-    }
+    /// Cancels the run's unfinished tasks in the same write. Repeating the
+    /// write on a failed run succeeds and keeps the first error.
+    ///
+    /// Returns [`DatabaseError::NotFound`] if the run does not exist and
+    /// [`DatabaseError::InvalidRunTransition`] if it already finished with
+    /// another status.
+    async fn fail_run(&self, id: Uuid, error: &str, completed_at: DateTime<Utc>) -> Result<()>;
 
     /// Transition a run to `Canceled` status with `completed_at` timestamp.
     ///
-    /// See the note on [`start_run`](Self::start_run) about overriding for a
-    /// single-write implementation.
-    async fn cancel_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()> {
-        self.update_run_status(id, RunStatus::Canceled).await?;
-        self.update_run_completed_at(id, Some(completed_at)).await?;
-        Ok(())
-    }
-
-    /// Records outputs and marks the run completed at `completed_at`.
+    /// Cancels the run's unfinished tasks in the same write. Repeating the
+    /// write on a canceled run succeeds without changes.
     ///
-    /// The default uses separate operations. Database implementations can
-    /// override it to store the outputs, status, and timestamp in one
-    /// statement.
+    /// Returns [`DatabaseError::NotFound`] if the run does not exist and
+    /// [`DatabaseError::InvalidRunTransition`] if it already finished with
+    /// another status.
+    async fn cancel_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()>;
+
+    /// Records outputs and marks the run completed at `completed_at` in one
+    /// write.
+    ///
+    /// Only a `running` or `canceling` run with no unfinished tasks can
+    /// complete. Repeating the write on a completed run succeeds and keeps the
+    /// first outputs and completion time.
+    ///
+    /// Returns [`DatabaseError::NotFound`] if the run does not exist,
+    /// [`DatabaseError::UnfinishedTasks`] if it has unfinished tasks, and
+    /// [`DatabaseError::InvalidRunTransition`] if its status does not allow
+    /// completion.
     async fn complete_run_with_outputs(
         &self,
         id: Uuid,
         completed_at: DateTime<Utc>,
         outputs: &str,
-    ) -> Result<()> {
-        self.update_run_outputs(id, outputs).await?;
-        self.complete_run(id, completed_at).await?;
-        Ok(())
-    }
+    ) -> Result<()>;
 
     /// Records a liveness heartbeat on a session.
     ///
@@ -892,8 +977,13 @@ pub trait Database: Send + Sync {
     /// live.
     async fn heartbeat_session(&self, id: Uuid, at: DateTime<Utc>) -> Result<()>;
 
-    /// Marks non-terminal runs and their tasks owned by a stale session
-    /// `Orphaned`.
+    /// Marks non-terminal runs and unfinished task attempts owned by a stale
+    /// session `Orphaned`.
+    ///
+    /// Runs and tasks are marked together, in every unfinished status, so a
+    /// crash during analysis, initialization, or localization is also
+    /// recovered. Terminal records and records owned by live sessions are left
+    /// alone, so repeating the sweep makes no changes.
     ///
     /// A session is stale when it records no heartbeat within `timeout`; one
     /// that never recorded one uses its `created_at`. Its owner can no longer
@@ -910,6 +1000,7 @@ pub trait Database: Send + Sync {
         timeout: Duration,
         now: DateTime<Utc>,
     ) -> Result<u64>;
+
     /// Transition a run to `Canceling` status.
     ///
     /// Returns `true` if the run was updated, `false` if it was not found or
