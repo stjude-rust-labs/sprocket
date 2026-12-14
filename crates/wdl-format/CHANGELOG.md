@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Fixed
+
+* When a brace style command mixes tabs and spaces, the formatter keeps both braces.
+  ([#1503](https://github.com/stjude-rust-labs/sprocket/pull/1503)).
+
 ## 0.23.0 - 2026-12-09
 
 ### Added
