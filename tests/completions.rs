@@ -1,5 +1,5 @@
-#![cfg(unix)]
 #![allow(missing_docs, clippy::missing_docs_in_private_items)]
+#![cfg(unix)]
 
 use std::fs;
 use std::path::Path;
