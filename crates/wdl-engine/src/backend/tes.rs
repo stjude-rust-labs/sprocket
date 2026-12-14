@@ -32,11 +32,15 @@ use tes::auth::BearerTokenAuthorizer;
 use tes::auth::oauth;
 use tes::auth::oauth::OAuthAuthorizer;
 use tokio::task::JoinSet;
+use tracing::Level;
+use tracing::Span;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
 use tracing_indicatif::indicatif_eprintln;
+use tracing_indicatif::span_ext::IndicatifSpanExt;
+use tracing_indicatif::style::ProgressStyle;
 use url::Url;
 
 use super::ExecuteTaskRequest;
@@ -168,6 +172,39 @@ fn task_outputs(outputs_url: &Url) -> TaskOutputs {
         stdout_url,
         stderr_url,
     }
+}
+
+/// Shows the TES OAuth device authorization prompt.
+///
+/// The prompt is always printed once so that it remains in the terminal's
+/// scrollback.
+///
+/// If `pin` is `true` and progress bars are being displayed, the prompt is
+/// also pinned to the bottom of the terminal and the pinning span is returned.
+/// The prompt stays pinned until the returned span is dropped.
+///
+/// Returns `None` if the prompt was not pinned.
+fn show_oauth_prompt(url: &str, code: &str, pin: bool) -> Option<Span> {
+    let prompt =
+        format!("TES backend authorization is required: visit {url} and enter code `{code}`");
+    indicatif_eprintln!("{prompt}");
+
+    if !pin || tracing_indicatif::writer::get_indicatif_stderr_writer().is_none() {
+        return None;
+    }
+
+    // The span is created at the error level so that it is displayed even when
+    // only errors are being logged; it has no parent so that it is not
+    // displayed as a child of another progress bar
+    let span = tracing::span!(parent: None, Level::ERROR, "tes oauth prompt");
+    if span.is_disabled() {
+        return None;
+    }
+
+    span.pb_set_style(&ProgressStyle::with_template("{msg}").expect("template should be valid"));
+    span.pb_set_message(&prompt);
+    span.pb_start();
+    Some(span)
 }
 
 /// Represents the Task Execution Service (TES) backend.
@@ -696,6 +733,70 @@ mod tests {
     use url::Url;
 
     use super::*;
+
+    /// The verification URL used by the OAuth prompt tests.
+    const PROMPT_URL: &str = "https://example.com/activate";
+
+    /// The user code used by the OAuth prompt tests.
+    const PROMPT_CODE: &str = "ABCD-EFGH";
+
+    #[test]
+    fn oauth_prompt_not_pinned_without_progress_bars() {
+        let subscriber = tracing_subscriber::registry();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_none());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_pinned_with_progress_bars() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry().with(IndicatifLayer::new());
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_some());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_pinned_at_error_level() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::filter::LevelFilter;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry()
+            .with(IndicatifLayer::new())
+            .with(LevelFilter::ERROR);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_some());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_not_pinned_when_filtered_out() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::filter::LevelFilter;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry()
+            .with(IndicatifLayer::new())
+            .with(LevelFilter::OFF);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_none());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_not_pinned_when_pin_is_false() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry().with(IndicatifLayer::new());
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, false).is_none());
+        });
+    }
 
     #[tokio::test]
     async fn successful_tasks_keep_status_when_metrics_are_missing_and_native_zero_wins() {
