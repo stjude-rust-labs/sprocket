@@ -10,6 +10,11 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Added
+
+* Added input-key completion for `sprocket run` with local WDL files in Bash 4 and later
+  ([#1510](https://github.com/stjude-rust-labs/sprocket/pull/1510)).
+
 ## 0.35.0 - 2026-12-09
 
 ### Added
