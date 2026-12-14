@@ -181,9 +181,10 @@ fn task_outputs(outputs_url: &Url) -> TaskOutputs {
 /// The prompt is always printed once so that it remains in the terminal's
 /// scrollback.
 ///
-/// If `pin` is `true` and progress bars are being displayed, the prompt is
-/// also pinned to the bottom of the terminal and the pinning span is returned.
-/// The prompt stays pinned until the returned span is dropped.
+/// If `pin` is `true` and progress bars are being displayed, a "waiting"
+/// status line with the code and URL is also pinned to the bottom of the
+/// terminal and the pinning span is returned. The status line stays pinned
+/// until the returned span is dropped.
 ///
 /// Returns `None` if the prompt was not pinned.
 fn show_oauth_prompt(url: &str, code: &str, pin: bool) -> Option<Span> {
@@ -203,10 +204,21 @@ fn show_oauth_prompt(url: &str, code: &str, pin: bool) -> Option<Span> {
         return None;
     }
 
-    span.pb_set_style(&ProgressStyle::with_template("{msg}").expect("template should be valid"));
-    span.pb_set_message(&prompt);
+    span.pb_set_style(
+        &ProgressStyle::with_template("[{elapsed_precise}] {spinner} {msg}")
+            .expect("template should be valid"),
+    );
+    span.pb_set_message(&oauth_waiting_message(url, code));
     span.pb_start();
     Some(span)
+}
+
+/// Formats the message of the pinned TES OAuth "waiting" status line.
+///
+/// The code comes before the URL so that the line doesn't read as a duplicate
+/// of the printed prompt.
+fn oauth_waiting_message(url: &str, code: &str) -> String {
+    format!("waiting for TES authorization: enter code `{code}` at {url}")
 }
 
 /// Represents the Task Execution Service (TES) backend.
@@ -761,6 +773,14 @@ mod tests {
 
     /// The user code used by the OAuth prompt tests.
     const PROMPT_CODE: &str = "ABCD-EFGH";
+
+    #[test]
+    fn oauth_waiting_message_leads_with_code() {
+        assert_eq!(
+            oauth_waiting_message(PROMPT_URL, PROMPT_CODE),
+            "waiting for TES authorization: enter code `ABCD-EFGH` at https://example.com/activate"
+        );
+    }
 
     #[test]
     fn oauth_prompt_not_pinned_without_progress_bars() {
