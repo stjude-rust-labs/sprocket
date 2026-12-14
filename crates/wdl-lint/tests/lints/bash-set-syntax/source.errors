@@ -141,7 +141,7 @@ warning[BashSetSyntax]: missing `set` command
 warning[BashSetSyntax]: missing `set` command
     ┌─ tests/lints/bash-set-syntax/source.wdl:195:5
     │
-195 │     command <<< >>>
+195 │     command <<<>>>
     │     ^^^^^^^
     │
     = help: `set` commands should be on the first line of `command` sections
@@ -149,7 +149,7 @@ warning[BashSetSyntax]: missing `set` command
 warning[BashSetSyntax]: missing `set` command
     ┌─ tests/lints/bash-set-syntax/source.wdl:200:5
     │
-200 │     command <<<
+200 │     command <<<~{"echo"} "Hello, World!">>>
     │     ^^^^^^^
     │
     = help: `set` commands should be on the first line of `command` sections

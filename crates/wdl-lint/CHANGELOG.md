@@ -11,7 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * `BashSetSyntax` now highlights only the `command` keyword when a `command` section is missing a
   `set` command, instead of the entire section
-  ([#1350](https://github.com/stjude-rust-labs/sprocket/issues/1350)).
+  ([#1522](https://github.com/stjude-rust-labs/sprocket/pull/1522)).
 
 ## 0.30.2 - 2026-12-09
 

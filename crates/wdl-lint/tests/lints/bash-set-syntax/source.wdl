@@ -192,12 +192,10 @@ task bad14 {
 
 task bad15 {
     # An empty command section has no text to check
-    command <<< >>>
+    command <<<>>>
 }
 
 task bad16 {
     # A command that starts with a placeholder has no leading text to check
-    command <<<
-        ~{"echo"} "Hello, World!"
-    >>>
+    command <<<~{"echo"} "Hello, World!">>>
 }
