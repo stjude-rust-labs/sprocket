@@ -182,3 +182,22 @@ task bad13 {
         set -euo pipefail -o hello_world -q
     >>>
 }
+
+task bad14 {
+    # Only the `command` keyword should be highlighted for braced commands too
+    command {
+        echo "Hello, World!"
+    }
+}
+
+task bad15 {
+    # An empty command section has no text to check
+    command <<< >>>
+}
+
+task bad16 {
+    # A command that starts with a placeholder has no leading text to check
+    command <<<
+        ~{"echo"} "Hello, World!"
+    >>>
+}
