@@ -1590,11 +1590,20 @@ pub async fn test(
 }
 
 fn document_name(workspace: &Path, document_path: &Path) -> Arc<str> {
+    let workspace = absolute(workspace)
+        .expect("workspace path is valid")
+        .clean();
+
+    let document_path = absolute(document_path)
+        .expect("document path is valid")
+        .clean();
+
     document_path
-        .strip_prefix(workspace)
+        .strip_prefix(&workspace)
         .expect("document is within workspace")
         .with_extension("")
         .to_string_lossy()
+        .replace('\\', "/")
         .into()
 }
 
@@ -1610,9 +1619,20 @@ mod tests {
             &*document_name(workspace, Path::new("/workspace/modules/a/index.wdl")),
             "modules/a/index"
         );
+
         assert_eq!(
             &*document_name(workspace, Path::new("/workspace/modules/b/index.wdl")),
             "modules/b/index"
+        );
+    }
+
+    #[test]
+    fn document_name_handles_relative_document_paths() {
+        let workspace = std::env::current_dir().unwrap();
+
+        assert_eq!(
+            &*document_name(&workspace, Path::new("modules/a/index.wdl")),
+            "modules/a/index"
         );
     }
 
