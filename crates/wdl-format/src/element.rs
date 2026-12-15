@@ -4,12 +4,10 @@ use std::iter::Peekable;
 
 use nonempty::NonEmpty;
 use wdl_ast::AstNode as _;
-use wdl_ast::AstToken;
 use wdl_ast::Element;
 use wdl_ast::Node;
 use wdl_ast::SupportedVersion;
 use wdl_ast::SyntaxTokenExt;
-use wdl_ast::VersionStatement;
 
 /// An iterator that asserts that all items have been consumed when dropped.
 pub struct AssertConsumedIter<I: Iterator>(Peekable<I>);
@@ -45,6 +43,14 @@ where
             "not all iterator items were consumed!"
         );
     }
+}
+
+/// Error while creating a [`FormatElement`].
+#[derive(thiserror::Error, Debug)]
+pub enum FormatError {
+    /// Unsupported document version.
+    #[error("only WDL v1 documents can be formatted")]
+    UnsupportedVersion,
 }
 
 /// A formattable element.
@@ -119,37 +125,42 @@ impl FormatElement {
 /// An extension trait for formatting [`Element`]s.
 pub trait AstElementFormatExt {
     /// Consumes `self` and returns the [`Element`] as a [`FormatElement`].
-    fn into_format_element(self, fallback_version: Option<SupportedVersion>) -> FormatElement;
-}
-
-/// Find the supported version of the document containing an element.
-fn supported_version_of_element(element: &Element) -> Option<SupportedVersion> {
-    element
-        .inner()
-        .tree_top()
-        .descendants()
-        .find_map(VersionStatement::cast)
-        .map(|v| v.version().text().parse::<SupportedVersion>().ok())?
+    fn into_format_element(
+        self,
+        fallback_version: Option<SupportedVersion>,
+    ) -> Result<FormatElement, FormatError>;
 }
 
 impl AstElementFormatExt for Element {
-    fn into_format_element(self, fallback_version: Option<SupportedVersion>) -> FormatElement
+    fn into_format_element(
+        self,
+        fallback_version: Option<SupportedVersion>,
+    ) -> Result<FormatElement, FormatError>
     where
         Self: Sized,
     {
-        let version =
-            supported_version_of_element(&self).unwrap_or(fallback_version.unwrap_or_default());
+        let root = self.inner().tree_top();
+        let version = if let Some(v) =
+            wdl_ast::Document::cast(root).and_then(|d| d.supported_version(fallback_version))
+        {
+            v
+        } else {
+            return Err(FormatError::UnsupportedVersion);
+        };
         let children = match &self {
             Element::Node(node) => collate(node, version),
             Element::Token(_) => None,
         };
 
-        FormatElement::new(self, children, version)
+        Ok(FormatElement::new(self, children, version))
     }
 }
 
 impl AstElementFormatExt for Node {
-    fn into_format_element(self, fallback_version: Option<SupportedVersion>) -> FormatElement
+    fn into_format_element(
+        self,
+        fallback_version: Option<SupportedVersion>,
+    ) -> Result<FormatElement, FormatError>
     where
         Self: Sized,
     {
@@ -231,7 +242,7 @@ workflow bar # This is an inline comment on the workflow ident.
         assert!(diagnostics.is_empty());
         let document = document.ast().into_v1().unwrap();
 
-        let format_element = Node::Ast(document).into_format_element(None);
+        let format_element = Node::Ast(document).into_format_element(None).unwrap();
         let mut children = format_element.children().unwrap();
 
         // Version statement.
@@ -336,7 +347,7 @@ task foo # This is an inline comment on the task ident.
         assert!(diagnostics.is_empty());
         let document = document.ast().into_v1().unwrap();
 
-        let format_element = Node::Ast(document).into_format_element(None);
+        let format_element = Node::Ast(document).into_format_element(None).unwrap();
         fn inner(format_element: &crate::element::FormatElement) {
             let mut _children = format_element.children().unwrap();
         }

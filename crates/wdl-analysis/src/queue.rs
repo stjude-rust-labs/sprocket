@@ -894,7 +894,8 @@ where
                                 .and_then(|ast| {
                                     let formatter = Formatter::new(*self.config.format());
                                     let element = Node::Ast(ast)
-                                        .into_format_element(self.config.fallback_version());
+                                        .into_format_element(self.config.fallback_version())
+                                        .ok()?;
 
                                     formatter
                                         .format(&element)

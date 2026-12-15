@@ -131,7 +131,9 @@ fn prepare_document(source: &str, path: &Path) -> Result<FormatElement, anyhow::
         );
     };
 
-    Ok(Node::Ast(document.ast().into_v1().unwrap()).into_format_element(None))
+    Ok(Node::Ast(document.ast().into_v1().unwrap())
+        .into_format_element(None)
+        .expect("parsed document has a supported version"))
 }
 
 /// Counts the nodes of each kind in a document.

@@ -264,7 +264,7 @@ async fn verify_examples(ctx: Arc<TestContext>, expected_rule: &str) -> Result<(
             .ast_with_version_fallback(result.document().config().fallback_version())
             .unwrap_v1();
         let element =
-            Node::Ast(ast).into_format_element(result.document().config().fallback_version());
+            Node::Ast(ast).into_format_element(result.document().config().fallback_version())?;
 
         let formatted = ctx.formatter.format(&element)?;
         if formatted != original_source {

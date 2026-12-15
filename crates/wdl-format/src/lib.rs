@@ -292,7 +292,9 @@ workflow bar # This is an inline comment on the workflow ident.
         );
 
         assert!(diagnostics.is_empty());
-        let document = Node::Ast(document.ast().into_v1().unwrap()).into_format_element(None);
+        let document = Node::Ast(document.ast().into_v1().unwrap())
+            .into_format_element(None)
+            .unwrap();
         let formatter = Formatter::default();
         let result = formatter.format(&document);
         match result {

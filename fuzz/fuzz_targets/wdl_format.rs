@@ -33,6 +33,6 @@ fuzz_target!(
         };
 
         let _ = wdl::format::Formatter::new(Config::default())
-            .format(&Node::Ast(v1_ast).into_format_element(fallback_version));
+            .format(&Node::Ast(v1_ast).into_format_element(fallback_version).unwrap());
     }
 );
