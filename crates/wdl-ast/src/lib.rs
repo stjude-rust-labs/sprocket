@@ -61,6 +61,9 @@ pub use wdl_grammar::WorkflowDescriptionLanguage;
 pub use wdl_grammar::lexer;
 pub use wdl_grammar::version;
 
+#[macro_use]
+mod macros;
+
 mod element;
 #[cfg(feature = "unstable-python")]
 pub(crate) mod python;
