@@ -960,7 +960,7 @@ async fn should_complete_validation_block_as_snippet() {
     assert_eq!(item.insert_text_format, Some(InsertTextFormat::SNIPPET));
     assert_eq!(
         item.insert_text.as_deref(),
-        Some("validation {\n\t${1:condition}: \"${2:message}\"\n\n}")
+        Some("validation {\n\t${1:condition}: \"${2:message}\"\n}")
     );
 }
 

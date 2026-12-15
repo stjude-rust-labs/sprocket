@@ -24,7 +24,7 @@ pub struct Snippet {
 /// is directly within an `input` or `output` section of a WDL 1.4 document,
 /// which the `contexts` field cannot express; the completion handler applies
 /// those conditions and emits this text.
-pub const VALIDATION_BLOCK_SNIPPET: &str = "validation {\n\t${1:condition}: \"${2:message}\"\n\n}";
+pub const VALIDATION_BLOCK_SNIPPET: &str = "validation {\n\t${1:condition}: \"${2:message}\"\n}";
 
 /// The snippets used by lsp
 pub static SNIPPETS: LazyLock<Vec<Snippet>> = LazyLock::new(|| {
