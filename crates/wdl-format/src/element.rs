@@ -57,8 +57,6 @@ pub struct FormatElement {
     children: Option<NonEmpty<Box<FormatElement>>>,
 
     /// Version of the document this element is from.
-    // TODO: first PR which implements version aware formatting should remove this expect
-    #[expect(dead_code)]
     document_version: SupportedVersion,
 }
 
