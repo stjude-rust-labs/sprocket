@@ -128,9 +128,9 @@ pub trait AstElementFormatExt {
     ///
     /// # Errors
     ///
-    /// Returns [`FormatError::UnsupportedVersion`] if the document has no version
-    /// statement, or if its version is not recognized and `fallback_version` is
-    /// `None`.
+    /// Returns [`FormatError::UnsupportedVersion`] if the document has no
+    /// version statement, or if its version is not recognized and
+    /// `fallback_version` is `None`.
     fn into_format_element(
         self,
         fallback_version: Option<SupportedVersion>,
@@ -147,8 +147,8 @@ impl AstElementFormatExt for Element {
     {
         let root = self.inner().tree_top();
         let version = wdl_ast::Document::cast(root)
-              .and_then(|d| d.supported_version(fallback_version))
-              .ok_or(FormatError::UnsupportedVersion)?;
+            .and_then(|d| d.supported_version(fallback_version))
+            .ok_or(FormatError::UnsupportedVersion)?;
         let children = match &self {
             Element::Node(node) => collate(node, version),
             Element::Token(_) => None,
