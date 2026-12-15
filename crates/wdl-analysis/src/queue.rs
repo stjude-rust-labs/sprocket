@@ -55,7 +55,7 @@ use wdl_ast::Node;
 use wdl_ast::Severity;
 use wdl_ast::v1::ImportSource;
 use wdl_format::Formatter;
-use wdl_format::element::node::AstNodeFormatExt as _;
+use wdl_format::element::AstElementFormatExt as _;
 use wdl_modules::lockfile::ResolvedSource;
 use wdl_modules::module::Module;
 use wdl_modules::module::ModuleId;
@@ -911,7 +911,9 @@ where
                                 .into_v1()
                                 .and_then(|ast| {
                                     let formatter = Formatter::new(*self.config.format());
-                                    let element = Node::Ast(ast).into_format_element();
+                                    let element = Node::Ast(ast)
+                                        .into_format_element(self.config.fallback_version())
+                                        .ok()?;
 
                                     formatter
                                         .format(&element)
