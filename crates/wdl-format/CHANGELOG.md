@@ -11,8 +11,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * `FormatElement` now has a `document_version` field which will allow version aware formatting
   decisions. The `AstElementFormatExt::into_format_element()` method now takes a
-  `fallback_version: Option<SupportedVersion>` argument
-  ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+  `fallback_version: Option<SupportedVersion>` argument and is fallible for missing or unsupported
+  versions. ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
 
 ### Removed
 
