@@ -9,7 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-* `ShellSplitting` now uses its own configured severity instead of the `ShellCheck` rule's severity.
+* `ShellSplitting` now uses its own configured severity instead of the `ShellCheck` rule's severity
+  ([#1525](https://github.com/stjude-rust-labs/sprocket/pull/1525)).
 
 ## 0.30.2 - 2026-12-09
 
