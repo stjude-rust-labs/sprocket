@@ -54,7 +54,7 @@ use wdl_ast::Node;
 use wdl_ast::Severity;
 use wdl_ast::v1::ImportSource;
 use wdl_format::Formatter;
-use wdl_format::element::node::AstNodeFormatExt as _;
+use wdl_format::element::AstElementFormatExt as _;
 use wdl_modules::lockfile::ResolvedSource;
 use wdl_modules::module::Module;
 use wdl_modules::module::ModuleId;

@@ -33,8 +33,8 @@ use wdl_ast::SyntaxKind;
 use wdl_format::Config as FormatConfig;
 use wdl_format::Formatter;
 use wdl_format::NewlineStyle;
+use wdl_format::element::AstElementFormatExt;
 use wdl_format::element::FormatElement;
-use wdl_format::element::node::AstNodeFormatExt;
 
 /// Normalizes a result.
 fn normalize(s: &str) -> String {

@@ -32,7 +32,7 @@ use wdl::diagnostics::emit_diagnostics;
 use wdl::format::Config as FormatConfig;
 use wdl::format::Formatter;
 use wdl::format::NewlineStyle;
-use wdl::format::element::node::AstNodeFormatExt;
+use wdl::format::element::AstElementFormatExt;
 use wdl::grammar::SupportedVersion;
 use wdl::lint::Linter;
 use wdl::lint::Rule as LintRule;

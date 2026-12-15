@@ -268,7 +268,7 @@ mod tests {
     use wdl_ast::Node;
 
     use crate::Formatter;
-    use crate::element::node::AstNodeFormatExt as _;
+    use crate::element::AstElementFormatExt as _;
 
     #[test]
     fn smoke() {

@@ -11,8 +11,6 @@ use wdl_ast::SupportedVersion;
 use wdl_ast::SyntaxTokenExt;
 use wdl_ast::VersionStatement;
 
-pub mod node;
-
 /// An iterator that asserts that all items have been consumed when dropped.
 pub struct AssertConsumedIter<I: Iterator>(Peekable<I>);
 
@@ -147,6 +145,16 @@ impl AstElementFormatExt for Element {
     }
 }
 
+impl AstElementFormatExt for Node {
+    fn into_format_element(self, fallback_version: Option<SupportedVersion>) -> FormatElement
+    where
+        Self: Sized,
+    {
+        let element = Element::Node(self);
+        element.into_format_element(fallback_version)
+    }
+}
+
 /// Collates the children of a particular node.
 ///
 /// This function ignores trivia.
@@ -194,7 +202,7 @@ mod tests {
     use wdl_ast::Node;
     use wdl_ast::SyntaxKind;
 
-    use crate::element::node::AstNodeFormatExt;
+    use crate::element::AstElementFormatExt as _;
 
     #[test]
     fn smoke() {

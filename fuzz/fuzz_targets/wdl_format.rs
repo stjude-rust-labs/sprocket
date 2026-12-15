@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use wdl::ast::Node;
 use wdl::ast::SupportedVersion;
 use wdl::format::Config;
-use wdl::format::element::node::AstNodeFormatExt;
+use wdl::format::element::AstElementFormatExt;
 
 fuzz_target!(
     init: {

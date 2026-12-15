@@ -15,7 +15,7 @@ use wdl::ast::Node;
 use wdl::diagnostics::Mode;
 use wdl::diagnostics::emit_diagnostics;
 use wdl::format::Formatter;
-use wdl::format::element::node::AstNodeFormatExt;
+use wdl::format::element::AstElementFormatExt;
 
 use crate::Config;
 use crate::analysis::Analysis;
