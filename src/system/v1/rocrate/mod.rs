@@ -638,6 +638,10 @@ task echo {
         assert!(!text.contains("endTime"), "must not fabricate endTime");
         assert!(!text.contains("#agent"), "must not fabricate an agent");
         assert!(!text.contains("unknown"), "must not invent an agent name");
+        assert!(
+            !text.contains(PROVENANCE_RUN_CRATE_PROFILE),
+            "must not claim \"Provenance Run Crate\" without task steps"
+        );
         // The required root `datePublished` is still present (a real
         // timestamp).
         assert!(text.contains("datePublished"));

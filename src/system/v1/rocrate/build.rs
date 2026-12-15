@@ -108,9 +108,6 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
             vec![PROCESS_PROFILE],
         )
     };
-    if is_workflow {
-        profiles.push(PROVENANCE_RUN_CRATE_PROFILE);
-    }
     let mut task_step_ids = Vec::new();
     let mut task_control_ids = Vec::new();
     let mut task_tool_ids = Vec::new();
@@ -137,6 +134,7 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
     }
     if !task_step_ids.is_empty() {
         wf_types.push("HowTo".to_string());
+        profiles.push(PROVENANCE_RUN_CRATE_PROFILE);
     }
 
     let (inputs_iface, outputs_iface) = ctx
