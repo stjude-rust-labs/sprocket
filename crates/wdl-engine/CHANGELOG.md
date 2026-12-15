@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added container image prefetching at workflow startup by pulling the needed images in parallel
+  with workflow execution. (TO BE ADDED.)
+
 ## 0.22.0 - 2026-12-09
 
 ### Added

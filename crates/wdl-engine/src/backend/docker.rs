@@ -26,7 +26,6 @@ use crankshaft::engine::task::output::Type as OutputType;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use nonempty::NonEmpty;
-#[cfg(unix)]
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use tracing::info;
@@ -721,6 +720,26 @@ impl TaskExecutionBackend for DockerBackend {
             gpu,
             fpga: Default::default(),
             disks,
+        })
+    }
+
+    /// Ensures a Docker image is available before task execution.
+    ///
+    /// Uses the daemon's cached image when available, otherwise pulls it.
+    /// Unsupported image sources are skipped.
+    fn prefetch_image<'a>(
+        &'a self,
+        image: &'a ImageSource,
+        cancellation: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if let ImageSource::Docker(image) = image {
+                self.inner
+                    .client()
+                    .ensure_image(image, cancellation.clone(), None)
+                    .await?;
+            }
+            Ok(())
         })
     }
 
