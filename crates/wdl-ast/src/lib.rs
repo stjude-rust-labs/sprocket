@@ -669,8 +669,8 @@ impl<N: TreeNode> Document<N> {
         }
     }
 
-    /// Get the supported version of the document, with a fallback, or return
-    /// `None` if it isn't a support version.
+    /// Gets the supported version of the document, with a fallback, or return
+    /// `None` if it isn't a supported version.
     pub fn supported_version(
         &self,
         fallback: Option<SupportedVersion>,

@@ -49,7 +49,7 @@ where
 #[derive(thiserror::Error, Debug)]
 pub enum FormatError {
     /// Unsupported document version.
-    #[error("only WDL v1 documents can be formatted")]
+    #[error("the document has a missing or unsupported WDL version")]
     UnsupportedVersion,
 }
 
@@ -125,6 +125,12 @@ impl FormatElement {
 /// An extension trait for formatting [`Element`]s.
 pub trait AstElementFormatExt {
     /// Consumes `self` and returns the [`Element`] as a [`FormatElement`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FormatError::UnsupportedVersion`] if the document has no version
+    /// statement, or if its version is not recognized and `fallback_version` is
+    /// `None`.
     fn into_format_element(
         self,
         fallback_version: Option<SupportedVersion>,
@@ -140,13 +146,9 @@ impl AstElementFormatExt for Element {
         Self: Sized,
     {
         let root = self.inner().tree_top();
-        let version = if let Some(v) =
-            wdl_ast::Document::cast(root).and_then(|d| d.supported_version(fallback_version))
-        {
-            v
-        } else {
-            return Err(FormatError::UnsupportedVersion);
-        };
+        let version = wdl_ast::Document::cast(root)
+              .and_then(|d| d.supported_version(fallback_version))
+              .ok_or(FormatError::UnsupportedVersion)?;
         let children = match &self {
             Element::Node(node) => collate(node, version),
             Element::Token(_) => None,
