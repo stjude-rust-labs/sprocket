@@ -91,6 +91,11 @@ impl FormatElement {
             .map(|children| AssertConsumedIter::new(children.iter().map(|c| c.as_ref())))
     }
 
+    /// Gets the version of the document this element is from.
+    pub fn document_version(&self) -> SupportedVersion {
+        self.document_version
+    }
+
     /// Returns `true` if the underlying syntax for `element` contains a comment
     /// token (in case of a node) or has inline or preceding trivia (in case of
     /// a token).
