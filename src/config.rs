@@ -324,14 +324,14 @@ impl Config {
     ) -> Result<EvaluationConfig> {
         let engine = if let Some(engine) = self.engines.get(engine_name) {
             Some(engine.clone())
-        } else if engine_name == default_sentinel() {
+        } else if self.engines.is_empty() && engine_name == default_sentinel() {
             Some(EngineConfig::default())
         } else {
             None
         };
         let backend = if let Some(backend) = self.backends.get(backend_name) {
             Some(backend.clone())
-        } else if backend_name == default_sentinel() {
+        } else if self.backends.is_empty() && backend_name == default_sentinel() {
             Some(BackendConfig::default())
         } else {
             None
