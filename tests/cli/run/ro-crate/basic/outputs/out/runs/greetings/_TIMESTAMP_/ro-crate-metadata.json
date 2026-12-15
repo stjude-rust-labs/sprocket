@@ -39,7 +39,7 @@
         "ComputationalWorkflow"
       ],
       "name": "greetings",
-      "description": "WDL workflow `greetings`",
+      "description": "Performs various greetings.",
       "programmingLanguage": {
         "@id": "#wdl"
       }
@@ -110,7 +110,7 @@
       "@id": "./",
       "@type": "Dataset",
       "name": "_RUN_ID_",
-      "description": "WDL workflow `greetings`",
+      "description": "Performs various greetings.",
       "datePublished": "_TIMESTAMP_",
       "license": "license not specified",
       "conformsTo": [

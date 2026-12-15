@@ -139,6 +139,7 @@ pub fn task_log_entities(
 pub fn task_step_entities(
     task: &Task,
     position: usize,
+    description: Option<&str>,
     graph: &mut Vec<GraphVector>,
 ) -> TaskEntityIds {
     let slug = sanitize_component(&task.name);
@@ -147,13 +148,17 @@ pub fn task_step_entities(
     let action_id = format!("#task-{slug}");
     let control_id = format!("#control-{slug}");
 
+    let tool_desc = description
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("WDL task `{}`", task.name));
+
     // Tool entity: the WDL task definition that was executed.
     graph.push(GraphVector::ContextualEntity(ContextualEntity {
         id: tool_id.clone(),
         type_: DataType::Term("SoftwareApplication".to_string()),
         dynamic_entity: bag(vec![
             ("name", ev_str(&task.name)),
-            ("description", ev_str(&format!("WDL task `{}`", task.name))),
+            ("description", ev_str(&tool_desc)),
         ]),
     }));
 
@@ -262,7 +267,7 @@ mod tests {
     fn task_produces_tool_step_action_and_control() {
         let task = completed_task("align", 0);
         let mut graph = Vec::new();
-        let ids = task_step_entities(&task, 1, &mut graph);
+        let ids = task_step_entities(&task, 1, None, &mut graph);
         assert_eq!(ids.tool, "#tool-align");
         assert_eq!(ids.action, "#task-align");
 

@@ -30,6 +30,8 @@ mod workspace_symbol;
 
 pub use call_hierarchy::*;
 pub use code_lens::*;
+#[doc(hidden)]
+pub use common::docs;
 pub use completions::*;
 pub use document_link::*;
 pub use document_symbol::*;

@@ -1694,6 +1694,28 @@ impl Document {
         self.data.cache.imports().map(|(_, _, i)| i)
     }
 
+    /// Gets an iterator over each *unique* transitive import document.
+    pub fn transitive_imports(&self) -> impl Iterator<Item = Self> {
+        let mut seen = HashSet::from([self.uri().as_str().to_string()]);
+        let mut stack: Vec<_> = self.imports().map(|i| i.document().clone()).collect();
+
+        std::iter::from_fn(move || {
+            while let Some(doc) = stack.pop() {
+                if !seen.insert(doc.uri().as_str().to_string()) {
+                    continue;
+                }
+
+                for i in doc.imports() {
+                    stack.push(i.document().clone());
+                }
+
+                return Some(doc);
+            }
+
+            None
+        })
+    }
+
     /// Gets the tasks in the document.
     ///
     /// NOTE: This includes both locally defined and imported tasks.

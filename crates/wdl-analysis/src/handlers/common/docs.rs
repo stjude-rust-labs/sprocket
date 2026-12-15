@@ -1,4 +1,6 @@
 //! Utilities for generating documentation for LSP handlers.
+//!
+//! NOTE: This is **NOT** a public API.
 
 use std::fmt::Write;
 
@@ -23,7 +25,7 @@ use wdl_ast::v1::TaskDefinition;
 use wdl_ast::v1::WorkflowDefinition;
 use wdl_ast::v1::format_meta_value;
 use wdl_ast::v1::get_param_meta;
-
+use wdl_grammar::SyntaxNode;
 use crate::document::Callable;
 use crate::document::EnumRef;
 use crate::document::Namespace;
@@ -350,9 +352,37 @@ pub fn provide_callable_documentation(
     }
 }
 
-/// Provides documentation for tasks which includes `inputs`, `outputs`,
-/// `metadata`, `runtime`
-pub fn provide_task_documentation(task: &TaskRef<'_>, root: &wdl_ast::Document) -> Option<String> {
+/// Get the description of a [`Callable`].
+pub fn provide_callable_description(
+    callable: Callable<'_>,
+    root: &wdl_ast::Document,
+) -> Option<String> {
+    match callable {
+        Callable::Task(task) => find_task_definition(&task, root)
+            .and_then(|task| item_description(&task, task.metadata())),
+        Callable::Workflow(wf) => {
+            find_workflow_definition(&wf, root).and_then(|wf| item_description(&wf, wf.metadata()))
+        }
+    }
+}
+
+/// Get the item's description, from either the doc comments or `meta` section.
+pub fn item_description(
+    item: &impl Documented<SyntaxNode>,
+    meta: Option<MetadataSection>,
+) -> Option<String> {
+    first_paragraph_doc(item.doc_comments().unwrap_or_default()).or_else(|| {
+        let description = meta?.items().find(|i| i.name().text() == "description")?;
+
+        let MetadataValue::String(s) = description.value() else {
+            return None;
+        };
+
+        s.text().map(|s| s.text().to_string())
+    })
+}
+
+fn find_task_definition(task: &TaskRef<'_>, root: &wdl_ast::Document) -> Option<TaskDefinition> {
     let (root, name_span) = match task {
         TaskRef::Local(t) => (root.inner().clone(), t.name_span()),
         TaskRef::Imported(t) => {
@@ -368,18 +398,23 @@ pub fn provide_task_documentation(task: &TaskRef<'_>, root: &wdl_ast::Document) 
         Ok(offset) => root
             .token_at_offset(offset)
             .left_biased()
-            .and_then(|t| t.parent_ancestors().find_map(TaskDefinition::cast))
-            .map(|n| render_task_doc(&n)),
+            .and_then(|t| t.parent_ancestors().find_map(TaskDefinition::cast)),
         Err(_) => None,
     }
 }
 
-/// Provides documentation for workflows which includes `inputs`, `outputs`,
-/// `metadata`
-pub fn provide_workflow_documentation(
+/// Provides documentation for tasks which includes `inputs`, `outputs`,
+/// `metadata`, `runtime`
+pub fn provide_task_documentation(task: &TaskRef<'_>, root: &wdl_ast::Document) -> Option<String> {
+    find_task_definition(task, root)
+        .as_ref()
+        .map(render_task_doc)
+}
+
+fn find_workflow_definition(
     workflow: &WorkflowRef<'_>,
     root: &wdl_ast::Document,
-) -> Option<String> {
+) -> Option<WorkflowDefinition> {
     let (root, name_span) = match workflow {
         WorkflowRef::Local(wf) => (root.inner().clone(), wf.name_span()),
         WorkflowRef::Imported(wf) => {
@@ -395,10 +430,20 @@ pub fn provide_workflow_documentation(
         Ok(offset) => root
             .token_at_offset(offset)
             .left_biased()
-            .and_then(|wf| wf.parent_ancestors().find_map(WorkflowDefinition::cast))
-            .map(|n| render_workflow_doc(&n)),
+            .and_then(|wf| wf.parent_ancestors().find_map(WorkflowDefinition::cast)),
         Err(_) => None,
     }
+}
+
+/// Provides documentation for workflows which includes `inputs`, `outputs`,
+/// `metadata`
+pub fn provide_workflow_documentation(
+    workflow: &WorkflowRef<'_>,
+    root: &wdl_ast::Document,
+) -> Option<String> {
+    find_workflow_definition(workflow, root)
+        .as_ref()
+        .map(render_workflow_doc)
 }
 
 /// Provides documentation for namespaces.

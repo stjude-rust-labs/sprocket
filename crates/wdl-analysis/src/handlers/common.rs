@@ -1,6 +1,6 @@
 //! Common utilities for LSP handlers.
 
-pub(crate) mod docs;
+pub mod docs;
 mod document;
 mod namespace;
 mod position;

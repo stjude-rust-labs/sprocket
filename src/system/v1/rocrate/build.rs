@@ -1,6 +1,7 @@
 //! Assembles the Workflow Run RO-Crate graph from a `RunCrateContext`.
 
 use anyhow::Result;
+use anyhow::bail;
 use indexmap::IndexMap;
 use rocraters::ro_crate::constraints::DataType;
 use rocraters::ro_crate::constraints::Id;
@@ -14,6 +15,9 @@ use rocraters::ro_crate::rocrate::RoCrate;
 use rocraters::ro_crate::rocrate::RoCrateContext;
 use rocraters::ro_crate::root::RootDataEntity;
 use rocraters::ro_crate::schema::Map;
+use wdl::analysis::Document;
+use wdl::analysis::document::Callable;
+use wdl::analysis::handlers::docs::provide_callable_description;
 use wdl::analysis::types::Optional;
 
 use super::METADATA_FILE;
@@ -38,6 +42,21 @@ use super::value::sanitize_component;
 use super::value::value_to_entities;
 use crate::server::RunStatus;
 use crate::system::v1::exec::Target;
+
+/// Looks up a task's description in `document` or its transitive imports.
+fn task_description(document: &Document, name: &str) -> Option<String> {
+    if let Some(task_ref) = document.task_by_name(name) {
+        return provide_callable_description(Callable::Task(task_ref), &document.root());
+    }
+
+    for import_doc in document.transitive_imports() {
+        if let Some(task_ref) = import_doc.task_by_name(name) {
+            return provide_callable_description(Callable::Task(task_ref), &import_doc.root());
+        }
+    }
+
+    None
+}
 
 /// Builds the `CreativeWork` contextual entity that a `conformsTo` profile URI
 /// resolves to, so the reference is not dangling.
@@ -90,10 +109,19 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
     // `SoftwareSourceCode` and claim only the Process Run Crate profile rather
     // than fabricating a workflow that does not exist.
     let is_workflow = matches!(ctx.target, Target::Workflow(_));
-    let wf_name = ctx.target.name().to_string();
-    let (wf_desc, mut wf_types, mut profiles): (String, Vec<String>, Vec<&str>) = if is_workflow {
+    let Some(callable) = ctx.document.callable_by_name(ctx.target.name()) else {
+        bail!("callable target not found");
+    };
+
+    let (default_desc, meta_desc, mut wf_types, mut profiles): (
+        String,
+        Option<String>,
+        Vec<String>,
+        Vec<&str>,
+    ) = if is_workflow {
         (
-            format!("WDL workflow `{wf_name}`"),
+            format!("WDL workflow `{}`", callable.name()),
+            provide_callable_description(callable, &ctx.document.root()),
             vec![
                 "File".to_string(),
                 "SoftwareSourceCode".to_string(),
@@ -103,18 +131,26 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
         )
     } else {
         (
-            format!("WDL task `{wf_name}`"),
+            format!("WDL task `{}`", callable.name()),
+            provide_callable_description(callable, &ctx.document.root()),
             vec!["File".to_string(), "SoftwareSourceCode".to_string()],
             vec![PROCESS_PROFILE],
         )
     };
+    let wf_desc = meta_desc.unwrap_or_else(|| default_desc.clone());
     let mut task_step_ids = Vec::new();
     let mut task_control_ids = Vec::new();
     let mut task_tool_ids = Vec::new();
     let mut data_parts = Vec::new();
     if is_workflow && !ctx.tasks.is_empty() {
         for (index, task) in ctx.tasks.iter().enumerate() {
-            let ids = super::tasks::task_step_entities(task, index + 1, &mut crate_.graph);
+            let task_desc = task_description(ctx.document, &task.name);
+            let ids = super::tasks::task_step_entities(
+                task,
+                index + 1,
+                task_desc.as_deref(),
+                &mut crate_.graph,
+            );
             let slug = sanitize_component(&task.name);
             if let Some(log) = ctx.task_logs.iter().find(|log| log.task_name == task.name) {
                 let log_ids = super::tasks::task_log_entities(
@@ -219,7 +255,7 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
     // Main executable entity (the materialized WDL source, written by
     // `materialize_sources`).
     let mut workflow_props = vec![
-        ("name", ev_str(&wf_name)),
+        ("name", ev_str(callable.name())),
         ("description", ev_str(&wf_desc)),
         ("programmingLanguage", ev_id("#wdl")),
     ];
@@ -356,7 +392,7 @@ pub fn build_run_crate(ctx: &RunCrateContext<'_>, opts: &RoCrateOptions) -> Resu
     }
 
     // Workflow-level `CreateAction`.
-    let run_description = format!("Execution of {wf_desc}");
+    let run_description = format!("Execution of {default_desc}");
     let mut run_props = vec![
         ("name", ev_str(&ctx.run.name)),
         ("description", ev_str(&run_description)),

@@ -48,21 +48,12 @@ fn document_text(document: &Document) -> String {
 pub fn collect_sources(document: &Document) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![(WORKFLOW_ID.to_string(), document_text(document))];
     let mut used: HashSet<String> = HashSet::from([WORKFLOW_ID.to_string()]);
-    let mut seen_urls: HashSet<String> = HashSet::from([document.uri().as_str().to_string()]);
 
-    // Iteratively walk the import graph.
-    let mut stack: Vec<Document> = document.imports().map(|i| i.document().clone()).collect();
-    while let Some(doc) = stack.pop() {
-        let url = doc.uri().as_str().to_string();
-        if !seen_urls.insert(url) {
-            continue;
-        }
-        let path = import_path_for(&doc.uri(), &mut used);
-        out.push((path, document_text(&doc)));
-        for i in doc.imports() {
-            stack.push(i.document().clone());
-        }
+    for import_doc in document.transitive_imports() {
+        let path = import_path_for(&import_doc.uri(), &mut used);
+        out.push((path, document_text(&import_doc)));
     }
+
     out
 }
 
