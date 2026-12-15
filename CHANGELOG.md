@@ -14,6 +14,8 @@ Rust library do not; executable compatibility is defined by the
 
 * When a brace style command mixes tabs and spaces, the formatter keeps both braces.
   ([#1503](https://github.com/stjude-rust-labs/sprocket/pull/1503)).
+* `[check.rules.ShellSplitting] severity` now takes effect. The `ShellSplitting` lint rule had been
+  using the `ShellCheck` rule's severity instead of its own.
 
 ## 0.35.0 - 2026-12-09
 
