@@ -287,7 +287,23 @@ pub fn completion(
                     SyntaxKind::InputSectionNode | SyntaxKind::OutputSectionNode => {
                         // Only suggest a `validation` block when directly
                         // within the section (e.g. not within a declaration)
-                        if is_directly_within_section(&parent, &node)
+
+                        // Within an input/output section, a partial identifier
+                        // parses as a `TypeRefNode`, so: `input { valida }`
+                        // would parse as:
+                        //
+                        // ```text
+                        // InputSectionNode
+                        //   InputKeyword "input"
+                        //   OpenBrace "{"
+                        //   TypeRefNode
+                        //     Ident "valida"
+                        // ```
+                        let validation_block_candidate = parent == node
+                            || (parent.kind() == SyntaxKind::TypeRefNode
+                                && parent.parent().is_some_and(|parent| parent == node));
+
+                        if validation_block_candidate
                             && document.version() >= Some(SupportedVersion::V1(V1::Four))
                         {
                             add_validation_block_completion(&mut items);
@@ -357,29 +373,6 @@ fn add_keyword_completions(token_set: &TokenSet, items: &mut Vec<CompletionItem>
             ..Default::default()
         }
     }))
-}
-
-/// Returns whether the cursor sits directly within `section` rather than inside
-/// one of its declarations.
-///
-/// `parent` is the node holding the token at the cursor. On whitespace that is
-/// the section itself, but a partially typed identifier parses as a type
-/// reference, so `input { valida }` gives a `TypeRefNode` whose parent is the
-/// section:
-///
-/// ```text
-/// InputSectionNode
-///   InputKeyword "input"
-///   OpenBrace "{"
-///   TypeRefNode
-///     Ident "valida"
-/// ```
-///
-/// A declaration such as `Int a` nests deeper than that, so it is still
-/// excluded.
-fn is_directly_within_section(parent: &SyntaxNode, section: &SyntaxNode) -> bool {
-    parent == section
-        || (parent.kind() == SyntaxKind::TypeRefNode && parent.parent().as_ref() == Some(section))
 }
 
 /// Adds a snippet completion for an empty `validation` block.
