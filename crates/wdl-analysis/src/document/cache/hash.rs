@@ -190,7 +190,7 @@ impl HashableItem for ImportStatement {
                 Some(text) => hash_text(&mut signature_hasher, text.text()),
             },
             ImportSource::ModulePath(path) => {
-                hash_text(&mut signature_hasher, &path.text());
+                hash_text(&mut signature_hasher, path.text());
             }
         }
 
