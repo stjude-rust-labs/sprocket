@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.29.0 - 2026-12-09
+
 ### Added
 
 * Added WDL 1.4 type checking and completions for the `preemptible` task hint and the
@@ -64,10 +66,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
 * Fixed hover docs for tasks, workflows, and structs rendering plain `parameter_meta` strings as
   backticked bullet items instead of plain text like doc comments
-  ([#1404](https://github.com/stjude-rust-labs/sprocket/issues/1404)).
+  ([#1450](https://github.com/stjude-rust-labs/sprocket/pull/1450)).
 * Updated the `read_tsv` documentation to match
   [`openwdl/wdl#787`](https://github.com/openwdl/wdl/pull/787): the two-argument form statically
-  returns `Array[Object]` and its `Boolean` argument must evaluate to `true`.
+  returns `Array[Object]` and its `Boolean` argument must evaluate to `true`
+  ([#1383](https://github.com/stjude-rust-labs/sprocket/pull/1383)).
 * Updated the WDL 1.2+ `basename` and `size` documentation to describe the explicit `String` path
   overloads specified in [`openwdl/wdl#790`](https://github.com/openwdl/wdl/pull/790)
   ([#1391](https://github.com/stjude-rust-labs/sprocket/pull/1391)).

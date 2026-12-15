@@ -16,3 +16,9 @@ error: expected target type name, but found `from` keyword
 5 │ import "lib.wdl" alias Bar as from
   │                               ^^^^ unexpected `from` keyword
 
+error: expected symbolic module path component, but found `from` keyword
+  ┌─ tests/parsing/from-as-ident-imports/source.wdl:8:16
+  │
+8 │ import openwdl/from/csvkit
+  │                ^^^^ unexpected `from` keyword
+
