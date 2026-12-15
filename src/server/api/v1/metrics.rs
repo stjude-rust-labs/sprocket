@@ -12,12 +12,10 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::error::Error;
-use super::send_command;
 use super::tasks::Task;
 use crate::server::api::v1::RunStatus;
 use crate::server::api::v1::TaskStatus;
 use crate::system::v1::db::RunBackend;
-use crate::system::v1::exec::svc::run_manager::RunManagerCmd;
 
 /// The page size used when collecting every task of a run.
 const METRICS_PAGE_SIZE: i64 = 500;
@@ -302,28 +300,19 @@ pub async fn get_run_metrics(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<RunMetricsResponse>, Error> {
-    let run = send_command(&state.run_manager_tx, |rx| RunManagerCmd::GetStatus {
-        id,
-        rx,
-    })
-    .await?
-    .run;
+    let db = state.database();
+    let run = db.read_run(id).await?;
 
     // Collect every task of the run, paging through the results.
     let mut tasks: Vec<Task> = Vec::new();
     let mut after = None;
     loop {
-        let response = send_command(&state.run_manager_tx, |rx| RunManagerCmd::ListTasks {
-            run_id: Some(id),
-            status: None,
-            limit: Some(METRICS_PAGE_SIZE),
-            after: after.take(),
-            rx,
-        })
-        .await?;
+        let page = db
+            .read_tasks(Some(id), None, Some(METRICS_PAGE_SIZE), after.as_ref())
+            .await?;
 
-        tasks.extend(response.tasks.into_iter().map(Task::from));
-        match response.next {
+        tasks.extend(page.records.into_iter().map(Task::from));
+        match page.next {
             Some(next) => after = Some(next),
             None => break,
         }

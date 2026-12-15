@@ -28,13 +28,10 @@ use crate::analysis::Source;
 use crate::config::Config;
 use crate::config::FallbackVersion;
 use crate::config::ServerConfig;
-use crate::system::v1::db::Cursor;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::DatabaseError;
-use crate::system::v1::db::LogSource;
 use crate::system::v1::db::RunStatus;
 use crate::system::v1::db::SprocketCommand;
-use crate::system::v1::db::TaskStatus;
 use crate::system::v1::exec::ConfigError;
 use crate::system::v1::exec::JsonObject;
 use crate::system::v1::exec::RunnableExecutor;
@@ -253,83 +250,9 @@ impl RunManagerSvc {
                         .await;
                     let _ = rx.send(result);
                 }
-                RunManagerCmd::GetStatus { id, rx } => {
-                    trace!(?id, "received `GetStatus` command");
-                    let result = get_run(&self.db, id).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::List {
-                    status,
-                    limit,
-                    after,
-                    rx,
-                } => {
-                    trace!(?status, ?limit, ?after, "received `List` command");
-                    let result = list_runs(&self.db, status, limit, after).await;
-                    let _ = rx.send(result);
-                }
                 RunManagerCmd::Cancel { id, rx } => {
                     trace!(?id, "received `Cancel` command");
                     let result = cancel_run(&self.db, &self.runs, id).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::GetOutputs { id, rx } => {
-                    trace!(?id, "received `GetOutputs` command");
-                    let result = get_run_outputs(&self.db, id).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::GetSession { id, rx } => {
-                    trace!(?id, "received `GetSession` command");
-                    let result = get_session_for_run(&self.db, id).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::ListSessions { limit, after, rx } => {
-                    trace!(?limit, ?after, "received `ListSessions` command");
-                    let result = list_sessions(&self.db, limit, after).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::ListTasks {
-                    run_id,
-                    status,
-                    limit,
-                    after,
-                    rx,
-                } => {
-                    trace!(
-                        ?run_id,
-                        ?status,
-                        ?limit,
-                        ?after,
-                        "received `ListTasks` command"
-                    );
-                    let result = list_tasks(&self.db, run_id, status, limit, after).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::CountRunTasksByStatus { run_id, rx } => {
-                    trace!(?run_id, "received `CountRunTasksByStatus` command");
-                    let result = count_run_tasks_by_status(&self.db, run_id).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::GetTask { name, rx } => {
-                    trace!(?name, "received `GetTask` command");
-                    let result = get_task(&self.db, name).await;
-                    let _ = rx.send(result);
-                }
-                RunManagerCmd::GetTaskLogs {
-                    name,
-                    stream,
-                    limit,
-                    after,
-                    rx,
-                } => {
-                    trace!(
-                        ?name,
-                        ?stream,
-                        ?limit,
-                        ?after,
-                        "received `GetTaskLogs` command"
-                    );
-                    let result = get_task_logs(&self.db, name, stream, limit, after).await;
                     let _ = rx.send(result);
                 }
                 RunManagerCmd::Drain { rx } => {
@@ -563,41 +486,6 @@ pub enum SubmitRunError {
     ShuttingDown(CancellationContextState),
 }
 
-/// Error type for getting a run.
-#[derive(Debug, Error)]
-pub enum GetRunError {
-    /// Database error.
-    #[error(transparent)]
-    Database(#[from] DatabaseError),
-    /// Run not found.
-    #[error("run not found: `{0}`")]
-    NotFound(Uuid),
-}
-
-/// Gets a run by ID.
-async fn get_run(db: &Arc<dyn Database>, id: Uuid) -> Result<RunResponse, GetRunError> {
-    let run = db.read_run(id).await.map_err(|error| match error {
-        DatabaseError::NotFound(_) => GetRunError::NotFound(id),
-        error => GetRunError::Database(error),
-    })?;
-    Ok(RunResponse { run })
-}
-
-/// Lists all runs given the filter criteria.
-async fn list_runs(
-    db: &Arc<dyn Database>,
-    status: Option<RunStatus>,
-    limit: Option<i64>,
-    after: Option<Cursor>,
-) -> Result<ListRunsResponse, DatabaseError> {
-    let page = db.read_runs(status, limit, after.as_ref()).await?;
-    Ok(ListRunsResponse {
-        runs: page.records,
-        total: page.total,
-        next: page.next,
-    })
-}
-
 /// Error type for canceling a run.
 #[derive(Debug, Error)]
 pub enum CancelRunError {
@@ -700,117 +588,6 @@ async fn cancel_run(
     Ok(CancelRunResponse { id })
 }
 
-/// Error type for getting run outputs.
-#[derive(Debug, Error)]
-pub enum GetRunOutputsError {
-    /// Database error.
-    #[error("database error: {0}")]
-    Database(#[from] crate::system::v1::db::DatabaseError),
-    /// Run not found.
-    #[error("the run with id `{0}` was not found")]
-    NotFound(Uuid),
-}
-
-/// Attempts to get the outputs for a run.
-async fn get_run_outputs(
-    db: &Arc<dyn Database>,
-    id: Uuid,
-) -> Result<RunOutputsResponse, GetRunOutputsError> {
-    let outputs = db.read_run_outputs(id).await.map_err(|error| match error {
-        DatabaseError::NotFound(_) => GetRunOutputsError::NotFound(id),
-        error => GetRunOutputsError::Database(error),
-    })?;
-
-    Ok(RunOutputsResponse { outputs })
-}
-
-/// Gets all sessions given the filter criteria.
-async fn list_sessions(
-    db: &Arc<dyn Database>,
-    limit: Option<i64>,
-    after: Option<Cursor>,
-) -> Result<ListSessionsResponse, DatabaseError> {
-    let page = db.read_sessions(limit, after.as_ref()).await?;
-    Ok(ListSessionsResponse {
-        sessions: page.records,
-        total: page.total,
-        next: page.next,
-    })
-}
-
-/// Error type for getting an session.
-#[derive(Debug, Error)]
-pub enum GetSessionError {
-    /// Database error.
-    #[error("database error: {0}")]
-    Database(#[from] crate::system::v1::db::DatabaseError),
-    /// Session not found.
-    #[error("the run with id `{0}` was not found")]
-    NotFound(Uuid),
-}
-
-/// Gets the session entry associated with a run.
-async fn get_session_for_run(
-    db: &Arc<dyn Database>,
-    id: Uuid,
-) -> Result<SessionResponse, GetSessionError> {
-    let session = db.read_session(id).await.map_err(|error| match error {
-        DatabaseError::NotFound(_) => GetSessionError::NotFound(id),
-        error => GetSessionError::Database(error),
-    })?;
-
-    Ok(SessionResponse { session })
-}
-
-/// Gets all tasks given the filter criteria.
-async fn list_tasks(
-    db: &Arc<dyn Database>,
-    run_id: Option<Uuid>,
-    status: Option<TaskStatus>,
-    limit: Option<i64>,
-    after: Option<Cursor>,
-) -> Result<ListTasksResponse, DatabaseError> {
-    let page = db.read_tasks(run_id, status, limit, after.as_ref()).await?;
-    Ok(ListTasksResponse {
-        tasks: page.records,
-        total: page.total,
-        next: page.next,
-    })
-}
-
-/// Counts a run's tasks grouped by status.
-async fn count_run_tasks_by_status(
-    db: &Arc<dyn Database>,
-    run_id: Uuid,
-) -> Result<RunTaskCountsResponse, DatabaseError> {
-    let counts = db.read_run_task_counts(run_id).await?;
-    Ok(RunTaskCountsResponse { counts })
-}
-
-/// Gets a task with a given name.
-async fn get_task(db: &Arc<dyn Database>, name: String) -> Result<GetTaskResponse, DatabaseError> {
-    let task = db.read_task(&name).await?;
-    Ok(GetTaskResponse { task })
-}
-
-/// Gets the logs for a task with a name given the filter criteria.
-async fn get_task_logs(
-    db: &Arc<dyn Database>,
-    name: String,
-    stream: Option<LogSource>,
-    limit: Option<i64>,
-    after: Option<Cursor>,
-) -> Result<ListTaskLogsResponse, DatabaseError> {
-    let page = db
-        .read_task_logs(&name, stream, limit, after.as_ref())
-        .await?;
-    Ok(ListTaskLogsResponse {
-        logs: page.records,
-        total: page.total,
-        next: page.next,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use sqlx::SqlitePool;
@@ -882,29 +659,6 @@ mod tests {
             .expect("failed to get run")
             .expect("run not found");
         assert_eq!(run.status, RunStatus::Completed, "{:?}", run.error);
-    }
-
-    #[sqlx::test]
-    async fn read_compatibility_helpers_preserve_not_found_errors(pool: SqlitePool) {
-        let db: Arc<dyn Database> = Arc::new(
-            SqliteDatabase::from_pool(pool)
-                .await
-                .expect("failed to create database"),
-        );
-        let id = Uuid::new_v4();
-
-        assert!(matches!(
-            get_run(&db, id).await,
-            Err(GetRunError::NotFound(found)) if found == id
-        ));
-        assert!(matches!(
-            get_run_outputs(&db, id).await,
-            Err(GetRunOutputsError::NotFound(found)) if found == id
-        ));
-        assert!(matches!(
-            get_session_for_run(&db, id).await,
-            Err(GetSessionError::NotFound(found)) if found == id
-        ));
     }
 
     #[sqlx::test]

@@ -98,6 +98,7 @@ async fn direct_reads_bypass_manager(pool: sqlx::SqlitePool) {
         paths::LIST_TASKS.to_string(),
         paths::list_run_tasks(run_id),
         paths::run_task_counts(run_id),
+        paths::run_metrics(run_id),
         paths::get_task("test-task"),
         paths::get_task_logs("test-task"),
     ] {

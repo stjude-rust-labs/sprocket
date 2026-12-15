@@ -1065,15 +1065,21 @@ async fn run_metrics_reports_transfer_totals_for_failed_run(pool: sqlx::SqlitePo
 async fn run_metrics_for_unknown_run_returns_404(pool: sqlx::SqlitePool) {
     let (app, _db, _temp) = create_test_server(pool).await;
 
+    let id = Uuid::new_v4();
     let response = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(paths::run_metrics(Uuid::new_v4()))
+                .uri(paths::run_metrics(id))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["kind"], "NotFound");
+    assert_eq!(body["message"], format!("run not found: `{id}`"));
 }
