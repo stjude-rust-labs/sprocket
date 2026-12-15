@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+* `FormatElement` now has a `document_version` field which will allow version aware formatting
+  decisions. The `AstElementFormatExt::into_format_element()` method now takes a
+  `fallback_version: Option<SupportedVersion>` argument
+  ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+
+### Removed
+
+* Removed the `wdl_format::element::node` module which contained the `AstNodeFormatExt` trait.
+  Instead, use `wdl_format::element::AstElementFormatExt` which has now been implemented for AST
+  `Node` ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+
 ### Fixed
 
 * When a brace style command mixes tabs and spaces, the formatter keeps both braces.
