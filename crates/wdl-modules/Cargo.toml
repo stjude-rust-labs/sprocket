@@ -21,7 +21,6 @@ test-utils = []
 git-resolver = [
     "dep:bon",
     "dep:bytesize",
-    "dep:dirs",
     "dep:futures",
     "dep:git2",
     "dep:tokio",
@@ -35,7 +34,6 @@ async-trait = { workspace = true }
 base64 = { workspace = true }
 bon = { workspace = true, optional = true }
 bytesize = { workspace = true, optional = true }
-dirs = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true }
 futures = { workspace = true, optional = true }
 git2 = { workspace = true, optional = true, features = ["https", "ssh"] }

@@ -7008,13 +7008,10 @@ name = "wdl-ast"
 version = "0.28.0"
 dependencies = [
  "approx",
- "codespan-reporting",
- "colored",
  "macropol",
  "paste",
  "pretty_assertions",
  "pyo3",
- "rayon",
  "rowan",
  "sprocket-py-macros",
  "url",
@@ -7049,7 +7046,6 @@ dependencies = [
  "path-clean",
  "pathdiff",
  "pulldown-cmark",
- "schemars 1.2.3",
  "serde",
  "serde_json",
  "tempfile",
@@ -7078,7 +7074,6 @@ dependencies = [
  "cloud-copy",
  "codespan-reporting",
  "crankshaft",
- "dirs 7.0.0",
  "futures",
  "globset",
  "indexmap 2.15.0",
@@ -7121,7 +7116,6 @@ dependencies = [
  "wdl-analysis",
  "wdl-ast",
  "wdl-grammar",
- "which",
 ]
 
 [[package]]
@@ -7187,7 +7181,6 @@ dependencies = [
  "url",
  "wdl-analysis",
  "wdl-ast",
- "wdl-modules",
 ]
 
 [[package]]
@@ -7201,7 +7194,6 @@ dependencies = [
  "futures",
  "indexmap 2.15.0",
  "line-index",
- "parking_lot 0.13.0",
  "pretty_assertions",
  "serde",
  "serde_json",
@@ -7230,7 +7222,6 @@ dependencies = [
  "base64 0.23.1",
  "bon",
  "bytesize",
- "dirs 7.0.0",
  "ed25519-dalek 3.0.0",
  "futures",
  "git2",
