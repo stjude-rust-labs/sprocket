@@ -128,21 +128,22 @@ pub struct RunManagerSvc {
     image_overrides: ContainerImageOverrides,
 }
 
+#[bon::bon]
 impl RunManagerSvc {
     /// Create a new run manager.
-    #[expect(clippy::too_many_arguments)]
+    #[builder]
     pub async fn new(
         server_config: ServerConfig,
         eval_config: EvaluationConfig,
-        modules_config: ModulesConfig,
-        fallback_version: FallbackVersion,
-        feature_flags: FeatureFlags,
-        no_ignore: bool,
-        report_mode: Mode,
-        colorize: bool,
+        modules_config: Option<ModulesConfig>,
+        fallback_version: Option<FallbackVersion>,
+        feature_flags: Option<FeatureFlags>,
+        no_ignore: Option<bool>,
+        report_mode: Option<Mode>,
+        colorize: Option<bool>,
         db: Arc<dyn Database>,
         rx: Rx,
-        image_overrides: ContainerImageOverrides,
+        image_overrides: Option<ContainerImageOverrides>,
         shutdown: CancellationContext,
     ) -> Result<Self> {
         let semaphore = Option::<usize>::from(server_config.max_concurrent_runs)
@@ -155,10 +156,10 @@ impl RunManagerSvc {
         Ok(Self {
             config: server_config,
             engine,
-            fallback_version,
-            feature_flags,
-            no_ignore,
-            modules_config,
+            fallback_version: fallback_version.unwrap_or_default(),
+            feature_flags: feature_flags.unwrap_or_default(),
+            no_ignore: no_ignore.unwrap_or(false),
+            modules_config: modules_config.unwrap_or_default(),
             output_dir,
             db,
             // Created eagerly by `run`, with a fallback on first submission.
@@ -168,9 +169,9 @@ impl RunManagerSvc {
             runs: Default::default(),
             shutdown,
             tracker: TaskTracker::new(),
-            report_mode,
-            colorize,
-            image_overrides,
+            report_mode: report_mode.unwrap_or_default(),
+            colorize: colorize.unwrap_or(true),
+            image_overrides: image_overrides.unwrap_or_default(),
         })
     }
 
@@ -417,37 +418,37 @@ impl RunManagerSvc {
     ///
     /// - the join handle of the event loop, and
     /// - the sender channel
-    #[expect(clippy::too_many_arguments)]
+    #[builder]
     pub async fn spawn(
         channel_buffer_size: usize,
         server_config: ServerConfig,
         eval_config: EvaluationConfig,
-        modules_config: ModulesConfig,
-        fallback_version: FallbackVersion,
-        feature_flags: FeatureFlags,
-        no_ignore: bool,
-        report_mode: Mode,
-        colorize: bool,
+        modules_config: Option<ModulesConfig>,
+        fallback_version: Option<FallbackVersion>,
+        feature_flags: Option<FeatureFlags>,
+        no_ignore: Option<bool>,
+        report_mode: Option<Mode>,
+        colorize: Option<bool>,
         db: Arc<dyn Database>,
-        image_overrides: ContainerImageOverrides,
+        image_overrides: Option<ContainerImageOverrides>,
         shutdown: CancellationContext,
     ) -> Result<(JoinHandle<()>, mpsc::Sender<RunManagerCmd>)> {
         let (tx, rx) = mpsc::channel(channel_buffer_size);
-        let manager = Self::new(
-            server_config,
-            eval_config,
-            modules_config,
-            fallback_version,
-            feature_flags,
-            no_ignore,
-            report_mode,
-            colorize,
-            db,
-            rx,
-            image_overrides,
-            shutdown,
-        )
-        .await?;
+        let manager = Self::builder()
+            .server_config(server_config)
+            .eval_config(eval_config)
+            .maybe_modules_config(modules_config)
+            .maybe_fallback_version(fallback_version)
+            .maybe_feature_flags(feature_flags)
+            .maybe_no_ignore(no_ignore)
+            .maybe_report_mode(report_mode)
+            .maybe_colorize(colorize)
+            .db(db)
+            .rx(rx)
+            .maybe_image_overrides(image_overrides)
+            .shutdown(shutdown)
+            .build()
+            .await?;
         let handle = tokio::spawn(manager.run());
         Ok((handle, tx))
     }
@@ -882,22 +883,15 @@ mod tests {
             .await
             .expect("failed to create session");
         let (_tx, rx) = mpsc::channel(1);
-        let manager = RunManagerSvc::new(
-            server_config,
-            eval_config,
-            ModulesConfig::default(),
-            FallbackVersion::default(),
-            FeatureFlags::default(),
-            false,
-            Mode::default(),
-            false,
-            db.clone(),
-            rx,
-            ContainerImageOverrides::default(),
-            CancellationContext::default(),
-        )
-        .await
-        .expect("failed to create run manager");
+        let manager = RunManagerSvc::builder()
+            .server_config(server_config)
+            .eval_config(eval_config)
+            .db(db.clone())
+            .rx(rx)
+            .shutdown(CancellationContext::default())
+            .build()
+            .await
+            .expect("failed to create run manager");
         let response = manager
             .submit_run(
                 session_id,
@@ -1079,22 +1073,15 @@ mod tests {
         shutdown: CancellationContext,
     ) -> RunManagerSvc {
         let (_tx, rx) = mpsc::channel(1);
-        RunManagerSvc::new(
-            server_config,
-            eval_config,
-            ModulesConfig::default(),
-            FallbackVersion::default(),
-            FeatureFlags::default(),
-            false,
-            Mode::default(),
-            false,
-            db,
-            rx,
-            ContainerImageOverrides::default(),
-            shutdown,
-        )
-        .await
-        .expect("failed to create run manager")
+        RunManagerSvc::builder()
+            .server_config(server_config)
+            .eval_config(eval_config)
+            .db(db)
+            .rx(rx)
+            .shutdown(shutdown)
+            .build()
+            .await
+            .expect("failed to create run manager")
     }
 
     /// Writes `WAIT_TASK` into `dir` and returns its path.
@@ -1363,22 +1350,15 @@ mod tests {
         let (db, _) = test_db(pool).await;
         let shutdown = CancellationContext::new(FailureMode::Fast);
         let (server_config, eval_config) = local_configs(dir, FailureMode::Fast).await;
-        let (_, tx) = RunManagerSvc::spawn(
-            16,
-            server_config,
-            eval_config,
-            ModulesConfig::default(),
-            FallbackVersion::default(),
-            FeatureFlags::default(),
-            false,
-            Mode::default(),
-            false,
-            db.clone(),
-            ContainerImageOverrides::default(),
-            shutdown.clone(),
-        )
-        .await
-        .expect("failed to spawn run manager");
+        let (_, tx) = RunManagerSvc::spawn()
+            .channel_buffer_size(16)
+            .server_config(server_config)
+            .eval_config(eval_config)
+            .db(db.clone())
+            .shutdown(shutdown.clone())
+            .call()
+            .await
+            .expect("failed to spawn run manager");
 
         let (rx_tx, rx) = tokio::sync::oneshot::channel();
         tx.send(RunManagerCmd::Submit {

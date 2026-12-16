@@ -7,7 +7,6 @@ use axum::http::Request;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
 use serde_json::json;
-use sprocket::FallbackVersion;
 use sprocket::server::AppState;
 use sprocket::server::ServerFailureMode;
 use sprocket::server::create_router;
@@ -21,12 +20,8 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
-use wdl::analysis::FeatureFlags;
-use wdl::diagnostics::Mode;
 use wdl::engine::CancellationContext;
-use wdl::engine::ContainerImageOverrides;
 use wdl::engine::config::FailureMode;
-use wdl_modules::resolver::ModulesConfig;
 
 /// Create a test server with real database and filesystem.
 #[bon::builder]
@@ -48,22 +43,15 @@ async fn create_test_server(
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
 
-    let (_, run_manager_tx) = RunManagerSvc::spawn(
-        1000,
-        server_config,
-        eval_config,
-        ModulesConfig::default(),
-        FallbackVersion::default(),
-        FeatureFlags::default(),
-        false,
-        Mode::default(),
-        true,
-        db.clone(),
-        ContainerImageOverrides::default(),
-        CancellationContext::default(),
-    )
-    .await
-    .expect("failed to create run manager service");
+    let (_, run_manager_tx) = RunManagerSvc::spawn()
+        .channel_buffer_size(1000)
+        .server_config(server_config)
+        .eval_config(eval_config)
+        .db(db.clone())
+        .shutdown(CancellationContext::default())
+        .call()
+        .await
+        .expect("failed to spawn run manager service");
 
     // Wait for manager to be ready
     let (tx, rx) = oneshot::channel();

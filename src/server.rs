@@ -134,21 +134,21 @@ async fn create_server_app(
         .display()
         .to_string();
     let shutdown = ShutdownController::new(eval_config.engine.failure_mode);
-    let (run_manager, run_manager_tx) = RunManagerSvc::spawn(
-        DEFAULT_CHANNEL_BUFFER_SIZE,
-        config.server.clone(),
-        eval_config,
-        config.modules,
-        config.common.wdl.fallback_version,
-        config.common.wdl.feature_flags,
-        config.common.no_ignore,
-        report_mode,
-        output.colorize(),
-        db.clone(),
-        lock_file.as_container_overrides().unwrap_or_default(),
-        shutdown.context().clone(),
-    )
-    .await?;
+    let (run_manager, run_manager_tx) = RunManagerSvc::spawn()
+        .channel_buffer_size(DEFAULT_CHANNEL_BUFFER_SIZE)
+        .server_config(config.server.clone())
+        .eval_config(eval_config)
+        .modules_config(config.modules)
+        .fallback_version(config.common.wdl.fallback_version)
+        .feature_flags(config.common.wdl.feature_flags)
+        .no_ignore(config.common.no_ignore)
+        .report_mode(report_mode)
+        .colorize(output.colorize())
+        .db(db.clone())
+        .maybe_image_overrides(lock_file.as_container_overrides())
+        .shutdown(shutdown.context().clone())
+        .call()
+        .await?;
 
     let state = AppState::builder()
         .run_manager_tx(run_manager_tx.clone())
