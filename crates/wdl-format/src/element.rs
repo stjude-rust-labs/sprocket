@@ -3,11 +3,11 @@
 use std::iter::Peekable;
 
 use nonempty::NonEmpty;
+use wdl_ast::AstNode as _;
 use wdl_ast::Element;
 use wdl_ast::Node;
+use wdl_ast::SupportedVersion;
 use wdl_ast::SyntaxTokenExt;
-
-pub mod node;
 
 /// An iterator that asserts that all items have been consumed when dropped.
 pub struct AssertConsumedIter<I: Iterator>(Peekable<I>);
@@ -45,6 +45,14 @@ where
     }
 }
 
+/// Error while creating a [`FormatElement`].
+#[derive(thiserror::Error, Debug)]
+pub enum FormatError {
+    /// Unsupported document version.
+    #[error("the document has a missing or unsupported WDL version")]
+    UnsupportedVersion,
+}
+
 /// A formattable element.
 #[derive(Clone, Debug)]
 pub struct FormatElement {
@@ -53,12 +61,23 @@ pub struct FormatElement {
 
     /// Children as format elements.
     children: Option<NonEmpty<Box<FormatElement>>>,
+
+    /// Version of the document this element is from.
+    document_version: SupportedVersion,
 }
 
 impl FormatElement {
     /// Creates a new [`FormatElement`].
-    pub fn new(element: Element, children: Option<NonEmpty<Box<FormatElement>>>) -> Self {
-        Self { element, children }
+    pub fn new(
+        element: Element,
+        children: Option<NonEmpty<Box<FormatElement>>>,
+        document_version: SupportedVersion,
+    ) -> Self {
+        Self {
+            element,
+            children,
+            document_version,
+        }
     }
 
     /// Gets the inner element.
@@ -74,6 +93,11 @@ impl FormatElement {
             // that no children are ever forgotten to be formatted (they must be
             // explicitly consumed and dropped).
             .map(|children| AssertConsumedIter::new(children.iter().map(|c| c.as_ref())))
+    }
+
+    /// Gets the version of the document this element is from.
+    pub fn document_version(&self) -> SupportedVersion {
+        self.document_version
     }
 
     /// Returns `true` if the underlying syntax for `element` contains a comment
@@ -101,27 +125,59 @@ impl FormatElement {
 /// An extension trait for formatting [`Element`]s.
 pub trait AstElementFormatExt {
     /// Consumes `self` and returns the [`Element`] as a [`FormatElement`].
-    fn into_format_element(self) -> FormatElement;
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FormatError::UnsupportedVersion`] if the document has no
+    /// version statement, or if its version is not recognized and
+    /// `fallback_version` is `None`.
+    fn into_format_element(
+        self,
+        fallback_version: Option<SupportedVersion>,
+    ) -> Result<FormatElement, FormatError>;
 }
 
 impl AstElementFormatExt for Element {
-    fn into_format_element(self) -> FormatElement
+    fn into_format_element(
+        self,
+        fallback_version: Option<SupportedVersion>,
+    ) -> Result<FormatElement, FormatError>
     where
         Self: Sized,
     {
+        let root = self.inner().tree_top();
+        let version = wdl_ast::Document::cast(root)
+            .and_then(|d| d.supported_version(fallback_version))
+            .ok_or(FormatError::UnsupportedVersion)?;
         let children = match &self {
-            Element::Node(node) => collate(node),
+            Element::Node(node) => collate(node, version),
             Element::Token(_) => None,
         };
 
-        FormatElement::new(self, children)
+        Ok(FormatElement::new(self, children, version))
+    }
+}
+
+impl AstElementFormatExt for Node {
+    fn into_format_element(
+        self,
+        fallback_version: Option<SupportedVersion>,
+    ) -> Result<FormatElement, FormatError>
+    where
+        Self: Sized,
+    {
+        let element = Element::Node(self);
+        element.into_format_element(fallback_version)
     }
 }
 
 /// Collates the children of a particular node.
 ///
 /// This function ignores trivia.
-fn collate(node: &Node) -> Option<NonEmpty<Box<FormatElement>>> {
+fn collate(
+    node: &Node,
+    document_version: SupportedVersion,
+) -> Option<NonEmpty<Box<FormatElement>>> {
     let mut results = Vec::new();
     let stream = node.inner().children_with_tokens().filter_map(|syntax| {
         if syntax.kind().is_trivia() {
@@ -133,11 +189,15 @@ fn collate(node: &Node) -> Option<NonEmpty<Box<FormatElement>>> {
 
     for element in stream {
         let children = match element {
-            Element::Node(ref node) => collate(node),
+            Element::Node(ref node) => collate(node, document_version),
             Element::Token(_) => None,
         };
 
-        results.push(Box::new(FormatElement { element, children }));
+        results.push(Box::new(FormatElement {
+            element,
+            children,
+            document_version,
+        }));
     }
 
     if !results.is_empty() {
@@ -158,7 +218,7 @@ mod tests {
     use wdl_ast::Node;
     use wdl_ast::SyntaxKind;
 
-    use crate::element::node::AstNodeFormatExt;
+    use crate::element::AstElementFormatExt as _;
 
     #[test]
     fn smoke() {
@@ -184,7 +244,7 @@ workflow bar # This is an inline comment on the workflow ident.
         assert!(diagnostics.is_empty());
         let document = document.ast().into_v1().unwrap();
 
-        let format_element = Node::Ast(document).into_format_element();
+        let format_element = Node::Ast(document).into_format_element(None).unwrap();
         let mut children = format_element.children().unwrap();
 
         // Version statement.
@@ -289,7 +349,7 @@ task foo # This is an inline comment on the task ident.
         assert!(diagnostics.is_empty());
         let document = document.ast().into_v1().unwrap();
 
-        let format_element = Node::Ast(document).into_format_element();
+        let format_element = Node::Ast(document).into_format_element(None).unwrap();
         fn inner(format_element: &crate::element::FormatElement) {
             let mut _children = format_element.children().unwrap();
         }
