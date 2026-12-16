@@ -2238,7 +2238,7 @@
           ]
         },
         {
-          "description": "Use the experimental LSF + Apptainer task execution backend.\n\nRequires enabling experimental features.",
+          "description": "Use the experimental LSF + Apptainer task execution backend.",
           "type": "object",
           "properties": {
             "type": {
@@ -2328,7 +2328,7 @@
           ]
         },
         {
-          "description": "Use the experimental Slurm + Apptainer task execution backend.\n\nRequires enabling experimental features.",
+          "description": "Use the experimental Slurm + Apptainer task execution backend.",
           "type": "object",
           "properties": {
             "type": {

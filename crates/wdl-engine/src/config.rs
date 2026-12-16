@@ -1365,8 +1365,6 @@ pub enum BackendConfig {
         config: TesBackendConfig,
     },
     /// Use the experimental LSF + Apptainer task execution backend.
-    ///
-    /// Requires enabling experimental features.
     LsfApptainer {
         /// The inner LSF Apptainer backend configuration.
         #[toml(default, style = Header, flatten, with = flatten_any)]
@@ -1374,8 +1372,6 @@ pub enum BackendConfig {
         config: LsfApptainerBackendConfig,
     },
     /// Use the experimental Slurm + Apptainer task execution backend.
-    ///
-    /// Requires enabling experimental features.
     SlurmApptainer {
         /// The inner Slurm Apptainer backend configuration.
         #[toml(default, style = Header, flatten, with = flatten_any)]
