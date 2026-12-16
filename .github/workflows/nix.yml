@@ -2,9 +2,9 @@ name: Nix
 
 # Builds the flake to keep the `nix build`/`nix run` install path working. The
 # heavy build runs on every push to `main` and on pull requests that touch the
-# flake or the Cargo manifests—the only changes that can break it now that
-# dependencies are vendored straight from `Cargo.lock`. Releases are gated
-# separately in `release.yml`.
+# flake, the Cargo manifests, or this workflow—the only changes that can break
+# it now that dependencies are vendored straight from `Cargo.lock`. Releases are
+# gated separately in `release.yml`.
 on:
   push:
     branches:
@@ -16,6 +16,7 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "**/*.nix"
+      - ".github/workflows/nix.yml"
   workflow_dispatch:
 
 jobs:
@@ -23,8 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      # Pinned because `cache-nix-action` cannot merge store databases created
+      # by Determinate Nix 3.25.0. Remove the pin once
+      # https://github.com/nix-community/cache-nix-action/issues/372 is fixed,
+      # here and in `release.yml`.
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v22
+        with:
+          source-tag: v3.24.5
       - name: Cache the Nix store
         uses: nix-community/cache-nix-action@v7.0.2
         with:

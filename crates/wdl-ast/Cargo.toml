@@ -29,10 +29,7 @@ wdl-grammar = { path = "../wdl-grammar", version = "0.28.0" }
 
 [dev-dependencies]
 approx = { workspace = true }
-codespan-reporting = { workspace = true }
-colored = { workspace = true }
 pretty_assertions = { workspace = true }
-rayon = { workspace = true }
 
 [lints]
 workspace = true
