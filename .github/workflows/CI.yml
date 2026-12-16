@@ -104,7 +104,7 @@ jobs:
         with:
           use_pyproject: true
 
-  sort-imports:
+  python-sort-imports:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -124,7 +124,7 @@ jobs:
 
   approve:
     name: Approve full suite
-    needs: [spelling, format, sort, workspace-checks, lint-linux, python-format, sort-imports]
+    needs: [spelling, format, sort, workspace-checks, lint-linux, python-format, python-sort-imports]
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -470,7 +470,7 @@ jobs:
       - workspace-checks
       - lint-linux
       - python-format
-      - sort-imports
+      - python-sort-imports
       - approve
       - lint
       - check-fuzz
