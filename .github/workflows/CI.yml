@@ -223,10 +223,8 @@ jobs:
             cargo-llvm-cov@0.9
             nextest@0.9
 
-      # Match wdl-doc's Pagefind version so parallel tests don't race to install it.
-      - name: Install Pagefind
+      - uses: ./.github/actions/install-pagefind
         if: runner.os == 'Linux'
-        run: &install-pagefind npx -y pagefind@1.6.0 --help
 
       # nextest doesn't support doc tests yet (https://github.com/nextest-rs/nextest/issues/16),
       # so nextest coverage and doctest coverage are collected in separate `--no-report` passes
@@ -269,8 +267,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-      - name: Pre-warm Pagefind
-        run: *install-pagefind
+      - uses: ./.github/actions/install-pagefind
       - name: Build sprocket
         run: cargo build --release --locked --bin sprocket
       - name: Generate documentation
@@ -312,9 +309,7 @@ jobs:
             cargo-llvm-cov@0.9
             nextest@0.9
 
-      # See the `test` job
-      - name: Install Pagefind
-        run: *install-pagefind
+      - uses: ./.github/actions/install-pagefind
 
       - name: Pull test images
         if: runner.os == 'Linux'
