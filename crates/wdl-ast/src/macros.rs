@@ -25,7 +25,7 @@ macro_rules! enum_accessors {
                 /// * Else, [`None`] is returned.
                 pub fn [<as_ $suffix>](&self) -> Option<&$inner<$($generic),+>> {
                     match self {
-                        Self::$variant(inner) => Some(inner),
+                        $name::$variant(inner) => Some(inner),
                         _ => None,
                     }
                 }
@@ -46,7 +46,7 @@ macro_rules! enum_accessors {
                 /// * Else, [`None`] is returned.
                 pub fn [<into_ $suffix>](self) -> Option<$inner<$($generic),+>> {
                     match self {
-                        Self::$variant(inner) => Some(inner),
+                        $name::$variant(inner) => Some(inner),
                         _ => None,
                     }
                 }
@@ -67,7 +67,7 @@ macro_rules! enum_accessors {
                 /// Panics if `self` is not a [`$&name::$&variant`].
                 pub fn [<unwrap_ $suffix>](self) -> $inner<$($generic),+> {
                     match self {
-                        Self::$variant(inner) => inner,
+                        $name::$variant(inner) => inner,
                         _ => panic!("expected `$&name::$&variant` but got a different variant"),
                     }
                 }
