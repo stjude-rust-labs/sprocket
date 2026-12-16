@@ -3536,8 +3536,18 @@ mod tests {
             ..Default::default()
         };
 
-        let toml = toml_spanner::to_string(&engine_config).unwrap();
-        assert!(toml.contains("secret"), "`{toml}` contains a secret");
+        let mut redacted = engine_config.clone();
+        redacted.redact();
+        let unredacted_toml = toml_spanner::to_string(&engine_config).unwrap();
+        let redacted_toml = toml_spanner::to_string(&redacted).unwrap();
+        assert!(
+            unredacted_toml.contains("\"secret\""),
+            "`{unredacted_toml}` contains a secret"
+        );
+        assert!(
+            !redacted_toml.contains("\"secret\""),
+            "`{redacted_toml}` contains a secret"
+        );
 
         let tes_basic_auth_config = BackendConfig::Tes {
             config: TesBackendConfig {
@@ -3559,8 +3569,18 @@ mod tests {
             },
         };
 
-        let toml = toml_spanner::to_string(&tes_basic_auth_config).unwrap();
-        assert!(toml.contains("secret"), "`{toml}` contains a secret");
+        let mut redacted = tes_basic_auth_config.clone();
+        redacted.redact();
+        let unredacted_toml = toml_spanner::to_string(&tes_basic_auth_config).unwrap();
+        let redacted_toml = toml_spanner::to_string(&redacted).unwrap();
+        assert!(
+            unredacted_toml.contains("\"secret\""),
+            "`{unredacted_toml}` contains a secret"
+        );
+        assert!(
+            !redacted_toml.contains("\"secret\""),
+            "`{redacted_toml}` contains a secret"
+        );
 
         let tes_bearer_auth_config = BackendConfig::Tes {
             config: TesBackendConfig {
@@ -3581,8 +3601,18 @@ mod tests {
             },
         };
 
-        let toml = toml_spanner::to_string(&tes_bearer_auth_config).unwrap();
-        assert!(toml.contains("secret"), "`{toml}` contains a secret");
+        let mut redacted = tes_bearer_auth_config.clone();
+        redacted.redact();
+        let unredacted_toml = toml_spanner::to_string(&tes_bearer_auth_config).unwrap();
+        let redacted_toml = toml_spanner::to_string(&redacted).unwrap();
+        assert!(
+            unredacted_toml.contains("\"secret\""),
+            "`{unredacted_toml}` contains a secret"
+        );
+        assert!(
+            !redacted_toml.contains("\"secret\""),
+            "`{redacted_toml}` contains a secret"
+        );
     }
 
     #[test]
