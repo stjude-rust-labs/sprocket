@@ -235,7 +235,7 @@ jobs:
           fi
       - name: Install Apptainer
         if: steps.apptainer.outputs.run == 'true'
-        uses: eWaterCycle/setup-apptainer@95b5c781df5f72fd2271cc3cff06904a09d2a087 # v3.0.0
+        uses: eWaterCycle/setup-apptainer@v3.0.0
         with:
           apptainer-version: "1.6.0"
       - name: Build the Apptainer test image from the local Docker cache
