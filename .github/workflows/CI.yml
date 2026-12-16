@@ -346,62 +346,38 @@ jobs:
         run: rustup update stable && rustup default stable
       - run: cargo --locked doc --workspace --no-deps
 
-  # GitHub evaluates a job's condition before expanding its matrix. Use
-  # explicit names so each required OS check is reported even when skipped.
-  gauntlet-linux:
-    name: gauntlet (ubuntu-latest)
+  gauntlet:
     needs: approve
     if: &run-gauntlet >-
       ${{ !cancelled() && !failure() &&
           (github.event_name != 'pull_request' || needs.approve.outputs.gauntlet == 'true') }}
-    runs-on: ubuntu-latest
-    steps: &gauntlet
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
       - uses: actions/checkout@v7
       - run: git config --global core.autocrlf false
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - run: cargo --locked run -p gauntlet --release --bin gauntlet
 
-  gauntlet-macos:
-    name: gauntlet (macos-latest)
+  arena:
     needs: approve
     if: *run-gauntlet
-    runs-on: macos-latest
-    steps: *gauntlet
-
-  gauntlet-windows:
-    name: gauntlet (windows-latest)
-    needs: approve
-    if: *run-gauntlet
-    runs-on: windows-latest
-    steps: *gauntlet
-
-  arena-linux:
-    name: arena (ubuntu-latest)
-    needs: approve
-    if: *run-gauntlet
-    runs-on: ubuntu-latest
-    steps: &arena
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/install-shellcheck
       - run: git config --global core.autocrlf false
       - name: Update Rust
         run: rustup update stable && rustup default stable
       - run: cargo --locked run -p gauntlet --release --bin gauntlet -- --arena
-
-  arena-macos:
-    name: arena (macos-latest)
-    needs: approve
-    if: *run-gauntlet
-    runs-on: macos-latest
-    steps: *arena
-
-  arena-windows:
-    name: arena (windows-latest)
-    needs: approve
-    if: *run-gauntlet
-    runs-on: windows-latest
-    steps: *arena
 
   msrv:
     needs: approve
@@ -457,9 +433,10 @@ jobs:
           (github.event_name != 'pull_request' || needs.approve.outputs.nix == 'true') }}
     uses: ./.github/workflows/nix.yml
 
-  # GitHub accepts skipped checks for merging. Report the workspace lints
-  # and the full suite under a check name main already requires, so older
-  # PRs do not need a new check before this workflow lands.
+  # GitHub accepts skipped checks for merging, so this job decides which
+  # skips are allowed. It is the only check from this workflow that main's
+  # ruleset requires. It keeps an older check name so PRs opened before this
+  # workflow landed still report it.
   full-ci:
     name: workspace-lints-enabled
     if: always()
@@ -478,12 +455,8 @@ jobs:
       - a11y
       - engine-test
       - docs
-      - gauntlet-linux
-      - gauntlet-macos
-      - gauntlet-windows
-      - arena-linux
-      - arena-macos
-      - arena-windows
+      - gauntlet
+      - arena
       - msrv
       - udeps
       - python
@@ -499,7 +472,7 @@ jobs:
           jq -er '
             # Only accept a skipped PR job when its selector explicitly returned false.
             def selector:
-              if startswith("gauntlet-") or startswith("arena-") then "gauntlet"
+              if . == "arena" then "gauntlet"
               elif . == "a11y" or . == "spec" then "cli"
               else . end;
             .approve.outputs as $changes
