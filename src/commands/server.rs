@@ -14,7 +14,6 @@ mod submit;
 
 use std::path::PathBuf;
 
-use anyhow::Context;
 use clap::Parser;
 use clap::Subcommand;
 use url::Url;
