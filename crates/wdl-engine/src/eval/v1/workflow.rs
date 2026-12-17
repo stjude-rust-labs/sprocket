@@ -94,6 +94,8 @@ use crate::v1::INPUTS_FILE;
 use crate::v1::OUTPUTS_FILE;
 use crate::v1::write_json_file;
 
+mod prefetch;
+
 /// Helper for formatting a workflow or task identifier for a call statement.
 fn format_id(namespace: Option<&str>, target: &str, alias: &str, scatter_index: &str) -> String {
     if alias != target {
@@ -1848,16 +1850,24 @@ impl Evaluator {
             return Err(anyhow!("cannot evaluate a document with errors").into());
         }
 
-        let result = self
-            .perform_workflow_evaluation(
-                document,
-                workflow.name(),
-                inputs,
-                eval_root_dir.as_ref(),
-                workflow.name(),
-                "",
-            )
-            .await;
+        let images = self.workflow_images(document, workflow, &inputs);
+
+        let evaluation = self.perform_workflow_evaluation(
+            document,
+            workflow.name(),
+            inputs,
+            eval_root_dir.as_ref(),
+            workflow.name(),
+            "",
+        );
+
+        tokio::pin!(evaluation);
+
+        let result = tokio::select! {
+            biased;
+            result = &mut evaluation => result,
+            () = self.prefetch_images(images) => evaluation.await,
+        };
 
         if self.cancellation().user_canceled()
             && self.cancellation().state() == CancellationContextState::Canceling
@@ -2063,6 +2073,387 @@ mod tests {
             "source should analyze without errors"
         );
         document.clone()
+    }
+
+    struct PrefetchGate {
+        started: AtomicUsize,
+        permits: tokio::sync::Semaphore,
+    }
+
+    impl PrefetchGate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                started: AtomicUsize::new(0),
+                permits: tokio::sync::Semaphore::new(0),
+            })
+        }
+    }
+
+    async fn prefetch_evaluator(gate: Option<Arc<PrefetchGate>>) -> Evaluator {
+        use std::future::pending;
+
+        use tokio::sync::Notify;
+
+        use crate::ImageSource;
+        use crate::Object;
+        use crate::TaskInputs;
+        use crate::backend::ExecuteTaskRequest;
+        use crate::backend::TaskExecutionBackend;
+        use crate::backend::TaskExecutionConstraints;
+        use crate::backend::TaskExecutionResult;
+        use crate::http::tests::NotImplementedHttpClient;
+
+        struct Backend {
+            later_pull_started: Notify,
+            gate: Option<Arc<PrefetchGate>>,
+        }
+
+        impl TaskExecutionBackend for Backend {
+            fn name(&self) -> &'static str {
+                "prefetch-test"
+            }
+
+            fn constraints(
+                &self,
+                _: &TaskInputs,
+                _: &Object,
+                _: &ContainerImageOverrides,
+                _: &Object,
+            ) -> Result<TaskExecutionConstraints> {
+                Ok(TaskExecutionConstraints {
+                    sources: Vec::new(),
+                    cpu: 1.0,
+                    memory: 1024 * 1024,
+                    gpu: Vec::new(),
+                    fpga: Vec::new(),
+                    disks: Default::default(),
+                })
+            }
+
+            fn prefetch_image<'a>(
+                &'a self,
+                image: &'a ImageSource,
+                cancellation: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<()>> {
+                async move {
+                    if let Some(gate) = &self.gate {
+                        gate.started.fetch_add(1, Ordering::SeqCst);
+                        tokio::select! {
+                            _ = cancellation.cancelled() => return Ok(()),
+                            permit = gate.permits.acquire() => permit?.forget(),
+                        }
+                        return Ok(());
+                    }
+
+                    if image == &ImageSource::Docker("later:test".into()) {
+                        self.later_pull_started.notify_one();
+                        pending::<()>().await;
+                    }
+                    bail!("simulated prefetch failure");
+                }
+                .boxed()
+            }
+
+            fn execute<'a>(
+                &'a self,
+                request: &'a ExecuteTaskRequest<'a>,
+            ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
+                async move {
+                    assert!(request.name.starts_with("first-"));
+                    self.later_pull_started.notified().await;
+                    bail!("first task stopped the test");
+                }
+                .boxed()
+            }
+        }
+
+        let mut config = Config::default();
+        config.task.container = "first:test".into();
+        let backend = Backend {
+            later_pull_started: Notify::new(),
+            gate,
+        };
+        let engine = Engine::new_with_backend(config, NotImplementedHttpClient, Box::new(backend))
+            .await
+            .unwrap();
+        engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn it_limits_concurrent_image_prefetches() {
+        use std::time::Duration;
+
+        use super::prefetch::MAX_PREFETCHES;
+        use crate::ImageSource;
+
+        let total = MAX_PREFETCHES + 3;
+        let gate = PrefetchGate::new();
+        let evaluator = prefetch_evaluator(Some(gate.clone())).await;
+        let images = (0..total)
+            .map(|i| ImageSource::Docker(format!("image-{i}:test")))
+            .collect();
+        let prefetch = evaluator.prefetch_images(images);
+        tokio::pin!(prefetch);
+
+        // Hold all pulls open, then allow exactly one to complete at a time.
+        for expected in MAX_PREFETCHES..=total {
+            assert!(futures::poll!(&mut prefetch).is_pending());
+            assert_eq!(gate.started.load(Ordering::SeqCst), expected);
+            gate.permits.add_permits(1);
+        }
+
+        gate.permits.add_permits(MAX_PREFETCHES - 1);
+        tokio::time::timeout(Duration::from_secs(5), prefetch)
+            .await
+            .expect("prefetch did not complete");
+        assert_eq!(gate.started.load(Ordering::SeqCst), total);
+    }
+
+    #[tokio::test]
+    async fn it_stops_active_and_queued_prefetches_on_workflow_cancellation() {
+        use super::prefetch::MAX_PREFETCHES;
+        use crate::ImageSource;
+
+        let gate = PrefetchGate::new();
+        let evaluator = prefetch_evaluator(Some(gate.clone())).await;
+        let images = (0..=MAX_PREFETCHES)
+            .map(|i| ImageSource::Docker(format!("image-{i}:test")))
+            .collect();
+        let prefetch = evaluator.prefetch_images(images);
+        tokio::pin!(prefetch);
+
+        // Fill every slot and leave one image queued.
+        assert!(futures::poll!(&mut prefetch).is_pending());
+        assert_eq!(gate.started.load(Ordering::SeqCst), MAX_PREFETCHES);
+        let _ = evaluator.cancellation().cancel();
+
+        // No permits are released and no further pulls should start.
+        tokio::time::timeout(std::time::Duration::from_secs(5), prefetch)
+            .await
+            .expect("prefetch did not stop on cancellation");
+        assert_eq!(gate.started.load(Ordering::SeqCst), MAX_PREFETCHES);
+    }
+
+    #[tokio::test]
+    async fn it_ignores_prefetch_failure_for_a_skipped_conditional_call() {
+        let root = TempDir::new().unwrap();
+        let document = analyze_wdl_1_4(
+            &root,
+            r#"version 1.4
+task skipped {
+    command <<<echo skipped>>>
+    requirements { container: "skipped:test" }
+}
+workflow main {
+    if (false) {
+        call skipped
+    }
+}
+"#,
+        )
+        .await;
+
+        // A closed semaphore makes the speculative pull fail immediately.
+        let gate = PrefetchGate::new();
+        gate.permits.close();
+        let evaluator = prefetch_evaluator(Some(gate.clone())).await;
+        evaluator
+            .evaluate_workflow(
+                &document,
+                "main",
+                WorkflowInputs::default(),
+                root.path().join("run"),
+            )
+            .await
+            .expect("a failed pull for a skipped call should not fail the workflow");
+        assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn it_prefetches_subworkflow_images_during_execution() {
+        use std::collections::BTreeSet;
+        use std::time::Duration;
+
+        use crate::ImageSource;
+
+        let root = TempDir::new().unwrap();
+        fs::write(
+            root.path().join("dep.wdl"),
+            r#"version 1.4
+    task later {
+        command <<<echo later>>>
+        requirements { container: ["later:test", "fallback:test"] }
+    }
+    workflow child {
+        call later
+        call later as same_image
+    }
+    "#,
+        )
+        .unwrap();
+
+        let document = analyze_wdl_1_4(
+            &root,
+            r#"version 1.4
+    import "dep.wdl" as dep
+    task first {
+        command <<<echo first>>>
+        requirements { container: "*" }
+    }
+    workflow main {
+        call first
+        call dep.child after first
+    }
+    "#,
+        )
+        .await;
+
+        let evaluator = prefetch_evaluator(None).await;
+        let inputs = WorkflowInputs::default();
+
+        assert_eq!(
+            evaluator.workflow_images(
+                &document,
+                document.local_workflow_by_name("main").unwrap(),
+                &inputs,
+            ),
+            BTreeSet::from([
+                ImageSource::Docker("first:test".into()),
+                ImageSource::Docker("later:test".into()),
+            ]),
+        );
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            evaluator.evaluate_workflow(&document, "main", inputs, root.path().join("run")),
+        )
+        .await
+        .expect("evaluation waited for the speculative pull to finish")
+        .unwrap_err();
+        assert!(error.to_string().contains("first task stopped the test"));
+    }
+
+    #[tokio::test]
+    async fn it_prefetches_supported_images_from_requirements_and_runtime() {
+        use std::collections::BTreeSet;
+
+        use crate::ImageSource;
+
+        let root = TempDir::new().unwrap();
+        let document = analyze_wdl_1_4(
+            &root,
+            r#"version 1.4
+
+task alias_image {
+    command <<<echo alias>>>
+    requirements { docker: "alias:test" }
+}
+
+task candidates {
+    command <<<echo candidates>>>
+    runtime { docker: ["file:///local.sif", "supported:test", "fallback:test"] }
+}
+
+task dynamic_image {
+    input { String image }
+    command <<<echo dynamic>>>
+    requirements { container: [image, "unused:test"] }
+}
+
+workflow main {
+    call alias_image
+    call candidates
+    call dynamic_image { image = "dynamic:test" }
+}
+"#,
+        )
+        .await;
+
+        let evaluator = prefetch_evaluator(None).await;
+        let workflow = document.local_workflow_by_name("main").unwrap();
+        assert_eq!(
+            evaluator.workflow_images(&document, workflow, &WorkflowInputs::default()),
+            BTreeSet::from([
+                ImageSource::Docker("alias:test".into()),
+                ImageSource::Docker("supported:test".into()),
+            ]),
+        );
+    }
+
+    #[tokio::test]
+    async fn it_prefetches_per_call_overrides_for_reexported_tasks() {
+        use std::collections::BTreeSet;
+
+        use crate::ImageSource;
+        use crate::TaskInputs;
+
+        let root = TempDir::new().unwrap();
+        fs::write(
+            root.path().join("base.wdl"),
+            r#"version 1.4
+task example {
+    command <<<echo example>>>
+    requirements { container: "original:test" }
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("entry.wdl"),
+            r#"version 1.4
+import { example as exposed } from "base.wdl"
+struct Marker { Int value }
+"#,
+        )
+        .unwrap();
+        let document = analyze_wdl_1_4(
+            &root,
+            r#"version 1.4
+import "entry.wdl"
+workflow main {
+    call entry.exposed as first
+    call entry.exposed as second
+    call entry.exposed as third
+}
+"#,
+        )
+        .await;
+
+        let mut inputs = WorkflowInputs::default();
+        let mut first = TaskInputs::default();
+        first.override_requirement("container", "first:override".to_string());
+        inputs
+            .calls_mut()
+            .insert("first".into(), Inputs::Task(first));
+        let mut second = TaskInputs::default();
+        second.override_requirement(
+            "container",
+            Array::new_unchecked(
+                ArrayType::new(PrimitiveType::String),
+                vec![
+                    Value::from("file:///local.sif".to_string()),
+                    Value::from("second:override".to_string()),
+                ],
+            ),
+        );
+        inputs
+            .calls_mut()
+            .insert("second".into(), Inputs::Task(second));
+
+        let evaluator = prefetch_evaluator(None).await;
+        let workflow = document.local_workflow_by_name("main").unwrap();
+        assert_eq!(
+            evaluator.workflow_images(&document, workflow, &inputs),
+            BTreeSet::from([
+                ImageSource::Docker("first:override".into()),
+                ImageSource::Docker("second:override".into()),
+                ImageSource::Docker("original:test".into()),
+            ]),
+        );
     }
 
     #[tokio::test]
