@@ -16,9 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
-    # Keep the Nix installer in sync with nix.yml for cache compatibility.
+    # Pinned to match `nix.yml`; see the comment there.
     - name: Install Nix
-      uses: cachix/install-nix-action@v32
+      uses: DeterminateSystems/nix-installer-action@v22
+      with:
+        source-tag: v3.24.5
     - name: Cache the Nix store
       uses: nix-community/cache-nix-action@v7.0.2
       with:

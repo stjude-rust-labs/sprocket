@@ -1,6 +1,8 @@
 //! Formatting for workflow calls.
 
+use wdl_ast::SupportedVersion;
 use wdl_ast::SyntaxKind;
+use wdl_ast::version::V1;
 
 use crate::Config;
 use crate::PreToken;
@@ -160,6 +162,11 @@ pub fn format_call_statement(
         }
     }
 
+    let drop_input_keyword = config.upgrade_deprecations
+        && input_keyword.as_ref().is_some_and(|k| !k.has_comment())
+        && colon.as_ref().is_some_and(|c| !c.has_comment())
+        && matches!(element.document_version(), SupportedVersion::V1(v) if v >= V1::Two);
+
     if let Some(alias) = alias {
         (&alias).write(stream, config);
         stream.end_word();
@@ -173,7 +180,9 @@ pub fn format_call_statement(
     if !drop_input_clause && let Some(open_brace) = open_brace {
         (&open_brace).write(stream, config);
 
-        if let Some(input_keyword) = input_keyword {
+        if let Some(input_keyword) = input_keyword
+            && !drop_input_keyword
+        {
             stream.end_word();
             (&input_keyword).write(stream, config);
             (&colon.expect("colon")).write(stream, config);
