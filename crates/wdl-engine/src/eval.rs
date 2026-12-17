@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::error;
 use url::Url;
 use wdl_analysis::Document;
+use wdl_analysis::diagnostics::Io;
 use wdl_analysis::document::Task;
 use wdl_analysis::types::Type;
 use wdl_ast::Diagnostic;
@@ -846,6 +847,8 @@ pub struct SourceError {
     pub document: Document,
     /// The evaluation diagnostic.
     pub diagnostic: Diagnostic,
+    /// The workflow validation block that failed, if any.
+    pub workflow_validation: Option<Io>,
     /// The call backtrace for the error.
     ///
     /// An empty backtrace denotes that the error was encountered outside of
@@ -869,9 +872,19 @@ pub enum EvaluationError {
 impl EvaluationError {
     /// Creates a new evaluation error from the given document and diagnostic.
     pub fn new(document: Document, diagnostic: Diagnostic) -> Self {
+        Self::from_diagnostic(document, diagnostic, None)
+    }
+
+    /// Creates a source error with its workflow validation context.
+    fn from_diagnostic(
+        document: Document,
+        diagnostic: Diagnostic,
+        workflow_validation: Option<Io>,
+    ) -> Self {
         Self::Source(Box::new(SourceError {
             document,
             diagnostic,
+            workflow_validation,
             backtrace: Default::default(),
         }))
     }

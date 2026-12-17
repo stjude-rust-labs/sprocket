@@ -1,0 +1,8 @@
+Sprocket test result summary:
+
+Failed caller::caller::called_workflow_rejects_zero: 1 execution failed assertions (out of 1 execution)
+Passed cohort::cohort::rejects_zero: 1 successful execution
+Failed cohort::cohort::divides_by_zero: 1 execution failed assertions (out of 1 execution)
+Failed cohort::cohort::succeeds_with_zero: 1 execution failed assertions (out of 1 execution)
+Failed cohort::cohort::fails_output_validation: 1 execution failed assertions (out of 1 execution)
+Passed cohort::cohort::accepts_any_failure: 1 successful execution
