@@ -16,7 +16,6 @@ use rowan::TextSize;
 use url::Url;
 use wdl_ast::AstNode;
 use wdl_ast::AstToken;
-use wdl_ast::SyntaxKind;
 use wdl_ast::v1::ScatterStatement;
 
 use crate::graph::DocumentGraph;
@@ -148,15 +147,7 @@ pub fn inlay_hints(
     }
 
     // Add hints for scatter variables
-    for node in root.descendants() {
-        if node.kind() != SyntaxKind::ScatterStatementNode {
-            continue;
-        }
-
-        let Some(statement) = ScatterStatement::cast(node) else {
-            continue;
-        };
-
+    for statement in root.descendants().filter_map(ScatterStatement::cast) {
         let variable = statement.variable();
         let variable_end_pos = position(&lines, TextSize::try_from(variable.span().end())?)?;
 
