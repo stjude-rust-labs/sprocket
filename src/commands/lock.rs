@@ -32,9 +32,11 @@ use wdl::ast::version::V1;
 use wdl::diagnostics::DiagnosticCounts;
 use wdl::diagnostics::Mode;
 use wdl::diagnostics::emit_diagnostics;
+use wdl::engine::EngineConfig;
 use wdl::engine::ImageDigests;
 use wdl::engine::ImageOverrideMap;
 use wdl::engine::ImageSource;
+use wdl::engine::config::default_sentinel;
 
 use crate::Config;
 use crate::analysis::Analysis;
@@ -371,13 +373,16 @@ pub async fn lock(args: Args, config: Config, output: CommandOutput) -> CommandR
     )
     .context("failed to determine path")?;
 
-    let default_container = config
-        .create_evaluation_config(&config.run.engine, &config.run.backend)
-        .await
-        .context("determining default container image")?
-        .engine
-        .task
-        .container;
+    let engine_config = if let Some(c) = config.engines.get(&config.run.engine) {
+        c
+    } else if config.engines.is_empty() && config.run.engine == default_sentinel() {
+        &EngineConfig::default()
+    } else {
+        return Err(
+            anyhow!("couldn't determine engine configuration and default container").into(),
+        );
+    };
+    let default_container = engine_config.task.container.as_str();
 
     let s = args.source.unwrap_or_default();
     let results = Analysis::default()
@@ -425,7 +430,7 @@ pub async fn lock(args: Args, config: Config, output: CommandOutput) -> CommandR
                 task,
                 doc.version().unwrap(),
                 &config,
-                &default_container,
+                default_container,
                 args.strict,
             );
             for d in diagnostics.iter() {

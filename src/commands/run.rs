@@ -932,7 +932,7 @@ pub fn inputs_to_json(target: &str, inputs: &Inputs) -> Result<String> {
 /// The main function for the `run` subcommand.
 pub async fn run(
     mut args: Args,
-    mut config: Config,
+    config: Config,
     output: CommandOutput,
     handle: FileReloadHandle,
     filter_handle: FilterReloadHandle,
@@ -981,11 +981,6 @@ pub async fn run(
     let mut eval_config = config
         .create_evaluation_config(&config.run.engine, &config.run.backend)
         .await?;
-
-    // make ServerConfig congruent with RunConfig for recording the proper
-    // names later.
-    config.server.engine = config.run.engine.clone();
-    config.server.backend = config.run.backend.clone();
 
     if let Some(output_dir) = &args.output_dir {
         eval_config.engine.output_dir.clone_from(output_dir);
@@ -1120,6 +1115,7 @@ pub async fn run(
         &args,
         &config.server,
         &eval_config,
+        config.run.backend.as_str(),
         &source,
         &target,
         &inputs,
@@ -1390,11 +1386,13 @@ async fn resolve_inputs(args: &Args, document: &Document) -> Result<(Arc<Target>
 }
 
 /// Setup the run output directory and database for a run.
+#[expect(clippy::too_many_arguments)]
 async fn setup_run_context(
     log_handle: FileReloadHandle,
     args: &Args,
     server_config: &ServerConfig,
     eval_config: &EvaluationConfig,
+    backend_name: &str,
     source: &Source,
     target: &Target,
     inputs: &Inputs,
@@ -1463,7 +1461,7 @@ async fn setup_run_context(
         run_id,
         run_generated_name: run_name,
         started_at: Utc::now(),
-        backend_name: Arc::new(server_config.backend.clone()),
+        backend_name: Arc::new(backend_name.to_string()),
     };
 
     Ok((ctx, run_dir, db, heartbeat))

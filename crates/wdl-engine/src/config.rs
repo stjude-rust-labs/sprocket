@@ -3877,17 +3877,16 @@ cgroup_usage = false
 
     #[test]
     fn hpc_test_configs_build_without_warnings() {
-        for (path, backend) in [
-            ("tests/configs/lsf-apptainer.toml", "lsf_apptainer"),
-            ("tests/configs/slurm-apptainer.toml", "slurm_apptainer"),
+        for path in [
+            "tests/configs/lsf-apptainer.toml",
+            "tests/configs/slurm-apptainer.toml",
         ] {
-            let BuiltConfig { config, warnings } = Config::builder()
+            let BuiltConfig { config, warnings } = EvaluationConfig::builder()
                 .with_file_source(path)
                 .try_build()
                 .unwrap();
             assert!(warnings.is_empty(), "{path}: {warnings:?}");
-            assert_eq!(config.backend().unwrap().name(), backend);
-            assert_eq!(config.workflow.scatter.concurrency, 200);
+            assert_eq!(config.engine.workflow.scatter.concurrency, 200);
         }
     }
 

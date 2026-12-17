@@ -162,6 +162,7 @@ mod tests {
 
     use tempfile::NamedTempFile;
     use tokio::net::TcpListener;
+    use wdl::engine::EvaluationConfig;
 
     use super::super::client::ServerConnectionArgs;
     use super::super::submit::Args;
@@ -201,6 +202,7 @@ mod tests {
         let server_task = tokio::task::spawn(async {
             run_with_listener(
                 server_config,
+                EvaluationConfig::default(),
                 Default::default(),
                 CommandOutput::new(false),
                 listener,
