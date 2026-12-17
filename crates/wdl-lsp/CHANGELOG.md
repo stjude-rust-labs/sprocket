@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Scatter variables now show their inferred element type as an inlay hint
+  ([#1530](https://github.com/stjude-rust-labs/sprocket/pull/1530)).
 * Added support for the `textDocument/typeDefinition` request
   ([#1442](https://github.com/stjude-rust-labs/sprocket/pull/1442)).
 

@@ -49,7 +49,10 @@ use tracing::warn;
 use super::ApptainerRuntime;
 use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
+use super::apptainer::merge_hosts;
+use super::apptainer::record_hosts;
 use super::apptainer::record_job_id;
+use super::apptainer::report_termination_reason;
 use super::output_with_timeout;
 use crate::ContainerImageOverrides;
 use crate::EvaluationPath;
@@ -124,6 +127,36 @@ enum JobState {
 }
 
 impl JobState {
+    /// The Slurm name of each job state.
+    ///
+    /// See <https://slurm.schedmd.com/job_state_codes.html> for base states.
+    const SLURM_NAMES: [(&'static str, Self); 15] = [
+        ("BOOT_FAIL", Self::BootFail),
+        ("CANCELLED", Self::Canceled),
+        ("COMPLETED", Self::Completed),
+        ("DEADLINE", Self::Deadline),
+        ("FAILED", Self::Failed),
+        ("NODE_FAIL", Self::NodeFail),
+        ("OUT_OF_MEMORY", Self::OutOfMemory),
+        ("PENDING", Self::Pending),
+        ("PREEMPTED", Self::Preempted),
+        ("RUNNING", Self::Running),
+        ("REQUEUED", Self::Requeued),
+        ("RESIZING", Self::Resizing),
+        ("REVOKED", Self::Revoked),
+        ("SUSPENDED", Self::Suspended),
+        ("TIMEOUT", Self::Timeout),
+    ];
+
+    /// Gets the Slurm name of the state, such as `OUT_OF_MEMORY`.
+    fn slurm_name(&self) -> &'static str {
+        Self::SLURM_NAMES
+            .iter()
+            .find(|(_, state)| state == self)
+            .map(|(name, _)| *name)
+            .expect("every job state should have a Slurm name")
+    }
+
     /// Determines if the job is in a terminated state.
     fn terminated(&self) -> bool {
         matches!(
@@ -167,28 +200,11 @@ impl FromStr for JobState {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        // See https://slurm.schedmd.com/job_state_codes.html for base states
         // See https://slurm.schedmd.com/sacct.html for state flags recognized by `sacct`
 
         // Job states may have extraneous information that follows them, so
         // match by prefix
-        for (prefix, state) in [
-            ("BOOT_FAIL", Self::BootFail),
-            ("CANCELLED", Self::Canceled),
-            ("COMPLETED", Self::Completed),
-            ("DEADLINE", Self::Deadline),
-            ("FAILED", Self::Failed),
-            ("NODE_FAIL", Self::NodeFail),
-            ("OUT_OF_MEMORY", Self::OutOfMemory),
-            ("PENDING", Self::Pending),
-            ("PREEMPTED", Self::Preempted),
-            ("RUNNING", Self::Running),
-            ("REQUEUED", Self::Requeued),
-            ("RESIZING", Self::Resizing),
-            ("REVOKED", Self::Revoked),
-            ("SUSPENDED", Self::Suspended),
-            ("TIMEOUT", Self::Timeout),
-        ] {
+        for (prefix, state) in Self::SLURM_NAMES {
             if s.starts_with(prefix) {
                 return Ok(state);
             }
@@ -223,24 +239,61 @@ impl JobExitCode {
     }
 
     /// Converts the job exit code into an `ExitStatus`.
+    ///
+    /// Signals 1 to 126 are kept as signals. Any other signal maps to no
+    /// signal `wait(2)` can report (127 reads as a stopped process), so it is
+    /// kept as a normal exit with the unified exit code.
     fn into_exit_status(self) -> ExitStatus {
         #[cfg(unix)]
         use std::os::unix::process::ExitStatusExt as _;
         #[cfg(windows)]
         use std::os::windows::process::ExitStatusExt as _;
 
-        // See WEXITSTATUS from wait(2) to explain the shift and masks used here
+        // See WEXITSTATUS and WTERMSIG from wait(2) to explain the encoding
+        // here
         #[cfg(unix)]
-        let status = if self.signal > 0 {
-            ExitStatus::from_raw((self.signal as i32) & 0x7F)
+        let status = if (1..=126).contains(&self.signal) {
+            ExitStatus::from_raw(self.signal as i32)
         } else {
-            ExitStatus::from_raw((self.exit_code as i32) << 8)
+            ExitStatus::from_raw((self.code() as i32) << 8)
         };
 
         #[cfg(windows)]
-        let status = ExitStatus::from_raw(self.exit_code as u32);
+        let status = ExitStatus::from_raw(self.code() as u32);
 
         status
+    }
+
+    /// Corrects the exit code `sacct` reported for a terminated job.
+    ///
+    /// `state` is the job's final state, and `step` is the exit code of the
+    /// job's batch step, if known.
+    ///
+    /// - A job that Slurm ended (such as on `TIMEOUT` or `NODE_FAIL`) is often
+    ///   reported as `0:0`, which would read as success. The batch step's exit
+    ///   code is used instead, or exit code 1 if that is also zero.
+    /// - Slurm reports a job killed for running out of memory with "signal"
+    ///   125, which is not a real signal. The kernel's out-of-memory killer
+    ///   sends `SIGKILL`, so signal 9 is reported instead.
+    fn for_terminated_job(self, state: JobState, step: Option<Self>) -> Self {
+        /// The signal number Slurm reports for an out-of-memory job.
+        const SLURM_OUT_OF_MEMORY_SIGNAL: u8 = 125;
+        /// The `SIGKILL` signal number.
+        const SIGKILL: u8 = 9;
+
+        let mut code = self;
+        if state != JobState::Completed && code.code() == 0 {
+            code = step.filter(|step| step.code() != 0).unwrap_or(Self {
+                exit_code: 1,
+                signal: 0,
+            });
+        }
+
+        if state == JobState::OutOfMemory && code.signal == SLURM_OUT_OF_MEMORY_SIGNAL {
+            code.signal = SIGKILL;
+        }
+
+        code
     }
 }
 
@@ -298,6 +351,9 @@ struct JobRecord<'a> {
     max_rss: &'a str,
     /// The average resident set size of the job.
     avg_rss: &'a str,
+    /// The nodes allocated to the job, in Slurm's compressed hostlist form
+    /// (e.g. `node[01-03]`), or `None assigned` while pending.
+    node_list: &'a str,
 }
 
 impl<'a> JobRecord<'a> {
@@ -338,6 +394,8 @@ impl<'a> JobRecord<'a> {
         let avg_rss = fields
             .next()
             .context("`sacct` output missing average resident set size")?;
+        // The node list is advisory: a missing field must not fail the job
+        let node_list = fields.next().unwrap_or_default();
 
         Ok(Self {
             job_id,
@@ -350,6 +408,7 @@ impl<'a> JobRecord<'a> {
             avg_vm_size,
             max_rss,
             avg_rss,
+            node_list,
         })
     }
 
@@ -360,7 +419,7 @@ impl<'a> JobRecord<'a> {
     ///
     /// The first must always be the job ID.
     fn fields() -> &'static str {
-        "JobID,State,ExitCode,TotalCPU,SystemCPU,UserCPU,MaxVMSize,AveVMSize,MaxRSS,AveRSS"
+        "JobID,State,ExitCode,TotalCPU,SystemCPU,UserCPU,MaxVMSize,AveVMSize,MaxRSS,AveRSS,NodeList"
     }
 }
 
@@ -391,6 +450,136 @@ fn merge_slurm_usage(target: &mut TaskResourceUsage, source: TaskResourceUsage) 
     target.cpu_time_ms = target.cpu_time_ms.max(source.cpu_time_ms);
     target.user_cpu_time_ms = target.user_cpu_time_ms.max(source.user_cpu_time_ms);
     target.system_cpu_time_ms = target.system_cpu_time_ms.max(source.system_cpu_time_ms);
+}
+
+/// The maximum number of hosts expanded from a single Slurm node list.
+const MAX_NODE_LIST_HOSTS: usize = 4096;
+
+/// Parses a Slurm node list (e.g. `node[01-03,07],gpu5`) into ordered,
+/// de-duplicated plain hostnames.
+///
+/// Empty, `None assigned`, and `(null)` values yield no hosts, as nodes may
+/// not be allocated yet. Malformed values, and values expanding to more than
+/// [`MAX_NODE_LIST_HOSTS`] hosts, are logged and yield `None`.
+fn parse_slurm_node_list(value: &str) -> Option<Vec<String>> {
+    let value = value.trim();
+    if value.is_empty() || value == "None assigned" || value == "(null)" {
+        return Some(Vec::new());
+    }
+
+    let hosts = expand_slurm_node_list(value);
+    if hosts.is_none() {
+        warn!("ignoring unrecognized Slurm node list `{value}`");
+    }
+    hosts
+}
+
+/// Expands a non-empty Slurm node list, returning `None` if it is malformed
+/// or too large.
+///
+/// A hostname may hold any number of bracket groups (e.g.
+/// `rack[1-2]-n[01-04]`), which expand left to right with the leftmost group
+/// varying slowest, as Slurm orders them.
+fn expand_slurm_node_list(value: &str) -> Option<Vec<String>> {
+    // Split on commas outside of brackets, rejecting nested or unbalanced
+    // brackets
+    let mut tokens = Vec::new();
+    let mut in_brackets = false;
+    let mut start = 0;
+    for (i, c) in value.char_indices() {
+        match c {
+            '[' if !in_brackets => in_brackets = true,
+            ']' if in_brackets => in_brackets = false,
+            '[' | ']' => return None,
+            ',' if !in_brackets => {
+                tokens.push(&value[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_brackets {
+        return None;
+    }
+    tokens.push(&value[start..]);
+
+    let mut hosts: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for token in tokens {
+        if token.is_empty() {
+            return None;
+        }
+
+        let remaining = MAX_NODE_LIST_HOSTS - hosts.len();
+        let mut expanded = vec![String::new()];
+        let mut rest = token;
+        while !rest.is_empty() {
+            let (literal, group) = match rest.split_once('[') {
+                Some((literal, after)) => {
+                    let (spec, after) = after.split_once(']')?;
+                    rest = after;
+                    (literal, Some(spec))
+                }
+                None => (std::mem::take(&mut rest), None),
+            };
+
+            for host in &mut expanded {
+                host.push_str(literal);
+            }
+
+            let Some(spec) = group else {
+                continue;
+            };
+
+            let numbers = expand_slurm_range_spec(spec, remaining)?;
+            if expanded.len().saturating_mul(numbers.len()) > remaining {
+                return None;
+            }
+
+            expanded = expanded
+                .iter()
+                .flat_map(|host| numbers.iter().map(move |n| format!("{host}{n}")))
+                .collect();
+        }
+
+        for host in expanded {
+            if seen.insert(host.clone()) {
+                hosts.push(host);
+            }
+        }
+
+        if hosts.len() > MAX_NODE_LIST_HOSTS {
+            return None;
+        }
+    }
+
+    Some(hosts)
+}
+
+/// Expands the contents of one Slurm bracket group (e.g. `01-03,07`) into
+/// zero-padded numbers, returning `None` if it is malformed or holds more than
+/// `limit` numbers.
+fn expand_slurm_range_spec(spec: &str, limit: usize) -> Option<Vec<String>> {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+
+    let mut numbers = Vec::new();
+    for part in spec.split(',') {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        if !is_number(first) || !is_number(last) {
+            return None;
+        }
+
+        let width = first.len();
+        let first: u64 = first.parse().ok()?;
+        let last: u64 = last.parse().ok()?;
+        if first > last || last - first >= (limit - numbers.len().min(limit)) as u64 {
+            return None;
+        }
+
+        numbers.extend((first..=last).map(|n| format!("{n:0width$}")));
+    }
+
+    Some(numbers)
 }
 
 /// Parses a `sacct` size measurement (e.g. `123456K`, `1.5M`, or a bare
@@ -456,10 +645,21 @@ fn parse_slurm_duration(value: &str) -> Option<u64> {
 struct Job {
     /// The Crankshaft identifier for the job.
     crankshaft_id: u64,
+    /// The unique name of the task attempt the job runs.
+    name: String,
     /// The last known state of the job.
     state: JobState,
     /// The events associated with the job.
     events: Events,
+    /// The node list Slurm last reported for the job, so an unchanged value is
+    /// not parsed (or warned about) again.
+    node_list: String,
+    /// Every execution host reported for the job, in first-seen order; empty
+    /// until reported.
+    ///
+    /// A requeued job keeps its job ID, so the hosts it ran on before a
+    /// requeue are kept, as one of them may be at fault.
+    hosts: Vec<String>,
     /// The channel to notify of the completion of the job; provides the job's
     /// exit code.
     completed: oneshot::Sender<Result<JobExitCode>>,
@@ -487,6 +687,7 @@ impl MonitorState {
         &mut self,
         job_id: u64,
         crankshaft_id: TaskId,
+        name: &str,
         events: &Events,
         completed: oneshot::Sender<Result<JobExitCode>>,
     ) {
@@ -494,8 +695,11 @@ impl MonitorState {
             job_id,
             Job {
                 crankshaft_id,
+                name: name.to_string(),
                 state: JobState::Pending,
                 events: events.clone(),
+                node_list: String::new(),
+                hosts: Vec::new(),
                 completed,
             },
         );
@@ -513,9 +717,10 @@ impl MonitorState {
     /// This is also responsible for sending "task started" events.
     fn update_jobs(&mut self, output: &str) {
         let mut step_usage = HashMap::<u64, TaskResourceUsage>::new();
+        let mut batch_exit_codes = HashMap::<u64, JobExitCode>::new();
         for line in output.lines() {
             let mut fields = line.split('|');
-            let Some((job_id, _)) = fields.next().and_then(|id| id.split_once('.')) else {
+            let Some((job_id, step)) = fields.next().and_then(|id| id.split_once('.')) else {
                 continue;
             };
             let Ok(job_id) = job_id.parse() else {
@@ -525,6 +730,11 @@ impl MonitorState {
                 continue;
             };
             merge_slurm_usage(step_usage.entry(job_id).or_default(), record.utilization());
+            if step == "batch"
+                && let Some(exit_code) = record.exit_code
+            {
+                batch_exit_codes.insert(job_id, exit_code);
+            }
         }
 
         for line in output.lines() {
@@ -548,9 +758,10 @@ impl MonitorState {
             let record = match JobRecord::new(job_id, fields) {
                 Ok(record) => record,
                 Err(e) => {
-                    // Fail the job and continue
-                    let job = self.jobs.remove(&job_id).unwrap();
-                    let _ = job.completed.send(Err(e));
+                    // Fail the job, if it is being monitored, and continue
+                    if let Some(job) = self.jobs.remove(&job_id) {
+                        let _ = job.completed.send(Err(e));
+                    }
                     continue;
                 }
             };
@@ -558,6 +769,19 @@ impl MonitorState {
             let Some(job) = self.jobs.get_mut(&job_id) else {
                 continue;
             };
+
+            // Report the execution hosts when Slurm first reports them, and
+            // again when a requeue adds a host; this must precede the removal
+            // of a terminated job below. Only a changed node list is parsed, so
+            // an unrecognized one is warned about once
+            if record.node_list != job.node_list {
+                job.node_list = record.node_list.to_string();
+                if let Some(hosts) = parse_slurm_node_list(record.node_list)
+                    && merge_hosts(&mut job.hosts, hosts)
+                {
+                    record_hosts(&job.events, &job.name, job.hosts.clone());
+                }
+            }
 
             if record.state != job.state {
                 // If the job state is now running, send the started event
@@ -584,7 +808,8 @@ impl MonitorState {
 
                     let exit_code = record
                         .exit_code
-                        .expect("terminated job should have exit code");
+                        .expect("terminated job should have exit code")
+                        .for_terminated_job(record.state, batch_exit_codes.get(&job_id).copied());
 
                     debug!(
                         "Slurm job `{job_id}` has exited with {exit_code}: average virtual memory \
@@ -614,6 +839,18 @@ impl MonitorState {
                                 id: job.crankshaft_id,
                                 usage,
                             },
+                        );
+                    }
+
+                    // A job that Slurm ended (such as `OUT_OF_MEMORY` or
+                    // `TIMEOUT`) reports its state as the reason. `FAILED`
+                    // means only that the command exited with a non-zero
+                    // code, which the exit status already reports.
+                    if !matches!(record.state, JobState::Completed | JobState::Failed) {
+                        report_termination_reason(
+                            &job.events,
+                            &job.name,
+                            record.state.slurm_name(),
                         );
                     }
 
@@ -814,7 +1051,13 @@ impl Monitor {
 
         let (tx, rx) = oneshot::channel();
         let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(job_id, crankshaft_id, request.context.events(), tx);
+        state.add_job(
+            job_id,
+            crankshaft_id,
+            &task_name,
+            request.context.events(),
+            tx,
+        );
         drop(state);
 
         Ok(SubmittedJob {
@@ -1298,6 +1541,157 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EngineEvent;
+
+    /// Drains the engine events, returning the reported `TaskHosts` events.
+    fn reported_hosts(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::EngineEvent>,
+    ) -> Vec<(String, Vec<String>)> {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter_map(|event| match event {
+                crate::EngineEvent::TaskHosts { name, hosts } => Some((name, hosts)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn node_lists_parse_to_plain_hostnames() {
+        assert_eq!(parse_slurm_node_list("node01").unwrap(), ["node01"]);
+        assert_eq!(
+            parse_slurm_node_list("node[01-03]").unwrap(),
+            ["node01", "node02", "node03"]
+        );
+        assert_eq!(
+            parse_slurm_node_list("node[08-10,15],gpu5").unwrap(),
+            ["node08", "node09", "node10", "node15", "gpu5"]
+        );
+        assert_eq!(
+            parse_slurm_node_list("rack1-n[1-2]").unwrap(),
+            ["rack1-n1", "rack1-n2"]
+        );
+        assert_eq!(parse_slurm_node_list("node01,node01").unwrap(), ["node01"]);
+        assert_eq!(parse_slurm_node_list("None assigned"), Some(vec![]));
+        assert_eq!(parse_slurm_node_list("(null)"), Some(vec![]));
+        assert_eq!(parse_slurm_node_list(""), Some(vec![]));
+        assert!(parse_slurm_node_list("node[5-1]").is_none());
+        assert!(parse_slurm_node_list("node[1-").is_none());
+        assert!(parse_slurm_node_list("node[a-b]").is_none());
+        assert!(parse_slurm_node_list("node[1-999999999]").is_none());
+        assert_eq!(
+            parse_slurm_node_list("rack[1-2]-n[01-02]").unwrap(),
+            ["rack1-n01", "rack1-n02", "rack2-n01", "rack2-n02"]
+        );
+        assert_eq!(
+            parse_slurm_node_list("r[1-2]n[3,5]-ib,gpu1").unwrap(),
+            ["r1n3-ib", "r1n5-ib", "r2n3-ib", "r2n5-ib", "gpu1"]
+        );
+        assert!(parse_slurm_node_list("a[1-100]b[1-100]").is_none());
+        assert!(parse_slurm_node_list("r[1-2][").is_none());
+    }
+
+    #[test]
+    fn job_monitor_ignores_malformed_rows_for_unknown_jobs() {
+        let mut monitor = MonitorState::new();
+        monitor.update_jobs("99|RUNNING");
+        assert!(monitor.jobs.is_empty());
+    }
+
+    #[test]
+    fn job_monitor_reports_hosts_once() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        monitor.update_jobs("42|PENDING|0:0||||||||None assigned");
+        assert!(reported_hosts(&mut receiver).is_empty());
+
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[01-02]");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[01-02]");
+        monitor.update_jobs("42|COMPLETED|0:0||||||||node[01-02]");
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [(
+                "task-0".to_string(),
+                vec!["node01".to_string(), "node02".to_string()]
+            )]
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn job_monitor_warns_once_about_an_unrecognized_node_list() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        // The same unrecognized node list on later polls is not warned about
+        // again
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[1-");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[1-");
+        assert!(reported_hosts(&mut receiver).is_empty());
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("unrecognized Slurm node list"))
+                .count()
+            {
+                1 => Ok(()),
+                n => Err(format!("expected one warning, found {n}")),
+            }
+        });
+    }
+
+    #[test]
+    fn job_monitor_reports_hosts_again_when_a_requeued_job_moves() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        // A requeue keeps the job ID; the job is reallocated elsewhere, and
+        // the host it left is kept, as it may be the one at fault
+        monitor.update_jobs("42|RUNNING|0:0||||||||node03");
+        monitor.update_jobs("42|PENDING|0:0||||||||None assigned");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[11-12]");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node[11-12]");
+        monitor.update_jobs("42|PENDING|0:0||||||||None assigned");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node03");
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [
+                ("task-0".to_string(), vec!["node03".to_string()]),
+                (
+                    "task-0".to_string(),
+                    vec![
+                        "node03".to_string(),
+                        "node11".to_string(),
+                        "node12".to_string()
+                    ]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn job_monitor_reports_hosts_for_jobs_first_seen_terminated() {
+        let events = Events::default().with_engine(10).with_crankshaft(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let (completed, _completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task-0", &events, completed);
+
+        monitor.update_jobs("42|COMPLETED|0:0||||||||node05");
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["node05".to_string()])]
+        );
+    }
 
     #[test]
     fn slurm_size_measurements_parse_to_bytes() {
@@ -1349,6 +1743,7 @@ mod tests {
             avg_vm_size: "888888K",
             max_rss: "123456K",
             avg_rss: "100000K",
+            node_list: "node01",
         };
 
         let utilization = record.utilization();
@@ -1368,11 +1763,11 @@ mod tests {
             .expect("Crankshaft events should be enabled");
         let (completed, _completion) = oneshot::channel();
         let mut monitor = MonitorState::new();
-        monitor.add_job(42, 7, &events, completed);
+        monitor.add_job(42, 7, "task", &events, completed);
 
         monitor.update_jobs(
-            "42|COMPLETED|0:0|||||||\n42.batch|COMPLETED|0:0|01:00:00|00:10:00|00:50:\
-             00|||123456K|100000K",
+            "42|COMPLETED|0:0||||||||node01\n42.batch|COMPLETED|0:0|01:00:00|00:10:00|00:50:\
+             00|||123456K|100000K|node01",
         );
 
         let usage = std::iter::from_fn(|| receiver.try_recv().ok())
@@ -1384,5 +1779,105 @@ mod tests {
         assert_eq!(usage.max_memory, Some(123456 * 1024));
         assert_eq!(usage.avg_memory, Some(100000 * 1024));
         assert_eq!(usage.cpu_time_ms, Some(3_600_000));
+    }
+
+    #[test]
+    fn job_monitor_reports_abnormal_states_as_reasons() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.engine().expect("engine events").subscribe();
+        let mut monitor = MonitorState::new();
+        let (completed, _completion) = oneshot::channel();
+        monitor.add_job(42, 7, "wf-t-x1", &events, completed);
+        let (completed, _completion) = oneshot::channel();
+        monitor.add_job(43, 8, "wf-u-x1", &events, completed);
+        let (completed, _completion) = oneshot::channel();
+        monitor.add_job(44, 9, "wf-v-x1", &events, completed);
+
+        monitor.update_jobs(
+            "42|OUT_OF_MEMORY|0:125|||||||\n43|COMPLETED|0:0|||||||\n44|FAILED|1:0|||||||",
+        );
+
+        let EngineEvent::TaskTerminationReason { name, reason } = receiver.try_recv().unwrap()
+        else {
+            panic!("expected a `TaskTerminationReason` event");
+        };
+        assert_eq!(name, "wf-t-x1");
+        assert_eq!(reason, "OUT_OF_MEMORY");
+        // The jobs that completed or exited non-zero report no reason.
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn job_states_round_trip_through_slurm_names() {
+        for (name, state) in JobState::SLURM_NAMES {
+            assert_eq!(state.slurm_name(), name);
+            assert_eq!(name.parse::<JobState>().unwrap(), state);
+        }
+    }
+
+    /// Parses a `sacct` exit code.
+    fn exit_code(s: &str) -> JobExitCode {
+        s.parse().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_exit_codes_convert_to_exit_statuses() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        for (code, expected_code, expected_signal) in [
+            ("0:0", Some(0), None),
+            ("3:0", Some(3), None),
+            ("0:9", None, Some(9)),
+            ("0:126", None, Some(126)),
+            // Signal 127 would read as a stopped process.
+            ("0:127", Some(255), None),
+            ("0:128", Some(128), None),
+        ] {
+            let status = exit_code(code).into_exit_status();
+            assert_eq!(status.code(), expected_code, "{code}");
+            assert_eq!(status.signal(), expected_signal, "{code}");
+        }
+    }
+
+    #[test]
+    fn terminated_job_exit_codes_are_corrected() {
+        let corrected = |code, state, step: Option<&str>| {
+            let code = exit_code(code).for_terminated_job(state, step.map(exit_code));
+            (code.exit_code, code.signal)
+        };
+
+        // Normal ends are kept.
+        assert_eq!(corrected("0:0", JobState::Completed, None), (0, 0));
+        assert_eq!(corrected("3:0", JobState::Failed, None), (3, 0));
+        assert_eq!(corrected("0:15", JobState::Canceled, Some("0:0")), (0, 15));
+
+        // A job Slurm ended with `0:0` uses its batch step, or exit code 1.
+        assert_eq!(corrected("0:0", JobState::Timeout, Some("0:15")), (0, 15));
+        assert_eq!(corrected("0:0", JobState::NodeFail, Some("0:0")), (1, 0));
+        assert_eq!(corrected("0:0", JobState::Canceled, None), (1, 0));
+
+        // Slurm's out-of-memory "signal" is reported as `SIGKILL`.
+        assert_eq!(corrected("0:125", JobState::OutOfMemory, None), (0, 9));
+        assert_eq!(
+            corrected("0:0", JobState::OutOfMemory, Some("0:125")),
+            (0, 9)
+        );
+        // Signal 125 is kept for other states.
+        assert_eq!(corrected("0:125", JobState::Canceled, None), (0, 125));
+    }
+
+    #[test]
+    fn job_monitor_corrects_exit_codes_from_batch_steps() {
+        let events = Events::default().with_crankshaft(10);
+        let (completed, mut completion) = oneshot::channel();
+        let mut monitor = MonitorState::new();
+        monitor.add_job(42, 7, "task", &events, completed);
+
+        monitor.update_jobs("42|TIMEOUT|0:0|||||||\n42.batch|CANCELLED|0:15|||||||");
+
+        let code = completion.try_recv().unwrap().unwrap();
+        assert_eq!((code.exit_code, code.signal), (0, 15));
+        assert_eq!(code.code(), 143);
     }
 }

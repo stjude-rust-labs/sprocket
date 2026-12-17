@@ -29,6 +29,7 @@ use crate::server::Task;
 use crate::server::TransferTotals;
 use crate::server::build_run_metrics;
 use crate::system::v1::db::TaskStatus;
+use crate::system::v1::db::exit_code_and_signal;
 
 /// A single execution attempt observed from the event streams.
 #[derive(Debug, Clone)]
@@ -41,6 +42,12 @@ struct AttemptRecord {
     status: TaskStatus,
     /// The exit status, when the attempt completed execution.
     exit_status: Option<i32>,
+    /// The signal that terminated the attempt, when it was terminated by
+    /// one.
+    exit_signal: Option<i32>,
+    /// The reason the scheduler gave for ending the attempt, when it gave
+    /// one.
+    termination_reason: Option<String>,
     /// The resolved execution constraints, when the attempt reached a backend.
     constraints: Option<serde_json::Value>,
     /// Why the attempt was retried, when it was.
@@ -48,6 +55,8 @@ struct AttemptRecord {
     /// The resource utilization observed for the attempt, when the backend
     /// reported it.
     utilization: Option<serde_json::Value>,
+    /// The hosts the scheduler ran the attempt on, when it reported them.
+    hosts: Option<Vec<String>>,
     /// When the attempt was first observed.
     created_at: DateTime<Utc>,
     /// When the attempt was submitted to an execution backend.
@@ -66,9 +75,12 @@ impl AttemptRecord {
             attempt,
             status,
             exit_status: None,
+            exit_signal: None,
+            termination_reason: None,
             constraints: None,
             retry_cause: None,
             utilization: None,
+            hosts: None,
             created_at: Utc::now(),
             submitted_at: None,
             started_at: None,
@@ -213,6 +225,9 @@ impl MetricsCollector {
                 self.attempt(&name, None, 0, TaskStatus::Initializing)
                     .constraints = constraints;
             }
+            EngineEvent::TaskHosts { name, hosts } => {
+                self.attempt(&name, None, 0, TaskStatus::Initializing).hosts = Some(hosts);
+            }
             EngineEvent::TaskRetrying {
                 prior_name,
                 next_name,
@@ -245,6 +260,10 @@ impl MetricsCollector {
                 let record = self.attempt(&name, Some(&id), 0, TaskStatus::Initializing);
                 record.status = TaskStatus::Cached;
                 record.completed_at = Some(Utc::now());
+            }
+            EngineEvent::TaskTerminationReason { name, reason } => {
+                let record = self.attempt(&name, None, 0, TaskStatus::Initializing);
+                record.termination_reason = Some(reason);
             }
             EngineEvent::TaskDiskUsage { name, disk_used } => {
                 // Merge the engine-measured disk usage into whatever the
@@ -289,23 +308,23 @@ impl MetricsCollector {
             }
             CrankshaftEvent::TaskCompleted { id, exit_statuses } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    let exit_status = exit_statuses.last().code();
-                    self.finish(&name, TaskStatus::Completed, exit_status);
+                    let (exit_status, exit_signal) = exit_code_and_signal(exit_statuses.last());
+                    self.finish(&name, TaskStatus::Completed, exit_status, exit_signal);
                 }
             }
             CrankshaftEvent::TaskFailed { id, .. } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    self.finish(&name, TaskStatus::Failed, None);
+                    self.finish(&name, TaskStatus::Failed, None, None);
                 }
             }
             CrankshaftEvent::TaskCanceled { id } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    self.finish(&name, TaskStatus::Canceled, None);
+                    self.finish(&name, TaskStatus::Canceled, None, None);
                 }
             }
             CrankshaftEvent::TaskPreempted { id } => {
                 if let Some(name) = self.task_names.get(&id).cloned() {
-                    self.finish(&name, TaskStatus::Preempted, None);
+                    self.finish(&name, TaskStatus::Preempted, None, None);
                 }
             }
             CrankshaftEvent::TaskResourceUsage { id, usage } => {
@@ -330,11 +349,18 @@ impl MetricsCollector {
     }
 
     /// Records an attempt reaching a terminal status.
-    fn finish(&mut self, name: &str, status: TaskStatus, exit_status: Option<i32>) {
+    fn finish(
+        &mut self,
+        name: &str,
+        status: TaskStatus,
+        exit_status: Option<i32>,
+        exit_signal: Option<i32>,
+    ) {
         let record = self.attempt(name, None, 0, status);
         if status_rank(record.status) < status_rank(status) || record.completed_at.is_none() {
             record.status = status;
             record.exit_status = exit_status;
+            record.exit_signal = exit_signal;
             record.completed_at = Some(Utc::now());
         }
     }
@@ -359,6 +385,8 @@ impl MetricsCollector {
                 run_uuid,
                 status: record.status,
                 exit_status: record.exit_status,
+                exit_signal: record.exit_signal,
+                termination_reason: record.termination_reason,
                 error: None,
                 call_id: record.call_id,
                 attempt: record.attempt,
@@ -368,6 +396,7 @@ impl MetricsCollector {
                 created_at: record.created_at,
                 submitted_at: record.submitted_at,
                 external_id: None,
+                hosts: record.hosts,
                 started_at: record.started_at,
                 completed_at: record.completed_at,
             })
@@ -437,6 +466,35 @@ pub fn local_run_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_are_reported_per_attempt() {
+        let mut collector = MetricsCollector::default();
+        collector.handle_engine_event(EngineEvent::TaskInitializing {
+            id: "wf-t".to_string(),
+            name: "wf-t-x1".to_string(),
+            attempt: 0,
+        });
+        collector.handle_engine_event(EngineEvent::TaskHosts {
+            name: "wf-t-x1".to_string(),
+            hosts: vec!["node07".to_string()],
+        });
+
+        let run = RunMetrics {
+            uuid: Uuid::nil(),
+            name: "test".to_string(),
+            status: crate::system::v1::db::RunStatus::Completed,
+            wall_time_ms: None,
+            backend: None,
+            sprocket_version: "0.0.0-test".to_string(),
+            transfer: None,
+        };
+        let response = collector.into_response(run);
+        assert_eq!(
+            response.calls[0].attempts[0].hosts,
+            Some(vec!["node07".to_string()])
+        );
+    }
 
     #[test]
     fn engine_events_accumulate_attempts_constraints_and_retries() {
@@ -696,5 +754,36 @@ mod tests {
             assert_eq!(utilization["max_memory"], 1024);
             assert_eq!(utilization["cpu_time_ms"], 3000);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_exits_record_exit_code_and_signal() {
+        use std::os::unix::process::ExitStatusExt as _;
+        use std::process::ExitStatus;
+
+        let mut collector = MetricsCollector::default();
+        collector.handle_crankshaft_event(CrankshaftEvent::TaskCreated {
+            id: 7,
+            name: "wf-t-x1".to_string(),
+            tes_id: None,
+            token: Default::default(),
+        });
+        // The LSF and Slurm backends report a job killed by a signal as a
+        // signal status, and the scheduler's reason as an engine event.
+        collector.handle_crankshaft_event(CrankshaftEvent::TaskCompleted {
+            id: 7,
+            exit_statuses: nonempty::NonEmpty::new(ExitStatus::from_raw(2)),
+        });
+        collector.handle_engine_event(EngineEvent::TaskTerminationReason {
+            name: "wf-t-x1".to_string(),
+            reason: "TERM_MEMLIMIT".to_string(),
+        });
+
+        let record = &collector.attempts["wf-t-x1"];
+        assert_eq!(record.status, TaskStatus::Completed);
+        assert_eq!(record.exit_status, Some(130));
+        assert_eq!(record.exit_signal, Some(2));
+        assert_eq!(record.termination_reason.as_deref(), Some("TERM_MEMLIMIT"));
     }
 }
