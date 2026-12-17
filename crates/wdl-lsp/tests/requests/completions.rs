@@ -7,6 +7,7 @@ use async_lsp::lsp_types::CompletionParams;
 use async_lsp::lsp_types::CompletionResponse;
 use async_lsp::lsp_types::CompletionTriggerKind;
 use async_lsp::lsp_types::Documentation;
+use async_lsp::lsp_types::InsertTextFormat;
 use async_lsp::lsp_types::Position;
 use async_lsp::lsp_types::TextDocumentIdentifier;
 use async_lsp::lsp_types::TextDocumentPositionParams;
@@ -49,6 +50,25 @@ fn assert_not_contains(items: &[CompletionItem], unexpected_label: &str) {
     assert!(
         !items.iter().any(|item| item.label == unexpected_label),
         "completion items should NOT have contained '{unexpected_label}'"
+    );
+}
+
+fn verify_completion_items(mut expected_labels: Vec<&str>, received: &[CompletionItem]) {
+    for item in received {
+        let matched = expected_labels
+            .iter()
+            .position(|expected| item.label.contains(expected));
+
+        if let Some(index) = matched {
+            expected_labels.remove(index);
+        } else {
+            panic!("unexpected completion item returned: {item:?}");
+        }
+    }
+
+    assert!(
+        expected_labels.is_empty(),
+        "some expected items were not returned: {expected_labels:?}"
     );
 }
 
@@ -859,6 +879,112 @@ async fn should_complete_validation_keyword() {
 
     // Not supported prior to WDL 1.4
     let response = completion_request(&mut ctx, "validation_v1_3.wdl", Position::new(5, 8))
+        .await
+        .expect("request should succeed");
+    let Some(CompletionResponse::Array(items)) = response else {
+        panic!("expected a response, got none");
+    };
+
+    assert_not_contains(&items, "validation");
+}
+
+#[tokio::test]
+async fn should_complete_callables() {
+    let mut ctx = setup().await;
+
+    // Position of `f` in `call say_hello as second after f` in callables.wdl
+    let response = completion_request(&mut ctx, "callables.wdl", Position::new(10, 36))
+        .await
+        .expect("request should succeed");
+
+    let Some(CompletionResponse::Array(items)) = response else {
+        panic!("expected a response, got none");
+    };
+
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].label, "first");
+
+    // Position of `s` in `call s` in callables.wdl
+    let response = completion_request(&mut ctx, "callables.wdl", Position::new(11, 10))
+        .await
+        .expect("request should succeed");
+
+    let Some(CompletionResponse::Array(items)) = response else {
+        panic!("expected a response, got none");
+    };
+
+    // We should *only* get completions for the `say_hello` task
+    for item in items {
+        assert!(
+            item.label.contains("say_hello"),
+            "unexpected completion item returned: {item:?}"
+        );
+    }
+
+    // Position of after the bare `call` keyword in callables.wdl
+    let response = completion_request(&mut ctx, "callables.wdl", Position::new(15, 9))
+        .await
+        .expect("request should succeed");
+
+    let Some(CompletionResponse::Array(items)) = response else {
+        panic!("expected a response, got none");
+    };
+
+    // Duplicated entries since the completions have both the bare callable name
+    // *and* a snippet
+    assert_eq!(items.len(), 4);
+    verify_completion_items(
+        vec!["say_hello", "say_hello", "do_greetings", "do_greetings"],
+        &items,
+    );
+}
+
+/// Returns the `validation` completion item, or `None` if it was not offered.
+fn validation_item(items: &[CompletionItem]) -> Option<&CompletionItem> {
+    items.iter().find(|item| item.label == "validation")
+}
+
+#[tokio::test]
+async fn should_complete_validation_block_as_snippet() {
+    let mut ctx = setup().await;
+
+    let response = completion_request(&mut ctx, "validation.wdl", Position::new(5, 8))
+        .await
+        .expect("request should succeed");
+    let Some(CompletionResponse::Array(items)) = response else {
+        panic!("expected a response, got none");
+    };
+
+    let item = validation_item(&items).expect("`validation` should have been offered");
+    assert_eq!(item.kind, Some(CompletionItemKind::SNIPPET));
+    assert_eq!(item.insert_text_format, Some(InsertTextFormat::SNIPPET));
+    assert_eq!(
+        item.insert_text.as_deref(),
+        Some("validation {\n\t${1:condition}: \"${2:message}\"\n}")
+    );
+}
+
+#[tokio::test]
+async fn should_complete_validation_block_from_partial_word() {
+    let mut ctx = setup().await;
+
+    // A partially typed identifier parses as a type reference rather than a
+    // direct child of the section, in both `input` and `output`.
+    for position in [Position::new(5, 14), Position::new(12, 14)] {
+        let response = completion_request(&mut ctx, "validation_partial.wdl", position)
+            .await
+            .expect("request should succeed");
+        let Some(CompletionResponse::Array(items)) = response else {
+            panic!("expected a response, got none");
+        };
+
+        let item = validation_item(&items)
+            .unwrap_or_else(|| panic!("`validation` should have been offered at {position:?}"));
+        assert_eq!(item.kind, Some(CompletionItemKind::SNIPPET));
+    }
+
+    // Still not offered from within a declaration.
+    let response = completion_request(&mut ctx, "validation_partial.wdl", Position::new(4, 13))
         .await
         .expect("request should succeed");
     let Some(CompletionResponse::Array(items)) = response else {

@@ -79,6 +79,7 @@ class SyntaxKind:
     FLOAT: SyntaxKind
     INTEGER: SyntaxKind
     IDENT: SyntaxKind
+    SYMBOLIC_MODULE_PATH: SyntaxKind
     SINGLE_QUOTE: SyntaxKind
     DOUBLE_QUOTE: SyntaxKind
     OPEN_HEREDOC: SyntaxKind
@@ -159,7 +160,6 @@ class SyntaxKind:
     IMPORT_STATEMENT_NODE: SyntaxKind
     IMPORT_MEMBERS_NODE: SyntaxKind
     IMPORT_MEMBER_NODE: SyntaxKind
-    SYMBOLIC_MODULE_PATH_NODE: SyntaxKind
     IMPORT_ALIAS_NODE: SyntaxKind
     STRUCT_DEFINITION_NODE: SyntaxKind
     ENUM_DEFINITION_NODE: SyntaxKind

@@ -20,8 +20,5 @@ RootNode@0..52
     Whitespace@31..32 " "
     FromKeyword@32..36 "from"
     Whitespace@36..37 " "
-    SymbolicModulePathNode@37..51
-      Ident@37..44 "openwdl"
-      Slash@44..45 "/"
-      Ident@45..51 "csvkit"
+    SymbolicModulePath@37..51 "openwdl/csvkit"
   Whitespace@51..52 "\n"

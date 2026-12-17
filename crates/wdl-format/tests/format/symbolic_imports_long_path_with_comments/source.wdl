@@ -1,9 +1,8 @@
 version 1.4
 
-import
-openwdl/very/long/nested/module/path/that/definitely/exceeds/the/max/line/length/csvkit # interrupted
-/and/continued/on/new/line
+import # leading comment
+openwdl/very/long/nested/module/path/that/definitely/exceeds/the/max/line/length/csvkit/and/continued/on/one/line # trailing comment
 as csv
-import { Foo } from openwdl/very/long/nested/module/path/that/definitely/exceeds/the/max/line/length/csvkit/                    # interrupted by very weird whitespace
-          and/continued/on/new/line # and then some more weirdo space
+import { Foo } from # comment before path
+openwdl/very/long/nested/module/path/that/definitely/exceeds/the/max/line/length/csvkit/and/continued/on/one/line # trailing comment after path
 workflow test {}

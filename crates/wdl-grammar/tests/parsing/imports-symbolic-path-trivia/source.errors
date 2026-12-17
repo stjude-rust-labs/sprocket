@@ -1,0 +1,78 @@
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:3:16
+  │
+3 │ import openwdl / csvkit
+  │                ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:4:15
+  │
+4 │ import openwdl/ csvkit
+  │               ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:5:16
+  │
+5 │ import openwdl /csvkit
+  │                ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:6:16
+  │
+6 │ import openwdl  /   csvkit
+  │                 ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:8:5
+  │
+8 │     /csvkit
+  │     ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+  ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:9:15
+  │
+9 │ import openwdl/
+  │               ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:12:5
+   │
+12 │     /csvkit
+   │     ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:13:15
+   │
+13 │ import openwdl/ # comment
+   │               ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:16:5
+   │
+16 │     /csvkit
+   │     ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:17:15
+   │
+17 │ import openwdl/#comment
+   │               ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:19:23
+   │
+19 │ import * from openwdl / csvkit
+   │                       ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found `/`
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:20:29
+   │
+20 │ import { sort } from openwdl/ csvkit
+   │                             ^ unexpected `/`
+
+error: expected import statement, struct definition, enum definition, task definition, or workflow definition, but found identifier
+   ┌─ tests/parsing/imports-symbolic-path-trivia/source.wdl:21:16
+   │
+21 │ import foo/bar baz
+   │                ^^^ unexpected identifier
+

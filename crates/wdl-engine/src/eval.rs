@@ -707,6 +707,17 @@ pub enum EngineEvent {
         /// in the order first seen; never empty.
         hosts: Vec<String>,
     },
+    /// The execution backend reported why it ended a task execution attempt.
+    ///
+    /// Sent by the LSF and Slurm backends when the scheduler gives a reason,
+    /// such as LSF's `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`. It is not sent
+    /// for an attempt that completed normally.
+    TaskTerminationReason {
+        /// The unique name of the task for this attempt.
+        name: String,
+        /// The reason the scheduler reported, as the scheduler worded it.
+        reason: String,
+    },
     /// A task execution attempt failed and is being retried.
     ///
     /// A retry from the evaluator mints a new attempt name, which is
