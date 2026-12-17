@@ -59,6 +59,7 @@ use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
 use crate::backend::apptainer::record_job_id;
+use crate::backend::apptainer::report_termination_reason;
 use crate::config::Config;
 use crate::config::LsfApptainerBackendConfig;
 use crate::config::TaskResourceLimitBehavior;
@@ -162,7 +163,7 @@ impl FromStr for JobState {
             "DONE" => Ok(Self::Done),
             "PSUSP" | "USUSP" | "SSUSP" => Ok(Self::Suspended),
             "EXIT" => Ok(Self::Exited),
-            _ => bail!("unknown LSF job state `{s}"),
+            _ => bail!("unknown LSF job state `{s}`"),
         }
     }
 }
@@ -182,6 +183,11 @@ struct JobRecord {
     /// The job exit code (may be empty).
     #[serde(default, rename = "EXIT_CODE")]
     exit_code: String,
+    /// Why LSF ended the job, such as
+    /// `TERM_MEMLIMIT: job killed after reaching LSF memory usage limit` (may
+    /// be empty).
+    #[serde(default, rename = "EXIT_REASON")]
+    exit_reason: String,
     /// The average amount of memory used by the job.
     #[serde(default, rename = "AVG_MEM")]
     avg_memory: String,
@@ -200,6 +206,29 @@ struct JobRecord {
 }
 
 impl JobRecord {
+    /// Gets the code of the reason LSF gave for ending the job, such as
+    /// `TERM_MEMLIMIT`, if any.
+    ///
+    /// LSF reports a code followed by a description; only the code is kept.
+    /// Text that does not start with a `TERM_` code is not a termination
+    /// reason, and is ignored.
+    fn exit_reason(&self) -> Option<&str> {
+        let reason = self.exit_reason.trim();
+        let end = reason
+            .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+            .unwrap_or(reason.len());
+        let code = &reason[..end];
+
+        if !code.starts_with("TERM_") {
+            if !reason.is_empty() && reason != "-" {
+                debug!("ignoring LSF exit reason `{reason}` without a `TERM_` code");
+            }
+            return None;
+        }
+
+        Some(code)
+    }
+
     /// Builds a utilization snapshot from the record's measurement fields.
     ///
     /// Fields that are empty or unparsable contribute nothing to the
@@ -256,6 +285,8 @@ fn parse_lsf_seconds(value: &str) -> Option<u64> {
 struct Job {
     /// The Crankshaft identifier for the job.
     crankshaft_id: TaskId,
+    /// The unique name of the task attempt the job runs.
+    name: String,
     /// The last known state of the job.
     state: JobState,
     /// The events associated with the job.
@@ -280,6 +311,7 @@ impl MonitorState {
         &mut self,
         job_id: u64,
         crankshaft_id: u64,
+        name: &str,
         events: &Events,
         completed: oneshot::Sender<Result<u8>>,
     ) {
@@ -287,6 +319,7 @@ impl MonitorState {
             job_id,
             Job {
                 crankshaft_id,
+                name: name.to_string(),
                 state: JobState::Pending,
                 events: events.clone(),
                 completed,
@@ -355,7 +388,7 @@ impl MonitorState {
                                 );
                             }
 
-                            let exit_code: u8 = record.exit_code.parse().unwrap_or_default();
+                            let exit_code = job_exit_code(job_state, &record.exit_code);
 
                             debug!(
                                 "LSF job `{job_id}` has exited with code `{exit_code}`: average \
@@ -384,6 +417,10 @@ impl MonitorState {
                                         usage,
                                     },
                                 );
+                            }
+
+                            if let Some(reason) = record.exit_reason() {
+                                report_termination_reason(&job.events, &job.name, reason);
                             }
 
                             let _ = job.completed.send(Ok(exit_code));
@@ -581,7 +618,13 @@ impl Monitor {
 
         let (tx, rx) = oneshot::channel();
         let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(job_id, crankshaft_id, request.context.events(), tx);
+        state.add_job(
+            job_id,
+            crankshaft_id,
+            task_name,
+            request.context.events(),
+            tx,
+        );
         drop(state);
 
         Ok(SubmittedJob {
@@ -662,7 +705,7 @@ impl Monitor {
         let mut command = command
             .arg("-json") // JSON output
             .arg("-o") // output specified fields
-            .arg("jobid stat exit_code max_mem avg_mem cpu_used ru_utime ru_stime")
+            .arg("jobid stat exit_code exit_reason max_mem avg_mem cpu_used ru_utime ru_stime")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1022,18 +1065,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
                     }
                     result = job.completed => match result.context("failed to wait for task to complete")? {
                         Ok(exit_code) => {
-                            // See WEXITSTATUS from wait(2) to explain the shift and masking here
-                            #[cfg(unix)]
-                            let status = if exit_code >= 128 {
-                                // Treat it as a signal
-                                ExitStatus::from_raw((exit_code as i32 - 128) & 0x7f)
-                            } else {
-                                ExitStatus::from_raw((exit_code as i32) << 8)
-                            };
-
-                            #[cfg(windows)]
-                            let status = ExitStatus::from_raw(exit_code as u32);
-
+                            let status = exit_status_from_code(exit_code);
                             send_event!(
                                 request.context.events().crankshaft(),
                                 CrankshaftEvent::TaskCompleted {
@@ -1089,6 +1121,44 @@ impl TaskExecutionBackend for LsfApptainerBackend {
     }
 }
 
+/// Gets the exit code of a terminated LSF job from its `EXIT_CODE` field.
+///
+/// LSF may leave the field empty for a job in the `EXIT` state, such as one
+/// killed before it started. Since `EXIT` means the job did not succeed, a
+/// missing, invalid, or zero exit code is reported as exit code 1.
+fn job_exit_code(state: JobState, exit_code: &str) -> u8 {
+    let parsed = exit_code.trim().parse::<u8>().ok();
+    match (state, parsed) {
+        (JobState::Exited, None | Some(0)) => 1,
+        (_, code) => code.unwrap_or_default(),
+    }
+}
+
+/// Converts an LSF job exit code into an `ExitStatus`.
+///
+/// LSF reports only an exit code. Shells report a process terminated by a
+/// signal with an exit code of 128 plus the signal number, so a code from 129
+/// to 254 is treated as that signal. This is a guess: the job's command may
+/// have exited with that code itself.
+///
+/// Codes 128 and 255 are kept as normal exits, as they map to no signal
+/// (128 would be signal 0, and 255 would be signal 127, which `wait(2)`
+/// reads as a stopped process).
+fn exit_status_from_code(exit_code: u8) -> ExitStatus {
+    // See WEXITSTATUS and WTERMSIG from wait(2) to explain the encoding here
+    #[cfg(unix)]
+    let status = if (129..=254).contains(&exit_code) {
+        ExitStatus::from_raw(exit_code as i32 - 128)
+    } else {
+        ExitStatus::from_raw((exit_code as i32) << 8)
+    };
+
+    #[cfg(windows)]
+    let status = ExitStatus::from_raw(exit_code as u32);
+
+    status
+}
+
 #[cfg(all(test, unix))]
 mod command_tests;
 
@@ -1099,13 +1169,14 @@ mod tests {
     use tracing_test::traced_test;
 
     use super::*;
+    use crate::EngineEvent;
 
     #[test]
     #[traced_test]
     fn monitor_continues_after_bjobs_error() {
         let mut state = MonitorState::default();
         let (completed_tx, mut completed_rx) = oneshot::channel();
-        state.add_job(42, 0, &Events::default(), completed_tx);
+        state.add_job(42, 0, "task", &Events::default(), completed_tx);
         let state = Mutex::new(state);
 
         Monitor::handle_query_result(
@@ -1219,7 +1290,7 @@ mod tests {
     fn it_handles_a_record_error() {
         let mut state = MonitorState::default();
         let (completed_tx, mut completed_rx) = oneshot::channel();
-        state.add_job(42, 0, &Events::default(), completed_tx);
+        state.add_job(42, 0, "task", &Events::default(), completed_tx);
         let state = Mutex::new(state);
 
         assert!(matches!(completed_rx.try_recv(), Err(TryRecvError::Empty)));
@@ -1246,5 +1317,99 @@ mod tests {
             .expect_err("job should have failed")
             .to_string();
         assert_eq!(message, "LSF job `42` encountered an error: not found");
+    }
+
+    #[test]
+    fn exit_reasons_keep_only_the_code() {
+        let reason = |text: &str| {
+            JobRecord {
+                exit_reason: text.to_string(),
+                ..Default::default()
+            }
+            .exit_reason()
+            .map(str::to_string)
+        };
+
+        assert_eq!(
+            reason("TERM_MEMLIMIT: job killed after reaching LSF memory usage limit").as_deref(),
+            Some("TERM_MEMLIMIT")
+        );
+        assert_eq!(reason(" TERM_RUNLIMIT ").as_deref(), Some("TERM_RUNLIMIT"));
+        // A code LSF adds later is still reported.
+        assert_eq!(
+            reason("TERM_SOMETHING_NEW: new reason").as_deref(),
+            Some("TERM_SOMETHING_NEW")
+        );
+        for text in ["", "-", "job exited with code 1", "TERMINATED"] {
+            assert_eq!(reason(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn exited_jobs_never_report_success() {
+        assert_eq!(job_exit_code(JobState::Done, "0"), 0);
+        assert_eq!(job_exit_code(JobState::Done, ""), 0);
+        assert_eq!(job_exit_code(JobState::Exited, "130"), 130);
+        assert_eq!(job_exit_code(JobState::Exited, " 2 "), 2);
+        assert_eq!(job_exit_code(JobState::Exited, ""), 1);
+        assert_eq!(job_exit_code(JobState::Exited, "-"), 1);
+        assert_eq!(job_exit_code(JobState::Exited, "0"), 1);
+        assert_eq!(job_exit_code(JobState::Exited, "256"), 1);
+    }
+
+    #[test]
+    fn exit_codes_convert_to_exit_statuses() {
+        for code in [0u8, 1, 127, 128, 255] {
+            let status = exit_status_from_code(code);
+            assert_eq!(status.code(), Some(code as i32), "exit code {code}");
+            #[cfg(unix)]
+            assert_eq!(status.signal(), None, "exit code {code}");
+        }
+
+        #[cfg(unix)]
+        for (code, signal) in [(129u8, 1), (130, 2), (137, 9), (254, 126)] {
+            let status = exit_status_from_code(code);
+            assert_eq!(status.code(), None, "exit code {code}");
+            assert_eq!(status.signal(), Some(signal), "exit code {code}");
+        }
+    }
+
+    #[test]
+    fn exit_reasons_are_reported() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.engine().expect("engine events").subscribe();
+        let mut state = MonitorState::default();
+        let (completed_tx, mut completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "wf-t-x1", &events, completed_tx);
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(43, 1, "wf-u-x1", &events, completed_tx);
+
+        state.update_jobs(vec![
+            JobRecord {
+                job_id: "42".to_string(),
+                state: "EXIT".to_string(),
+                exit_code: "130".to_string(),
+                exit_reason: "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit"
+                    .to_string(),
+                ..Default::default()
+            },
+            JobRecord {
+                job_id: "43".to_string(),
+                state: "DONE".to_string(),
+                exit_code: "0".to_string(),
+                exit_reason: "-".to_string(),
+                ..Default::default()
+            },
+        ]);
+
+        assert_eq!(completed_rx.try_recv().unwrap().unwrap(), 130);
+        let EngineEvent::TaskTerminationReason { name, reason } = receiver.try_recv().unwrap()
+        else {
+            panic!("expected a `TaskTerminationReason` event");
+        };
+        assert_eq!(name, "wf-t-x1");
+        assert_eq!(reason, "TERM_MEMLIMIT");
+        // The job that completed normally reports no reason.
+        assert!(receiver.try_recv().is_err());
     }
 }

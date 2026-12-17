@@ -192,10 +192,19 @@ pub fn task_detail_line(task: &Task, output: CommandOutput) -> String {
 
     let detail = match &task.error {
         Some(error) => error.clone(),
-        None => match task.exit_status {
-            Some(code) if code != 0 => format!("exit {code}"),
-            _ => String::new(),
-        },
+        None => {
+            let exit = match (task.exit_status, task.exit_signal) {
+                (Some(code), Some(signal)) => format!("exit {code} (signal {signal})"),
+                (Some(code), None) if code != 0 => format!("exit {code}"),
+                _ => String::new(),
+            };
+
+            match &task.termination_reason {
+                Some(reason) if exit.is_empty() => reason.clone(),
+                Some(reason) => format!("{exit}: {reason}"),
+                None => exit,
+            }
+        }
     };
 
     let detail_display = if !detail.is_empty() && task.error.is_some() {
@@ -442,6 +451,8 @@ mod tests {
             run_uuid: Uuid::nil(),
             status,
             exit_status,
+            exit_signal: None,
+            termination_reason: None,
             error: error.map(str::to_string),
             call_id: None,
             attempt: 0,
@@ -512,6 +523,26 @@ mod tests {
         );
         assert!(line.contains("failed"));
         assert!(line.contains("exit 127"));
+        assert!(!line.contains("signal"));
+    }
+
+    #[test]
+    fn detail_line_shows_terminating_signal() {
+        let mut task = task(
+            "align",
+            TaskStatus::Completed,
+            Some(130),
+            None,
+            Some(1000),
+            Some(1001),
+        );
+        task.exit_signal = Some(2);
+        let line = task_detail_line(&task, CommandOutput::new(false));
+        assert!(line.contains("exit 130 (signal 2)"));
+
+        task.termination_reason = Some("TERM_MEMLIMIT".to_string());
+        let line = task_detail_line(&task, CommandOutput::new(false));
+        assert!(line.contains("exit 130 (signal 2): TERM_MEMLIMIT"));
     }
 
     #[test]

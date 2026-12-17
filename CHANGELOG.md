@@ -10,8 +10,22 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+### Added
+
+* Added the `exit_signal` and `termination_reason` fields to metrics and the task API. They report
+  the signal that ended a task attempt and the scheduler's reason for ending it, such as LSF's
+  `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+
 ### Fixed
 
+* Fixed `exit_status` being `null` in metrics and the task API when an LSF Apptainer job exited with
+  code 129 or higher or a Slurm Apptainer job was ended by a signal, and `0` when an LSF Apptainer
+  job exited with code 128; it now holds the exit code the engine saw
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* LSF and Slurm Apptainer tasks that the scheduler ended are no longer treated as successful when it
+  reports exit code 0 or no exit code, such as an LSF job killed before it started or a Slurm job
+  that reached its time limit ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * When a brace style command mixes tabs and spaces, the formatter keeps both braces.
   ([#1503](https://github.com/stjude-rust-labs/sprocket/pull/1503)).
 * `[check.rules.ShellSplitting] severity` now takes effect. The `ShellSplitting` lint rule had been

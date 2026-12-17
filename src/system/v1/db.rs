@@ -1,6 +1,7 @@
 //! Database schema and operations for provenance tracking in v1.
 
 use std::future::Future;
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -239,6 +240,26 @@ impl<'a> NewTask<'a> {
     }
 }
 
+/// Splits a process exit status into its exit code and terminating signal.
+///
+/// The LSF and Slurm backends report a job killed by a signal (for example,
+/// an LSF job killed for exceeding its memory limit) as a signal status,
+/// which has no exit code. Shells report such a process with an exit code of
+/// 128 plus the signal number, so that code is derived here to keep the exit
+/// code the engine saw.
+pub(crate) fn exit_code_and_signal(status: &ExitStatus) -> (Option<i32>, Option<i32>) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        if let Some(signal) = status.signal() {
+            return (Some(128 + signal), Some(signal));
+        }
+    }
+
+    (status.code(), None)
+}
+
 /// A buffered task database operation.
 ///
 /// Owns its data until flushed through [`Database::apply_task_writes`].
@@ -291,6 +312,14 @@ pub enum TaskWrite {
         /// The backend's ID for the task.
         external_id: String,
     },
+    /// Record the reason the scheduler gave for ending a task (see
+    /// [`Database::update_task_termination_reason`]).
+    TerminationReason {
+        /// The task's name.
+        name: String,
+        /// The scheduler's reason, such as `TERM_MEMLIMIT`.
+        reason: String,
+    },
     /// Merge newly observed resource-utilization fields (see
     /// [`Database::update_task_utilization`]).
     Utilization {
@@ -326,6 +355,8 @@ pub enum TaskWrite {
         name: String,
         /// The task's exit status, if any.
         exit_status: Option<i32>,
+        /// The signal that terminated the task, if any.
+        exit_signal: Option<i32>,
         /// When the task completed.
         completed_at: DateTime<Utc>,
     },
@@ -575,6 +606,16 @@ pub trait Database: Send + Sync {
     #[must_use = "the return value indicates whether a task was updated"]
     async fn update_task_external_id(&self, name: &str, external_id: &str) -> Result<bool>;
 
+    /// Record the reason the scheduler gave for ending a task.
+    ///
+    /// No status guard applies, since the engine and Crankshaft event
+    /// channels are not ordered relative to one another, so the reason may
+    /// arrive before or after the task's terminal status.
+    ///
+    /// Returns `true` if a task was updated, `false` if it was not found.
+    #[must_use = "the return value indicates whether a task was updated"]
+    async fn update_task_termination_reason(&self, name: &str, reason: &str) -> Result<bool>;
+
     /// Merge newly observed resource utilization fields for a task into
     /// whatever has already been recorded.
     ///
@@ -637,6 +678,7 @@ pub trait Database: Send + Sync {
         &self,
         name: &str,
         exit_status: Option<i32>,
+        exit_signal: Option<i32>,
         completed_at: DateTime<Utc>,
     ) -> Result<bool>;
 
@@ -783,6 +825,9 @@ pub trait Database: Send + Sync {
                 TaskWrite::ExternalId { name, external_id } => {
                     self.update_task_external_id(&name, &external_id).await?;
                 }
+                TaskWrite::TerminationReason { name, reason } => {
+                    self.update_task_termination_reason(&name, &reason).await?;
+                }
                 TaskWrite::Utilization { name, patch } => {
                     self.update_task_utilization(&name, &patch).await?;
                 }
@@ -798,9 +843,10 @@ pub trait Database: Send + Sync {
                 TaskWrite::Completed {
                     name,
                     exit_status,
+                    exit_signal,
                     completed_at,
                 } => {
-                    self.update_task_completed(&name, exit_status, completed_at)
+                    self.update_task_completed(&name, exit_status, exit_signal, completed_at)
                         .await?;
                 }
                 TaskWrite::Failed {
@@ -927,6 +973,25 @@ pub trait Database: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_code_and_signal_derives_code_for_signals() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        assert_eq!(
+            exit_code_and_signal(&ExitStatus::from_raw(2)),
+            (Some(130), Some(2))
+        );
+        assert_eq!(
+            exit_code_and_signal(&ExitStatus::from_raw(130 << 8)),
+            (Some(130), None)
+        );
+        assert_eq!(
+            exit_code_and_signal(&ExitStatus::from_raw(0)),
+            (Some(0), None)
+        );
+    }
 
     #[test]
     fn cursor_round_trips() {

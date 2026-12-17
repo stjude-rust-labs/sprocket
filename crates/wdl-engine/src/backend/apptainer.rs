@@ -105,6 +105,18 @@ pub(crate) async fn record_job_id(events: &Events, attempt_dir: &Path, name: &st
     }
 }
 
+/// Reports the reason a scheduler gave for ending a task attempt.
+///
+/// Sends a [`EngineEvent::TaskTerminationReason`] event.
+pub(crate) fn report_termination_reason(events: &Events, name: &str, reason: &str) {
+    if let Some(sender) = events.engine() {
+        let _ = sender.send(EngineEvent::TaskTerminationReason {
+            name: name.to_string(),
+            reason: reason.to_string(),
+        });
+    }
+}
+
 /// Quotes one literal shell argument, rejecting NUL bytes.
 fn quote_shell_arg(value: &str) -> Result<Cow<'_, str>> {
     shlex::try_quote(value).context("shell arguments must not contain NUL bytes")

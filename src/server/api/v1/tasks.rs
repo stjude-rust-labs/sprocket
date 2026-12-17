@@ -82,7 +82,24 @@ pub struct Task {
     /// Current task status.
     pub status: TaskStatus,
     /// Exit status from task completion.
+    ///
+    /// For a task terminated by a signal, this is 128 plus the signal number.
     pub exit_status: Option<i32>,
+    /// The signal that terminated the task, when the backend reports one.
+    ///
+    /// Reported by the Slurm backend, and inferred by the LSF backend from an
+    /// exit code from 129 to 254 (the command may instead have exited with
+    /// that code itself). Other backends report a task terminated by a signal
+    /// with only an exit code of 128 plus the signal number, and leave this
+    /// `null`.
+    pub exit_signal: Option<i32>,
+    /// The reason the scheduler gave for ending the task, if any.
+    ///
+    /// Reported by the LSF backend (the code of its exit reason, such as
+    /// `TERM_MEMLIMIT`) and the Slurm backend (its job state, such as
+    /// `OUT_OF_MEMORY` or `TIMEOUT`). `null` when the task completed normally,
+    /// its command exited with a non-zero code, or the backend gives no reason.
+    pub termination_reason: Option<String>,
     /// Error message if task failed.
     pub error: Option<String>,
     /// The stable WDL call path shared by every attempt of the same call.
@@ -138,6 +155,8 @@ impl From<crate::system::v1::db::Task> for Task {
             run_uuid: task.run_uuid,
             status: task.status,
             exit_status: task.exit_status,
+            exit_signal: task.exit_signal,
+            termination_reason: task.termination_reason,
             error: task.error,
             call_id: task.call_id,
             attempt: task.attempt,
@@ -509,6 +528,8 @@ mod tests {
             run_uuid: Uuid::nil(),
             status: TaskStatus::Completed,
             exit_status: Some(0),
+            exit_signal: None,
+            termination_reason: None,
             error: None,
             call_id: None,
             attempt: 0,
