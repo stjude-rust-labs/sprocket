@@ -3,7 +3,7 @@ description: "Installs the Pagefind version that wdl-doc runs so parallel tests 
 runs:
   using: "composite"
   steps:
-    # Keep in sync with the version in `crates/wdl-doc/src/lib.rs`.
+    # Keep in sync with `PAGEFIND_VERSION` in `crates/wdl-doc/src/lib.rs`.
     - name: Install Pagefind
       shell: bash
       run: npx -y pagefind@1.6.0 --help
