@@ -103,6 +103,10 @@ impl UrlDigestExt for Url {
 }
 
 /// The maximum number of bytes read at a time for a strong digest.
+///
+/// Each buffer is hashed with [`Hasher::update_rayon`], which is slower than
+/// single-threaded hashing for small inputs. See its documentation for the
+/// buffer size caveats.
 const STRONG_DIGEST_BUFFER_SIZE: usize = 4 * 1024 * 1024;
 
 /// The number of bytes from the start of a file that are hashed when
@@ -477,8 +481,9 @@ impl DigestCalculator {
 
     /// Calculates a strong digest without mapping the entire file into memory.
     fn calculate_strong_file_digest(path: &Path) -> io::Result<Digest> {
-        // Hash each buffer in parallel while keeping the resident memory
-        // used for file contents bounded, even for very large files.
+        // Read the file through a single fixed-size buffer so the resident
+        // memory used for file contents stays bounded, even for very large
+        // files. The contents of each buffer are hashed in parallel.
         let mut reader = BufReader::with_capacity(STRONG_DIGEST_BUFFER_SIZE, fs::File::open(path)?);
         let mut hasher = Hasher::new();
         loop {
