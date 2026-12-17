@@ -6,14 +6,15 @@ use wdl::analysis::Document;
 use wdl::ast::AstNode as _;
 use wdl::ast::Diagnostic;
 
-// Identifies the JSON output format independently of the Sprocket release.
-// Incompatible structural or semantic changes require considering an increment;
-// this does not override COMPATIBILITY.md.
+/// Identifies the JSON output format independently of the Sprocket release.
+/// Incompatible structural or semantic changes require considering an
+/// increment; this does not override COMPATIBILITY.md.
 pub(crate) const JSON_SCHEMA_VERSION: u32 = 1;
 
 /// A report containing the files selected by the caller.
 #[derive(Debug, Serialize)]
 pub(crate) struct JsonReport {
+    /// Version of the schema used to serialize this report.
     schema_version: u32,
     /// Reported files in insertion order.
     files: Vec<FileReport>,
@@ -95,13 +96,19 @@ struct SourceHash {
     value: String,
 }
 
-/// Stable data extracted from one diagnostic.
+/// Data extracted from one diagnostic.
 #[derive(Debug, Serialize)]
 struct DiagnosticReport {
     /// Rule identifier, or null if the diagnostic has no rule.
     rule: Option<String>,
     /// Lowercase diagnostic severity.
     severity: String,
+    /// Diagnostic message.
+    message: String,
+    /// Optional diagnostic help text.
+    help: Option<String>,
+    /// Optional diagnostic fix text.
+    fix: Option<String>,
     /// Actual labels in their original order.
     labels: Vec<LabelReport>,
 }
@@ -111,6 +118,9 @@ impl From<&Diagnostic> for DiagnosticReport {
         Self {
             rule: diagnostic.rule().map(str::to_owned),
             severity: diagnostic.severity().to_string(),
+            message: diagnostic.message().to_owned(),
+            help: diagnostic.help().map(str::to_owned),
+            fix: diagnostic.fix().map(str::to_owned),
             labels: diagnostic
                 .labels()
                 .enumerate()
@@ -185,7 +195,7 @@ mod tests {
         let start = text.find('é').unwrap();
         assert_eq!(start, 14);
         let diagnostics = [
-            Diagnostic::warning("diagnostic prose")
+            Diagnostic::warning("expected \"quoted\"\nUnicode: \u{03bb}")
                 .with_rule("ExampleRule")
                 .with_help("help prose")
                 .with_fix("fix prose")
@@ -195,7 +205,8 @@ mod tests {
             Diagnostic::note("note prose").with_highlight(Span::new(0, 1)),
         ];
         let uri = Url::parse("https://example.org/analysis.wdl").unwrap();
-        let value = file_value(&uri, &parsed.text().to_string(), &diagnostics);
+        let file = FileReport::from_source(&uri, text, &diagnostics);
+        let value: Value = serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
         assert_eq!(
             value,
             json!({
@@ -208,31 +219,27 @@ mod tests {
                     {
                         "rule": "ExampleRule",
                         "severity": "warning",
+                        "message": diagnostics[0].message(),
+                        "help": diagnostics[0].help(),
+                        "fix": diagnostics[0].fix(),
                         "labels": [
                             { "primary": true, "start": 14, "end": 16 },
                             { "primary": false, "start": 16, "end": 17 }
                         ]
                     },
-                    { "rule": null, "severity": "error", "labels": [] },
+                    { "rule": null, "severity": "error", "message": diagnostics[1].message(),
+                      "help": null, "fix": null, "labels": [] },
                     {
                         "rule": null,
                         "severity": "note",
+                        "message": diagnostics[2].message(),
+                        "help": null,
+                        "fix": null,
                         "labels": [{ "primary": true, "start": 0, "end": 1 }]
                     }
                 ]
             })
         );
-        let serialized = serde_json::to_string(&value).unwrap();
-        for excluded in [
-            "diagnostic prose",
-            "label prose",
-            "help prose",
-            "fix prose",
-            "unlabeled prose",
-            "note prose",
-        ] {
-            assert!(!serialized.contains(excluded));
-        }
     }
 
     #[test]
@@ -346,7 +353,8 @@ mod tests {
         );
         assert_eq!(
             files[1]["diagnostics"],
-            json!([{ "rule": "ExampleRule", "severity": "warning", "labels": [] }])
+            json!([{ "rule": "ExampleRule", "severity": "warning", "message": diagnostic.message(),
+                     "help": null, "fix": null, "labels": [] }])
         );
     }
 
@@ -394,6 +402,7 @@ mod tests {
 
         std::fs::write(&path, "version 1.0\n# changed on disk\n").unwrap();
         let mut report = JsonReport::default();
+        let diagnostic = diagnostics[0];
         report.push_file(document, diagnostics);
         let value = serde_json::to_value(report).unwrap();
         assert_eq!(value["files"][0]["source"], path.to_str().unwrap());
@@ -406,6 +415,9 @@ mod tests {
             json!([{
                 "rule": "UnusedInput",
                 "severity": "warning",
+                "message": diagnostic.message(),
+                "help": diagnostic.help(),
+                "fix": diagnostic.fix(),
                 "labels": [{ "primary": true, "start": start, "end": end }]
             }])
         );

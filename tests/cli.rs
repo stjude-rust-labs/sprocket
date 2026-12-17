@@ -932,7 +932,12 @@ fn test_json_report() -> Result<()> {
             .any(|diagnostic| diagnostic["rule"] == rule)
     }
 
-    let dir = TempDir::new()?;
+    let temp_root = env::temp_dir();
+    // On Unix the child's working directory resolves symlinks such as macOS's
+    // /var.
+    #[cfg(unix)]
+    let temp_root = temp_root.canonicalize()?;
+    let dir = TempDir::new_in(temp_root)?;
     let clean = dir.path().join("clean.wdl");
     let lint_source = dir.path().join("lint.wdl");
     let broken = dir.path().join("broken.wdl");
@@ -1215,10 +1220,15 @@ fn test_json_report() -> Result<()> {
         "broken.wdl",
     ])?;
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        parse(&output)?["files"][0]["diagnostics"][0]["severity"],
-        "error"
-    );
+    let report = parse(&output)?;
+    let diagnostic = &report["files"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["severity"], "error");
+    assert_eq!(diagnostic.get("rule"), Some(&Value::Null));
+    assert!(!diagnostic["message"].as_str().unwrap().trim().is_empty());
+    for key in ["help", "fix"] {
+        let text = diagnostic.get(key).unwrap();
+        assert!(text.is_null() || text.is_string());
+    }
     assert!(std::str::from_utf8(&output.stderr)?.contains("failing due to"));
 
     let output = run(&[
