@@ -17,6 +17,8 @@ Rust library do not; executable compatibility is defined by the
 * `[check.rules.ShellSplitting] severity` now takes effect. The `ShellSplitting` lint rule had been
   using the `ShellCheck` rule's severity instead of its own
   ([#1525](https://github.com/stjude-rust-labs/sprocket/pull/1525)).
+* Fixed excessive memory use when calculating strong digests of large files for call caching and TES
+  input uploads ([#541](https://github.com/stjude-rust-labs/sprocket/issues/541)).
 
 ## 0.35.0 - 2026-12-09
 
