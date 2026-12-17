@@ -94,7 +94,7 @@ fn import_to_symbol(
             (name, detail, selection_span)
         }
         ImportSource::ModulePath(path) => {
-            let path_text = path.text();
+            let path_text = path.text().to_string();
             let name = import
                 .explicit_namespace()
                 .map(|a| a.text().to_string())

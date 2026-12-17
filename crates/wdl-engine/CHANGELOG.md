@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.22.0 - 2026-12-09
+
 ### Added
 
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` from
@@ -63,6 +65,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (and any `EngineEvent::TaskLocalizing` event for inputs localized during input evaluation) is now
   emitted after the task's inputs are evaluated and validated
   ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+* The local backend runs each task in its own process group, so a terminal Ctrl+C reaches only
+  Sprocket. On Unix, canceling a task kills its whole process group, including child processes
+  ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Fixed
 
@@ -73,13 +78,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pulled to a temporary file and atomically moved into the cache, file lock acquisition no longer
   blocks async runtime threads, `sacct`, `scancel`, `bjobs`, and `bkill` time out after five
   minutes, and warnings are emitted for slow lock acquisition and job submission
-  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+  ([#1394](https://github.com/stjude-rust-labs/sprocket/pull/1394)).
 * Fixed call cache lookups and updates stalling on network file systems (e.g., CephFS) when many
   runs share a call cache: call cache entries are now written to a temporary file and atomically
   renamed into place, and are read without taking a file lock
-  ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+  ([#1394](https://github.com/stjude-rust-labs/sprocket/pull/1394)).
 * The Slurm and LSF Apptainer backends remove partially pulled images older than one day from the
-  image cache at startup ([#1345](https://github.com/stjude-rust-labs/sprocket/issues/1345)).
+  image cache at startup ([#1394](https://github.com/stjude-rust-labs/sprocket/pull/1394)).
 * Fixed the parent of a remote document URL losing its trailing slash. The bug caused relative paths
   to resolve against the wrong directory
   ([#1428](https://github.com/stjude-rust-labs/sprocket/pull/1428)).
@@ -167,9 +172,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hexadecimal, octal, and binary forms, and reject legacy octal forms (e.g. `0755`) and non-finite
   values, per [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791). WDL 1.0 behavior is
   unchanged ([#1380](https://github.com/stjude-rust-labs/sprocket/pull/1380)).
-* The local backend runs each task in its own process group, so a terminal Ctrl+C reaches only
-  Sprocket. On Unix, canceling a task kills its whole process group, including child processes
-  ([#1411](https://github.com/stjude-rust-labs/sprocket/pull/1411)).
 
 ### Fixed
 

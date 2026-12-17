@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-09
+
 ### Changed
 
 * Test names must contain only ASCII letters, digits, hyphens, and underscores, and cannot be empty

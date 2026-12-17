@@ -28,7 +28,6 @@ use crate::EvaluationPath;
 use crate::ONE_GIBIBYTE;
 use crate::Object;
 use crate::PrimitiveValue;
-use crate::SYSTEM;
 use crate::TaskInputs;
 use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionResult;
@@ -37,6 +36,7 @@ use crate::backend::manager::TaskManager;
 use crate::config::Config;
 use crate::config::TaskResourceLimitBehavior;
 use crate::convert_unit_string;
+use crate::system;
 use crate::v1::requirements;
 
 /// Represents a local task request.
@@ -278,15 +278,14 @@ impl LocalBackend {
         let backend_config = backend_config
             .as_local()
             .context("configured backend is not local")?;
-        let cpu = backend_config
-            .cpu
-            .map(|v| v as f64)
-            .unwrap_or_else(|| SYSTEM.cpus().len() as f64);
-        let memory = backend_config
-            .memory
-            .as_ref()
-            .map(|s| convert_unit_string(s).expect("value should be valid"))
-            .unwrap_or_else(|| SYSTEM.total_memory());
+        let cpu = match backend_config.cpu {
+            Some(v) => v as f64,
+            None => system()?.cpus().len() as f64,
+        };
+        let memory = match backend_config.memory.as_ref() {
+            Some(s) => convert_unit_string(s).expect("value should be valid"),
+            None => system()?.total_memory(),
+        };
         let manager = TaskManager::new(cpu, cpu, memory, memory);
 
         Ok(Self {
