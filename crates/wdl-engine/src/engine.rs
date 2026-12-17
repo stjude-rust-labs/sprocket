@@ -87,11 +87,6 @@ impl Engine {
     where
         T: HttpClient + 'static,
     {
-        config
-            .validate()
-            .await
-            .context("failed to validate configuration")?;
-
         let config = Arc::new(config);
 
         let backend = match backend {
