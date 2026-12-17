@@ -13,6 +13,7 @@ Rust library do not; executable compatibility is defined by the
 ### Fixed
 
 * `sprocket test` includes workspace-relative paths in reported test names.
+  ([#1499](https://github.com/stjude-rust-labs/sprocket/pull/1499)).
 * When a brace style command mixes tabs and spaces, the formatter keeps both braces.
   ([#1503](https://github.com/stjude-rust-labs/sprocket/pull/1503)).
 * `[check.rules.ShellSplitting] severity` now takes effect. The `ShellSplitting` lint rule had been
