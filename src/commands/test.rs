@@ -1315,7 +1315,7 @@ async fn clean_all_run_root(run_root: &Path) -> Result<()> {
 /// Performs the `test` command.
 pub async fn test(
     args: Args,
-    mut config: Config,
+    config: Config,
     output: CommandOutput,
     stdout: Stdout,
     filter_handle: FilterReloadHandle,
@@ -1481,8 +1481,6 @@ pub async fn test(
     if let Some(e) = counts.verify_no_errors() {
         return Err(e.into());
     }
-
-    config.validate()?;
 
     eval_config.engine.task.cache = CallCachingMode::Off;
     eval_config.engine.task.cpu_limit_behavior = TaskResourceLimitBehavior::TryWithMax;

@@ -137,9 +137,6 @@ async fn start(args: StartArgs, mut config: Config, output: CommandOutput) -> Co
         .create_evaluation_config(&config.server.engine, &config.server.backend)
         .await?;
     args.apply_to_configs(&mut config.server, &mut eval_config);
-    config
-        .validate()
-        .context("validating server configuration")?;
 
     // Validate that at least one source type is allowed
     if config.server.allowed_file_paths.is_empty() && config.server.allowed_urls.is_empty() {

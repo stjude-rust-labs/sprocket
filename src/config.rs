@@ -340,7 +340,6 @@ impl Config {
         match (engine, backend) {
             (Some(engine), Some(backend)) => {
                 let conf = EvaluationConfig { engine, backend };
-                conf.validate().await?;
                 Ok(conf)
             }
             (None, Some(_)) => Err(anyhow!(
