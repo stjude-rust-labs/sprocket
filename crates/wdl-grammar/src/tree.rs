@@ -58,6 +58,8 @@ pub enum SyntaxKind {
     Integer,
     /// An identifier token.
     Ident,
+    /// A symbolic module path token.
+    SymbolicModulePath,
     /// A single quote token.
     SingleQuote,
     /// A double quote token.
@@ -136,6 +138,8 @@ pub enum SyntaxKind {
     ThenKeyword,
     /// The `true` keyword token.
     TrueKeyword,
+    /// The 1.4 `validation` keyword token.
+    ValidationKeyword,
     /// The `version` keyword token.
     VersionKeyword,
     /// The `workflow` keyword token.
@@ -224,8 +228,6 @@ pub enum SyntaxKind {
     ImportMembersNode,
     /// Represents a single selected member in a symbolic import.
     ImportMemberNode,
-    /// Represents the unquoted module path `Ident ("/" Ident)*`.
-    SymbolicModulePathNode,
     /// Represents an import alias node.
     ImportAliasNode,
     /// Represents a struct definition node.
@@ -248,6 +250,10 @@ pub enum SyntaxKind {
     InputSectionNode,
     /// Represents an output section node.
     OutputSectionNode,
+    /// Represents a validation block node in an input or output section.
+    ValidationBlockNode,
+    /// Represents a validation clause node in a validation block.
+    ValidationClauseNode,
     /// Represents a command section node.
     CommandSectionNode,
     /// Represents a requirements section node.
@@ -434,6 +440,7 @@ impl SyntaxKind {
             Self::Float => "float",
             Self::Integer => "integer",
             Self::Ident => "identifier",
+            Self::SymbolicModulePath => "symbolic module path",
             Self::SingleQuote => "single quote",
             Self::DoubleQuote => "double quote",
             Self::OpenHeredoc => "open heredoc",
@@ -473,6 +480,7 @@ impl SyntaxKind {
             Self::TaskKeyword => "`task` keyword",
             Self::ThenKeyword => "`then` keyword",
             Self::TrueKeyword => "`true` keyword",
+            Self::ValidationKeyword => "`validation` keyword",
             Self::VersionKeyword => "`version` keyword",
             Self::WorkflowKeyword => "`workflow` keyword",
             Self::DirectoryTypeKeyword => "`Directory` type keyword",
@@ -513,7 +521,6 @@ impl SyntaxKind {
             Self::ImportStatementNode => "import statement",
             Self::ImportMembersNode => "selected members clause",
             Self::ImportMemberNode => "selected member",
-            Self::SymbolicModulePathNode => "symbolic module path",
             Self::ImportAliasNode => "import alias",
             Self::StructDefinitionNode => "struct definition",
             Self::EnumDefinitionNode => "enum definition",
@@ -525,6 +532,8 @@ impl SyntaxKind {
             Self::BoundDeclNode => "declaration with assignment",
             Self::InputSectionNode => "input section",
             Self::OutputSectionNode => "output section",
+            Self::ValidationBlockNode => "validation block",
+            Self::ValidationClauseNode => "validation clause",
             Self::CommandSectionNode => "command section",
             Self::RequirementsSectionNode => "requirements section",
             Self::RequirementsItemNode => "requirements item",
@@ -644,6 +653,7 @@ impl SyntaxKind {
                 | SyntaxKind::TaskKeyword
                 | SyntaxKind::ThenKeyword
                 | SyntaxKind::TrueKeyword
+                | SyntaxKind::ValidationKeyword
                 | SyntaxKind::VersionKeyword
                 | SyntaxKind::WorkflowKeyword
         )

@@ -1,6 +1,6 @@
 [package]
 name = "wdl-engine"
-version = "0.21.1"
+version = "0.22.0"
 description = "Execution engine for Workflow Description Language (WDL) documents."
 rust-version.workspace = true
 license.workspace = true
@@ -14,13 +14,12 @@ documentation = "https://docs.rs/wdl-engine"
 anyhow = { workspace = true }
 arrayvec = { workspace = true }
 bimap = { workspace = true }
-blake3 = { workspace = true }
+blake3 = { workspace = true, features = ["rayon"] }
 bytesize = { workspace = true }
 chrono = { workspace = true }
 cloud-copy = { workspace = true }
 codespan-reporting = { workspace = true }
 crankshaft = { workspace = true }
-dirs = { workspace = true }
 futures = { workspace = true }
 globset = { workspace = true }
 indexmap = { workspace = true }
@@ -55,18 +54,18 @@ tracing = { workspace = true }
 tracing-indicatif = { workspace = true }
 url = { workspace = true }
 walkdir = { workspace = true }
-wdl-analysis = { version = "0.28.1", path = "../wdl-analysis" }
-wdl-ast = { version = "0.27.3", path = "../wdl-ast" }
-wdl-grammar = { version = "0.27.2", path = "../wdl-grammar" }
+wdl-analysis = { version = "0.29.0", path = "../wdl-analysis" }
+wdl-ast = { version = "0.28.0", path = "../wdl-ast" }
+wdl-grammar = { version = "0.28.0", path = "../wdl-grammar" }
 
 [dev-dependencies]
 approx = { workspace = true }
 libtest-mimic = { workspace = true }
+mockito = { workspace = true }
 pretty_assertions = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-test = { workspace = true }
 walkdir = { workspace = true }
-which = { workspace = true }
 
 [lints]
 workspace = true

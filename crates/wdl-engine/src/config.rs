@@ -66,12 +66,12 @@ use crate::EvaluationHttpClient;
 use crate::EvaluationPath;
 use crate::NoneValue;
 use crate::Object;
-use crate::SYSTEM;
 use crate::Value;
 use crate::backend::ExecuteTaskRequest;
 use crate::convert_unit_string;
 use crate::diagnostics::unknown_enum_choice;
 use crate::path::is_supported_url;
+use crate::system;
 use crate::tree::SyntaxNode;
 use crate::v1::DEFAULT_TASK_REQUIREMENT_MAX_RETRIES;
 use crate::v1::ExprEvaluator;
@@ -1657,7 +1657,7 @@ impl LocalBackendConfig {
                 bail!("local backend configuration value `cpu` cannot be zero");
             }
 
-            let total = SYSTEM.cpus().len() as u64;
+            let total = system()?.cpus().len() as u64;
             if cpu > total {
                 bail!(
                     "local backend configuration value `cpu` cannot exceed the virtual CPUs \
@@ -1675,7 +1675,7 @@ impl LocalBackendConfig {
                 bail!("local backend configuration value `memory` cannot be zero");
             }
 
-            let total = SYSTEM.total_memory();
+            let total = system()?.total_memory();
             if memory > total {
                 bail!(
                     "local backend configuration value `memory` cannot exceed the total memory of \
@@ -4051,6 +4051,22 @@ cgroup_usage = false
     }
 
     #[test]
+    fn hpc_test_configs_build_without_warnings() {
+        for (path, backend) in [
+            ("tests/configs/lsf-apptainer.toml", "lsf_apptainer"),
+            ("tests/configs/slurm-apptainer.toml", "slurm_apptainer"),
+        ] {
+            let BuiltConfig { config, warnings } = Config::builder()
+                .with_file_source(path)
+                .try_build()
+                .unwrap();
+            assert!(warnings.is_empty(), "{path}: {warnings:?}");
+            assert_eq!(config.backend().unwrap().name(), backend);
+            assert_eq!(config.workflow.scatter.concurrency, 200);
+        }
+    }
+
+    #[test]
     fn it_builds_with_no_sources() {
         let BuiltConfig { config, warnings } = Config::builder().try_build().expect("should build");
         assert!(warnings.is_empty());
@@ -4480,6 +4496,7 @@ type = 'lsf_apptainer'
                     base_dir: &EvaluationPath::from_local_path(dir.path().into()),
                     attempt_dir: &dir.path().join("0"),
                     temp_dir: &dir.path().join("tmp"),
+                    preemptions: 0,
                 })
                 .await
         }

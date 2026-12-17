@@ -88,6 +88,7 @@ impl ExclusionSet {
     /// A module-relative path is outside logical module content if it is a
     /// spec-excluded metadata path (`module.sig`, `module-lock.json`, `.git`,
     /// or `.sprocket`) or matches a manifest `exclude` pattern.
+    #[cfg(any(test, feature = "git-resolver"))]
     pub(crate) fn excludes_content_path(&self, path: &Path) -> bool {
         crate::hash::path_is_excluded_from_hash(path) || self.is_excluded(path)
     }

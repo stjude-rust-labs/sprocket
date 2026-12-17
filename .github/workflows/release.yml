@@ -15,9 +15,12 @@ jobs:
   nix:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
+    # Pinned to match `nix.yml`; see the comment there.
     - name: Install Nix
       uses: DeterminateSystems/nix-installer-action@v22
+      with:
+        source-tag: v3.24.5
     - name: Cache the Nix store
       uses: nix-community/cache-nix-action@v7.0.2
       with:

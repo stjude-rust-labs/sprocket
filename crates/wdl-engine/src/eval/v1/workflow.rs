@@ -60,8 +60,10 @@ use wdl_ast::v1::ConditionalStatementClauseKind;
 use wdl_ast::v1::Decl;
 use wdl_ast::v1::Expr;
 use wdl_ast::v1::ScatterStatement;
+use wdl_ast::v1::ValidationBlock;
 use wdl_ast::version::V1;
 
+use super::validation::evaluate_validation;
 use crate::Array;
 use crate::CallLocation;
 use crate::CallValue;
@@ -72,6 +74,7 @@ use crate::EvaluationError;
 use crate::EvaluationHttpClient;
 use crate::EvaluationPath;
 use crate::EvaluationResult;
+use crate::HostPath;
 use crate::Inputs;
 use crate::Outputs;
 use crate::TypeNameRefValue;
@@ -208,6 +211,10 @@ impl EvaluationContext for WorkflowEvaluationContext<'_, '_> {
 
     fn http(&self) -> (&EvaluationHttpClient, &CancellationToken) {
         (self.state.evaluator.http_client(), self.token)
+    }
+
+    fn resolve_path(&self, path: &str) -> Option<HostPath> {
+        self.state.base_dir.resolve_relative(path)
     }
 
     fn compile_regex(&self, pattern: &str) -> Result<regex::Regex, regex::Error> {
@@ -819,6 +826,14 @@ impl State {
                         // `evaluate_scatter`
                         continue;
                     }
+                    WorkflowGraphNode::InputValidation(block) => self
+                        .evaluate_validation(&id, Io::Input, block)
+                        .await
+                        .map_err(|d| EvaluationError::new(self.document.clone(), d))?,
+                    WorkflowGraphNode::OutputValidation(block) => self
+                        .evaluate_validation(&id, Io::Output, block)
+                        .await
+                        .map_err(|d| EvaluationError::new(self.document.clone(), d))?,
                 }
             }
 
@@ -1004,6 +1019,42 @@ impl State {
             .get_mut(scope)
             .insert(name.text(), value);
         Ok(())
+    }
+
+    /// Evaluates an input or output validation block.
+    ///
+    /// Input validation is evaluated in the root scope and output validation
+    /// is evaluated in the output scope.
+    async fn evaluate_validation(
+        &self,
+        id: &str,
+        io: Io,
+        block: &ValidationBlock<SyntaxNode>,
+    ) -> Result<(), Diagnostic> {
+        debug!(
+            workflow_id = id,
+            workflow_name = self.workflow.name(),
+            document = %self.document.uri(),
+            "evaluating {io} validation",
+        );
+
+        let scope = match io {
+            Io::Input => Scopes::ROOT_INDEX,
+            Io::Output => {
+                // Mark the start of evaluating outputs; an output section may
+                // contain only a validation block
+                self.output_evaluated.store(true, Ordering::SeqCst);
+                Scopes::OUTPUT_INDEX
+            }
+        };
+
+        let scopes = self.scopes.read().await;
+        let mut evaluator = ExprEvaluator::new(WorkflowEvaluationContext::new(
+            self,
+            scopes.reference(scope),
+            self.http_cancellation_token(),
+        ));
+        evaluate_validation(&mut evaluator, block, io, false, self.workflow.name()).await
     }
 
     /// Evaluates a workflow output.
@@ -1642,8 +1693,13 @@ impl State {
             };
 
         // Evaluate the inputs
+        let call_ty = self
+            .workflow
+            .calls()
+            .get(alias.text())
+            .expect("should have call");
         let scatter_index = self
-            .evaluate_call_inputs(stmt, scope, &mut inputs)
+            .evaluate_call_inputs(stmt, scope, call_ty, &mut inputs)
             .await
             .map_err(|d| EvaluationError::new(self.document.clone(), d))?;
 
@@ -1691,14 +1747,9 @@ impl State {
             })?
             .with_name(alias.text());
 
-        let ty = self
-            .workflow
-            .calls()
-            .get(alias.text())
-            .expect("should have call");
         self.scopes.write().await.get_mut(scope).insert(
             alias.text(),
-            Value::Call(CallValue::new_unchecked(ty.clone(), Arc::new(outputs))),
+            Value::Call(CallValue::new_unchecked(call_ty.clone(), Arc::new(outputs))),
         );
 
         Ok(())
@@ -1724,6 +1775,12 @@ impl State {
 
     /// Evaluates the call inputs of a call statement.
     ///
+    /// Relative `String` values headed for `File` or `Directory` inputs are
+    /// resolved against this workflow's document so imported tasks and
+    /// workflows do not re-resolve them against their own document, while all
+    /// other coercions (such as `File` to `String` container guest-path
+    /// translation) remain in the call target's context.
+    ///
     /// Returns the scatter index for the provided scope.
     ///
     /// This takes a read lock on the scopes.
@@ -1731,12 +1788,13 @@ impl State {
         &self,
         stmt: &CallStatement<SyntaxNode>,
         scope: ScopeIndex,
+        call_ty: &CallType,
         inputs: &mut Inputs,
     ) -> Result<String, Diagnostic> {
         let scopes = self.scopes.read().await;
         for input in stmt.inputs() {
             let name = input.name();
-            let value = match input.expr() {
+            let mut value = match input.expr() {
                 Some(expr) => {
                     let mut evaluator = ExprEvaluator::new(WorkflowEvaluationContext::new(
                         self,
@@ -1752,6 +1810,10 @@ impl State {
                     .cloned()
                     .ok_or_else(|| unknown_name(name.text(), name.span()))?,
             };
+
+            if let Some(ty) = call_ty.inputs().get(name.text()).map(|i| i.ty()) {
+                value = value.resolve_relative_paths(ty, &self.base_dir);
+            }
 
             let prev = inputs.set(input.name().text(), value);
             assert!(
@@ -1980,9 +2042,7 @@ mod tests {
             .expect("failed to write WDL source file");
 
         let analyzer = Analyzer::new(
-            AnalysisConfig::default()
-                .with_diagnostics_config(DiagnosticsConfig::except_all())
-                .with_feature_flags(wdl_analysis::FeatureFlags::default().with_wdl_1_4()),
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
             |(), _, _, _| async {},
         );
         analyzer
@@ -2188,9 +2248,7 @@ workflow test {
         .expect("failed to write WDL source file");
 
         let analyzer = Analyzer::new(
-            AnalysisConfig::default()
-                .with_diagnostics_config(DiagnosticsConfig::except_all())
-                .with_feature_flags(wdl_analysis::FeatureFlags::default().with_wdl_1_4()),
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
             |(), _, _, _| async {},
         );
         analyzer
@@ -2230,6 +2288,135 @@ workflow test {
                 .as_str(),
             "hello from selected import"
         );
+    }
+
+    #[tokio::test]
+    async fn input_validation_gates_workflow_execution() {
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let marker = root_dir.path().join("marker");
+        let document = analyze_wdl_1_4(
+            &root_dir,
+            &format!(
+                r#"
+version 1.4
+
+task touch {{
+    command <<<touch '{marker}'>>>
+}}
+
+workflow test {{
+    input {{
+        Int n = 2
+
+        validation {{
+            false: "the input validation gate is closed",
+        }}
+    }}
+
+    call touch as top
+
+    scatter (i in range(n)) {{
+        if (i >= 0) {{
+            call touch as nested
+        }}
+    }}
+
+    if (true) {{
+        call touch as conditional
+    }}
+}}
+"#,
+                marker = marker.display()
+            ),
+        )
+        .await;
+
+        let events = Events::default().with_engine(100);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            events,
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+
+        let outputs_dir = root_dir.path().join("outputs");
+        let e = evaluator
+            .evaluate_workflow(&document, "test", WorkflowInputs::default(), &outputs_dir)
+            .await
+            .expect_err("workflow evaluation should fail");
+        let EvaluationError::Source(e) = e else {
+            panic!("unexpected evaluation error: {e}", e = e.to_string());
+        };
+        assert_eq!(
+            e.diagnostic.message(),
+            "input validation failed for workflow `test`:\n  - the input validation gate is closed"
+        );
+
+        // No call should have been evaluated
+        assert!(!marker.exists(), "a call was executed");
+        assert!(
+            fs::read_dir(outputs_dir.join("calls"))
+                .expect("calls directory should exist")
+                .next()
+                .is_none(),
+            "a call was evaluated"
+        );
+        while let Ok(event) = receiver.try_recv() {
+            assert!(
+                !matches!(event, EngineEvent::TaskInitializing { .. }),
+                "unexpected task event: {event:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn output_validation_fails_before_outputs_are_exposed() {
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let document = analyze_wdl_1_4(
+            &root_dir,
+            r#"
+version 1.4
+
+workflow test {
+    input {
+        Int value = 0
+    }
+
+    output {
+        Int result = value
+
+        validation {
+            result > 0: "result ~{result} must be positive",
+            result < 0: "result ~{result} must be negative",
+        }
+    }
+}
+"#,
+        )
+        .await;
+
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+
+        let outputs_dir = root_dir.path().join("outputs");
+        let e = evaluator
+            .evaluate_workflow(&document, "test", WorkflowInputs::default(), &outputs_dir)
+            .await
+            .expect_err("workflow evaluation should fail");
+        let EvaluationError::Source(e) = e else {
+            panic!("unexpected evaluation error: {e}", e = e.to_string());
+        };
+        assert_eq!(
+            e.diagnostic.message(),
+            "output validation failed for workflow `test`:\n  - result 0 must be positive\n  - \
+             result 0 must be negative"
+        );
+        assert!(!outputs_dir.join(OUTPUTS_FILE).exists());
     }
 
     #[tokio::test]
@@ -2646,9 +2833,7 @@ workflow test {
         .expect("failed to write WDL source file");
 
         let analyzer = Analyzer::new(
-            AnalysisConfig::default()
-                .with_diagnostics_config(DiagnosticsConfig::except_all())
-                .with_feature_flags(wdl_analysis::FeatureFlags::default().with_wdl_1_4()),
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
             |(), _, _, _| async {},
         );
         analyzer
@@ -2690,13 +2875,571 @@ workflow test {
         );
     }
 
+    /// Writes the given files beneath `root`, analyzes them with WDL 1.4
+    /// enabled, and returns the analyzed document whose path ends with
+    /// `entry`.
+    async fn analyze_wdl_1_4_files(root: &Path, files: &[(&str, &str)], entry: &str) -> Document {
+        for (path, contents) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("path should have a parent"))
+                .expect("failed to create WDL source directory");
+            fs::write(path, contents).expect("failed to write WDL source file");
+        }
+
+        let analyzer = Analyzer::new(
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
+            |(), _, _, _| async {},
+        );
+        analyzer
+            .add_directory(root)
+            .await
+            .expect("failed to add directory");
+        let results = analyzer
+            .analyze(())
+            .await
+            .expect("failed to analyze document");
+        results
+            .iter()
+            .find(|result| result.document().uri().path().ends_with(entry))
+            .unwrap_or_else(|| panic!("expected `{entry}` analysis result"))
+            .document()
+            .clone()
+    }
+
+    /// Evaluates the named workflow and returns its outputs as JSON.
+    async fn evaluate_to_json(
+        document: &Document,
+        name: &str,
+        inputs: WorkflowInputs,
+        outputs_dir: &Path,
+    ) -> Result<serde_json::Value, String> {
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+
+        let outputs = evaluator
+            .evaluate_workflow(document, name, inputs, outputs_dir)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::to_value(&outputs).expect("outputs should serialize"))
+    }
+
+    /// A library of callables used by the scope-merging import tests.
+    const SCOPE_MERGE_LIB: &str = r#"
+version 1.4
+
+struct Record {
+    Int value
+}
+
+enum Status {
+    Ready,
+    Done
+}
+
+task greet {
+    input {
+        String name
+    }
+
+    command <<<>>>
+
+    output {
+        String message = "hello, ~{name}"
+    }
+}
+
+workflow sub {
+    input {
+        Int x
+    }
+
+    call greet { name = "sub-~{x}" }
+
+    output {
+        Int doubled = x * 2
+        String message = greet.message
+    }
+}
+"#;
+
+    #[tokio::test]
+    async fn it_evaluates_wildcard_import_task_and_workflow() {
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let document = analyze_wdl_1_4_files(
+            root_dir.path(),
+            &[
+                ("lib.wdl", SCOPE_MERGE_LIB),
+                (
+                    "source.wdl",
+                    r#"
+version 1.4
+
+import * from "lib.wdl"
+
+workflow main {
+    call greet { name = "world" }
+    call sub { x = 21 }
+
+    output {
+        String greeting = greet.message
+        Int doubled = sub.doubled
+        String nested = sub.message
+    }
+}
+"#,
+                ),
+            ],
+            "source.wdl",
+        )
+        .await;
+        assert!(
+            !document.has_errors(),
+            "source should analyze without errors"
+        );
+
+        let outputs = evaluate_to_json(
+            &document,
+            "main",
+            WorkflowInputs::default(),
+            &root_dir.path().join("outputs"),
+        )
+        .await
+        .expect("failed to evaluate workflow");
+        assert_eq!(
+            outputs,
+            serde_json::json!({
+                "greeting": "hello, world",
+                "doubled": 42,
+                "nested": "hello, sub-21",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn it_evaluates_selected_import_with_renames_and_call_aliases() {
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let document = analyze_wdl_1_4_files(
+            root_dir.path(),
+            &[
+                ("lib.wdl", SCOPE_MERGE_LIB),
+                (
+                    "source.wdl",
+                    r#"
+version 1.4
+
+import { greet as say_hi, sub as run_sub } from "lib.wdl"
+
+workflow main {
+    call say_hi as hi { name = "alias" }
+    call run_sub as pipe { x = 5 }
+
+    output {
+        String greeting = hi.message
+        Int doubled = pipe.doubled
+        String nested = pipe.message
+    }
+}
+"#,
+                ),
+            ],
+            "source.wdl",
+        )
+        .await;
+        assert!(
+            !document.has_errors(),
+            "source should analyze without errors"
+        );
+
+        let outputs_dir = root_dir.path().join("outputs");
+        let outputs = evaluate_to_json(&document, "main", WorkflowInputs::default(), &outputs_dir)
+            .await
+            .expect("failed to evaluate workflow");
+        assert_eq!(
+            outputs,
+            serde_json::json!({
+                "greeting": "hello, alias",
+                "doubled": 10,
+                "nested": "hello, sub-5",
+            })
+        );
+
+        // Call directories are named after the call aliases
+        assert!(outputs_dir.join("calls/hi/outputs.json").is_file());
+        assert!(outputs_dir.join("calls/pipe/outputs.json").is_file());
+    }
+
+    #[tokio::test]
+    async fn it_evaluates_transitively_reexported_callables_and_types() {
+        // Each case is `(mid.wdl import, source.wdl import, call prefix, task,
+        // workflow, struct, enum)`.
+        let cases = [
+            (
+                "import * from \"base.wdl\"",
+                "import * from \"mid.wdl\"",
+                "",
+                "greet",
+                "sub",
+                "Record",
+                "Status",
+            ),
+            (
+                "import { greet as say_hi, sub as run_sub, Record as Item, Status as Code } from \
+                 \"base.wdl\"",
+                "import * from \"mid.wdl\"",
+                "",
+                "say_hi",
+                "run_sub",
+                "Item",
+                "Code",
+            ),
+            (
+                "import * from \"base.wdl\"",
+                "import { greet as say_hi, sub as run_sub, Record as Item, Status as Code } from \
+                 \"mid.wdl\"",
+                "",
+                "say_hi",
+                "run_sub",
+                "Item",
+                "Code",
+            ),
+            (
+                "import { greet as g1, sub as s1, Record as R1, Status as S1 } from \"base.wdl\"",
+                "import { g1 as say_hi, s1 as run_sub, R1 as Item, S1 as Code } from \"mid.wdl\"",
+                "",
+                "say_hi",
+                "run_sub",
+                "Item",
+                "Code",
+            ),
+            (
+                "import { greet as say_hi, sub as run_sub, Record as Item, Status as Code } from \
+                 \"base.wdl\"",
+                "import \"mid.wdl\" as m",
+                "m.",
+                "say_hi",
+                "run_sub",
+                "Item",
+                "Code",
+            ),
+        ];
+
+        for (mid_import, source_import, prefix, task, workflow, record, status) in cases {
+            let root_dir = TempDir::new().expect("failed to create temporary directory");
+            let mid = format!("version 1.4\n\n{mid_import}\n\nstruct Marker {{ Int value }}\n");
+            let source = format!(
+                r#"
+version 1.4
+
+{source_import}
+
+workflow main {{
+    input {{
+        {record} rec = {record} {{ value: 3 }}
+        {status} initial = {status}.Ready
+    }}
+
+    call {prefix}{task} as hi {{ name = "transitive" }}
+    call {prefix}{workflow} as pipe {{ x = rec.value }}
+
+    output {{
+        String greeting = hi.message
+        Int doubled = pipe.doubled
+        String nested = pipe.message
+        Int value = rec.value
+        Boolean ready = initial == {status}.Ready
+        String done = "~{{{status}.Done}}"
+    }}
+}}
+"#
+            );
+
+            let document = analyze_wdl_1_4_files(
+                root_dir.path(),
+                &[
+                    ("base.wdl", SCOPE_MERGE_LIB),
+                    ("mid.wdl", &mid),
+                    ("source.wdl", &source),
+                ],
+                "source.wdl",
+            )
+            .await;
+            assert!(
+                !document.has_errors(),
+                "source should analyze without errors: {:?}\n{source}",
+                document
+                    .diagnostics()
+                    .map(|d| d.message().to_string())
+                    .collect::<Vec<_>>()
+            );
+
+            let outputs = evaluate_to_json(
+                &document,
+                "main",
+                WorkflowInputs::default(),
+                &root_dir.path().join("outputs"),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("failed to evaluate workflow: {e}\n{source}"));
+            assert_eq!(
+                outputs,
+                serde_json::json!({
+                    "greeting": "hello, transitive",
+                    "doubled": 6,
+                    "nested": "hello, sub-3",
+                    "value": 3,
+                    "ready": true,
+                    "done": "Done",
+                }),
+                "unexpected outputs for {source}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn it_evaluates_nested_imported_workflow_with_nested_inputs_and_files() {
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let wdl_dir = root_dir.path().join("wdl");
+        let document = analyze_wdl_1_4_files(
+            &wdl_dir,
+            &[
+                (
+                    "tasks/tasks.wdl",
+                    r#"
+version 1.4
+
+task count_lines {
+    input {
+        File infile
+        String label = "default"
+    }
+
+    command <<<
+        awk 'END { print NR }' '~{infile}'
+        echo '~{label}' > report.txt
+    >>>
+
+    output {
+        Int lines = read_int(stdout())
+        String tag = label
+        File report = "report.txt"
+    }
+}
+"#,
+                ),
+                (
+                    "lib/flows.wdl",
+                    r#"
+version 1.4
+
+import { count_lines as tally } from "../tasks/tasks.wdl"
+
+workflow process {
+    input {
+        File infile
+        File? notes
+        Boolean run_extra = true
+        String prefix = "flow"
+    }
+
+    call tally as primary { infile = infile }
+
+    if (run_extra) {
+        call tally as extra { infile = infile, label = prefix }
+    }
+
+    scatter (i in [1, 2]) {
+        call tally as fan { infile = infile, label = "~{prefix}-~{i}" }
+    }
+
+    output {
+        Int lines = primary.lines
+        String primary_tag = primary.tag
+        String primary_report = read_string(primary.report)
+        String? extra_tag = extra.tag
+        Array[String] fan_tags = fan.tag
+        String notes_text = read_string(select_first([notes, infile]))
+    }
+
+    hints {
+        allow_nested_inputs: true
+    }
+}
+"#,
+                ),
+                (
+                    "main.wdl",
+                    r#"
+version 1.4
+
+import { process as pipeline } from "lib/flows.wdl"
+import * from "tasks/tasks.wdl"
+
+workflow main {
+    input {
+        File infile
+        Boolean run_top = true
+    }
+
+    call pipeline as run { infile = infile }
+
+    if (run_top) {
+        call count_lines as top { infile = infile }
+    }
+
+    output {
+        Int lines = run.lines
+        String primary_tag = run.primary_tag
+        String primary_report = run.primary_report
+        String? extra_tag = run.extra_tag
+        Array[String] fan_tags = run.fan_tags
+        String notes_text = run.notes_text
+        Int? top_lines = top.lines
+        String? top_tag = top.tag
+    }
+
+    hints {
+        allow_nested_inputs: true
+    }
+}
+"#,
+                ),
+            ],
+            "main.wdl",
+        )
+        .await;
+        assert!(
+            !document.has_errors(),
+            "source should analyze without errors"
+        );
+
+        // Inputs live in a different directory than the WDL documents
+        let inputs_dir = root_dir.path().join("inputs");
+        fs::create_dir_all(inputs_dir.join("data")).expect("failed to create inputs directory");
+        fs::write(inputs_dir.join("data/input.txt"), "a\nb\nc\n")
+            .expect("failed to write input file");
+        fs::write(inputs_dir.join("data/notes.txt"), "some notes")
+            .expect("failed to write notes file");
+        let inputs_path = inputs_dir.join("inputs.json");
+        fs::write(
+            &inputs_path,
+            serde_json::json!({
+                "main.infile": "data/input.txt",
+                "main.top.label": "top-level",
+                "main.run.notes": "data/notes.txt",
+                "main.run.prefix": "custom",
+                "main.run.primary.label": "deep",
+            })
+            .to_string(),
+        )
+        .expect("failed to write inputs file");
+
+        let (name, inputs) = Inputs::parse(&document, &inputs_path)
+            .expect("failed to parse inputs")
+            .expect("inputs should not be empty");
+        assert_eq!(name, "main");
+
+        let workflow = document
+            .local_workflow_by_name(&name)
+            .expect("workflow should exist");
+        let mut inputs = inputs.unwrap_workflow_inputs();
+        let origin = EvaluationPath::from(inputs_dir.as_path());
+        inputs
+            .join_paths(&document, workflow, &|_| Ok(std::slice::from_ref(&origin)))
+            .await
+            .expect("failed to join input paths");
+        inputs
+            .validate(&document, workflow, None)
+            .expect("inputs should validate");
+
+        let outputs = evaluate_to_json(&document, &name, inputs, &root_dir.path().join("outputs"))
+            .await
+            .expect("failed to evaluate workflow");
+        assert_eq!(
+            outputs,
+            serde_json::json!({
+                "lines": 3,
+                "primary_tag": "deep",
+                "primary_report": "deep",
+                "extra_tag": "custom",
+                "fan_tags": ["custom-1", "custom-2"],
+                "notes_text": "some notes",
+                "top_lines": 3,
+                "top_tag": "top-level",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn it_rejects_evaluation_when_scope_merged_import_has_errors() {
+        let lib = r#"
+version 1.4
+
+task broken {
+    command <<<>>>
+
+    output {
+        Int out = true
+    }
+}
+"#;
+
+        for import in [
+            "import * from \"lib.wdl\"",
+            "import { broken } from \"lib.wdl\"",
+            "import { broken as relay } from \"mid.wdl\"",
+        ] {
+            let root_dir = TempDir::new().expect("failed to create temporary directory");
+            let call = if import.contains("relay") {
+                "relay"
+            } else {
+                "broken"
+            };
+            let body =
+                format!("call {call}\n\n    output {{\n        Int out = {call}.out\n    }}");
+            let source = format!("version 1.4\n\n{import}\n\nworkflow main {{\n    {body}\n}}\n");
+            let document = analyze_wdl_1_4_files(
+                root_dir.path(),
+                &[
+                    ("lib.wdl", lib),
+                    (
+                        "mid.wdl",
+                        "version 1.4\n\nimport * from \"lib.wdl\"\n\nstruct Marker { Int value }\n",
+                    ),
+                    ("source.wdl", &source),
+                ],
+                "source.wdl",
+            )
+            .await;
+            assert!(
+                document
+                    .diagnostics()
+                    .all(|d| d.severity() != wdl_ast::Severity::Error),
+                "the importing document itself should have no errors"
+            );
+
+            let error = evaluate_to_json(
+                &document,
+                "main",
+                WorkflowInputs::default(),
+                &root_dir.path().join("outputs"),
+            )
+            .await
+            .expect_err("evaluation should fail");
+            assert_eq!(error, "cannot evaluate a document with errors", "{source}");
+        }
+    }
+
     #[tokio::test]
     async fn it_handles_conditional_with_different_variables() {
         let root_dir = TempDir::new().expect("failed to create temporary directory");
         fs::write(
             root_dir.path().join("source.wdl"),
             r#"
-version 1.3
+version 1.4
 
 task sayColor {
     input {
@@ -3225,6 +3968,418 @@ workflow w {
                     }
                 }
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn it_resolves_workflow_symlink_parent_traversal() {
+        use std::os::unix::fs::symlink;
+
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let data_dir = root_dir.path().join("data");
+        let nested_dir = data_dir.join("nested");
+        fs::create_dir_all(&nested_dir).expect("failed to create nested directory");
+        fs::write(root_dir.path().join("hello.txt"), "wrong").expect("failed to write wrong file");
+        fs::write(root_dir.path().join("only_in_root.txt"), "root")
+            .expect("failed to write root-only file");
+        fs::write(data_dir.join("hello.txt"), "right").expect("failed to write right file");
+        fs::write(data_dir.join("only_in_data.txt"), "data")
+            .expect("failed to write data-only file");
+        symlink(&nested_dir, root_dir.path().join("link")).expect("failed to create symlink");
+
+        let document = analyze_wdl_1_4(
+            &root_dir,
+            r#"
+version 1.4
+
+task read_input {
+  input {
+    File f
+  }
+
+  command <<<
+    cat '~{f}'
+  >>>
+
+  output {
+    String content = read_string(stdout())
+  }
+}
+
+workflow w {
+  File f = "link/../hello.txt"
+
+  call read_input as from_file {
+    f = f
+  }
+
+  call read_input as from_string {
+    f = "link/../hello.txt"
+  }
+
+  output {
+    Boolean found = exists(f)
+    Boolean found_data_only = exists("link/../only_in_data.txt")
+    Boolean found_root_only = exists("link/../only_in_root.txt")
+    String direct = read_string(f)
+    Float byte_size = size(f)
+    String task_from_file = from_file.content
+    String task_from_string = from_string.content
+  }
+}
+"#,
+        )
+        .await;
+
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+        let outputs = evaluator
+            .evaluate_workflow(&document, "w", WorkflowInputs::default(), root_dir.path())
+            .await
+            .map_err(|e| e.to_string())
+            .expect("failed to evaluate workflow");
+
+        assert_eq!(outputs.get("found").and_then(Value::as_boolean), Some(true));
+        assert_eq!(
+            outputs.get("found_data_only").and_then(Value::as_boolean),
+            Some(true)
+        );
+        assert_eq!(
+            outputs.get("found_root_only").and_then(Value::as_boolean),
+            Some(false)
+        );
+        assert_eq!(
+            outputs
+                .get("direct")
+                .and_then(Value::as_string)
+                .map(|s| s.as_str()),
+            Some("right")
+        );
+        assert_eq!(
+            outputs.get("byte_size").and_then(Value::as_float),
+            Some(5.0)
+        );
+        assert_eq!(
+            outputs
+                .get("task_from_file")
+                .and_then(Value::as_string)
+                .map(|s| s.as_str()),
+            Some("right")
+        );
+        assert_eq!(
+            outputs
+                .get("task_from_string")
+                .and_then(Value::as_string)
+                .map(|s| s.as_str()),
+            Some("right")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn it_preserves_symlinked_ancestor_for_workflow_symlink_traversal() {
+        use std::os::unix::fs::symlink;
+
+        use url::Url;
+
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let real_project = root_dir.path().join("real-project");
+        let data_dir = real_project.join("data");
+        let nested_dir = data_dir.join("nested");
+        fs::create_dir_all(&nested_dir).expect("failed to create nested directory");
+        fs::write(data_dir.join("hello.txt"), "right").expect("failed to write hello.txt");
+        symlink("data/nested", real_project.join("link")).expect("failed to create relative link");
+        symlink("real-project", root_dir.path().join("project"))
+            .expect("failed to create project symlink");
+
+        let project_dir = root_dir.path().join("project");
+        let source_path = project_dir.join("source.wdl");
+        fs::write(
+            &source_path,
+            r#"
+version 1.4
+
+workflow w {
+  File via_link = "link/../hello.txt"
+  File direct = "data/hello.txt"
+
+  output {
+    Boolean same_path = via_link == direct
+    String via_link_path = via_link
+    String direct_path = direct
+  }
+}
+"#,
+        )
+        .expect("failed to write WDL source file");
+
+        let analyzer = Analyzer::new(
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
+            |(), _, _, _| async {},
+        );
+        analyzer
+            .add_document(Url::from_file_path(&source_path).expect("valid file URL"))
+            .await
+            .expect("failed to add document");
+        let results = analyzer
+            .analyze(())
+            .await
+            .expect("failed to analyze document");
+        let document = results
+            .iter()
+            .find(|result| result.document().uri().path().ends_with("source.wdl"))
+            .expect("expected `source.wdl` analysis result")
+            .document();
+
+        let engine = Engine::new(Config::local()).await.unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+        let outputs = evaluator
+            .evaluate_workflow(document, "w", WorkflowInputs::default(), root_dir.path())
+            .await
+            .map_err(|e| e.to_string())
+            .expect("failed to evaluate workflow");
+
+        let expected = project_dir.join("data/hello.txt");
+        let expected = expected.to_str().expect("valid UTF-8 path");
+        assert_eq!(
+            outputs.get("same_path").and_then(Value::as_boolean),
+            Some(true)
+        );
+        assert_eq!(
+            outputs
+                .get("via_link_path")
+                .and_then(Value::as_string)
+                .map(|s| s.as_str()),
+            Some(expected)
+        );
+        assert_eq!(
+            outputs
+                .get("direct_path")
+                .and_then(Value::as_string)
+                .map(|s| s.as_str()),
+            Some(expected)
+        );
+    }
+
+    #[tokio::test]
+    async fn it_preserves_container_guest_paths_for_call_input_file_to_string_coercion() {
+        use futures::future::BoxFuture;
+
+        use crate::Object;
+        use crate::PrimitiveValue;
+        use crate::TaskInputs;
+        use crate::backend::ExecuteTaskRequest;
+        use crate::backend::TaskExecutionBackend;
+        use crate::backend::TaskExecutionConstraints;
+        use crate::backend::TaskExecutionResult;
+        use crate::http::tests::NotImplementedHttpClient;
+
+        struct EchoCommandContainerBackend;
+
+        impl TaskExecutionBackend for EchoCommandContainerBackend {
+            fn name(&self) -> &'static str {
+                "echo-command-container"
+            }
+
+            fn guest_inputs_dir(&self) -> Option<&'static str> {
+                Some("/mnt/task/inputs/")
+            }
+
+            fn constraints(
+                &self,
+                _inputs: &TaskInputs,
+                _requirements: &Object,
+                _image_overrides: &ContainerImageOverrides,
+                _hints: &Object,
+            ) -> Result<TaskExecutionConstraints> {
+                Ok(TaskExecutionConstraints {
+                    sources: Vec::new(),
+                    cpu: 1.0,
+                    memory: 1024 * 1024,
+                    gpu: Vec::new(),
+                    fpga: Vec::new(),
+                    disks: Default::default(),
+                })
+            }
+
+            fn execute<'a>(
+                &'a self,
+                request: &'a ExecuteTaskRequest<'a>,
+            ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
+                async move {
+                    let work_dir = request.work_dir();
+                    let stdout = request.stdout_path();
+                    let stderr = request.stderr_path();
+                    fs::create_dir_all(&work_dir)?;
+                    fs::write(&stdout, request.command.trim())?;
+                    fs::write(&stderr, "")?;
+
+                    Ok(Some(TaskExecutionResult {
+                        execution_name_override: None,
+                        image: None,
+                        exit_code: 0,
+                        work_dir: EvaluationPath::from_local_path(work_dir),
+                        stdout: PrimitiveValue::new_file(
+                            stdout
+                                .into_os_string()
+                                .into_string()
+                                .expect("path should be UTF-8"),
+                        )
+                        .into(),
+                        stderr: PrimitiveValue::new_file(
+                            stderr
+                                .into_os_string()
+                                .into_string()
+                                .expect("path should be UTF-8"),
+                        )
+                        .into(),
+                        preemptions: 0,
+                    }))
+                }
+                .boxed()
+            }
+        }
+
+        let root_dir = TempDir::new().expect("failed to create temporary directory");
+        let data_dir = root_dir.path().join("data");
+        fs::create_dir_all(&data_dir).expect("failed to create data directory");
+        fs::write(data_dir.join("hello.txt"), "hello").expect("failed to write input file");
+
+        fs::write(
+            root_dir.path().join("source.wdl"),
+            r#"
+version 1.1
+
+task inspect {
+  input {
+    File file
+    String path = file
+  }
+
+  command <<<
+    file=~{file}
+    path=~{path}
+  >>>
+
+  output {
+    String rendered = read_string(stdout())
+  }
+}
+
+workflow w {
+  File f = "data/hello.txt"
+
+  call inspect as explicit_file {
+    input:
+      file = f,
+      path = f
+  }
+
+  call inspect as default_path {
+    input:
+      file = f
+  }
+
+  call inspect as string_file_arg {
+    input:
+      file = "data/hello.txt"
+  }
+
+  output {
+    String explicit_rendered = explicit_file.rendered
+    String default_rendered = default_path.rendered
+    String string_arg_rendered = string_file_arg.rendered
+  }
+}
+"#,
+        )
+        .expect("failed to write WDL source file");
+
+        let analyzer = Analyzer::new(
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
+            |(), _, _, _| async {},
+        );
+        analyzer
+            .add_directory(root_dir.path())
+            .await
+            .expect("failed to add directory");
+        let results = analyzer
+            .analyze(())
+            .await
+            .expect("failed to analyze document");
+        let document = results
+            .iter()
+            .find(|r| r.document().uri().as_str().ends_with("source.wdl"))
+            .expect("should have result")
+            .document();
+
+        let engine = Engine::new_with_backend(
+            Config::local(),
+            NotImplementedHttpClient,
+            Box::new(EchoCommandContainerBackend),
+        )
+        .await
+        .unwrap();
+        let evaluator = engine.create_v1_evaluator(
+            Events::default(),
+            CancellationContext::default(),
+            ContainerImageOverrides::default(),
+        );
+        let outputs = evaluator
+            .evaluate_workflow(document, "w", WorkflowInputs::default(), root_dir.path())
+            .await
+            .map_err(|e| e.to_string())
+            .expect("failed to evaluate workflow");
+
+        let host_root = root_dir.path().to_string_lossy();
+        for key in [
+            "explicit_rendered",
+            "default_rendered",
+            "string_arg_rendered",
+        ] {
+            let rendered = outputs
+                .get(key)
+                .and_then(Value::as_string)
+                .map(|s| s.as_str())
+                .unwrap_or_else(|| panic!("missing output `{key}`"));
+            let lines: Vec<&str> = rendered.lines().collect();
+            assert_eq!(
+                lines.len(),
+                2,
+                "unexpected rendered output for `{key}`: {rendered}"
+            );
+            let file_path = lines[0]
+                .strip_prefix("file=")
+                .unwrap_or_else(|| panic!("missing `file=` prefix for `{key}`: {rendered}"));
+            let string_path = lines[1]
+                .strip_prefix("path=")
+                .unwrap_or_else(|| panic!("missing `path=` prefix for `{key}`: {rendered}"));
+
+            assert!(
+                file_path.starts_with("/mnt/task/inputs/"),
+                "expected guest path for `{key}` `file`, got `{file_path}`"
+            );
+            assert!(
+                file_path.ends_with("/hello.txt"),
+                "expected hello.txt guest path for `{key}`, got `{file_path}`"
+            );
+            assert_eq!(
+                string_path, file_path,
+                "expected `String path` to receive guest path for `{key}`, got `{string_path}`"
+            );
+            assert!(
+                !string_path.contains(host_root.as_ref()),
+                "`String path` leaked host root for `{key}`: `{string_path}`"
+            );
         }
     }
 }

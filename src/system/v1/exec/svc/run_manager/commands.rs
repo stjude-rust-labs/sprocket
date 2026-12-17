@@ -4,8 +4,10 @@ use anyhow::Result;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
+use crate::system::v1::db::Cursor;
 use crate::system::v1::db::DatabaseError;
 use crate::system::v1::db::LogSource;
 use crate::system::v1::db::Run;
@@ -44,6 +46,8 @@ pub struct ListRunsResponse {
     pub runs: Vec<Run>,
     /// Total count before pagination.
     pub total: i64,
+    /// The cursor for the next page, if there are more records.
+    pub next: Option<Cursor>,
 }
 
 /// Response for run cancellation.
@@ -74,6 +78,8 @@ pub struct ListSessionsResponse {
     pub sessions: Vec<Session>,
     /// Total count before pagination.
     pub total: i64,
+    /// The cursor for the next page, if there are more records.
+    pub next: Option<Cursor>,
 }
 
 /// Response for task list query.
@@ -83,6 +89,8 @@ pub struct ListTasksResponse {
     pub tasks: Vec<Task>,
     /// Total count before pagination.
     pub total: i64,
+    /// The cursor for the next page, if there are more records.
+    pub next: Option<Cursor>,
 }
 
 /// Response for a run's per-status task counts.
@@ -108,6 +116,8 @@ pub struct ListTaskLogsResponse {
     pub logs: Vec<TaskLog>,
     /// Total count before pagination.
     pub total: i64,
+    /// The cursor for the next page, if there are more records.
+    pub next: Option<Cursor>,
 }
 
 /// Commands sent to the run manager.
@@ -147,8 +157,8 @@ pub enum RunManagerCmd {
         status: Option<RunStatus>,
         /// Number of results to return.
         limit: Option<i64>,
-        /// Number of results to skip.
-        offset: Option<i64>,
+        /// The cursor to start after.
+        after: Option<Cursor>,
         /// Channel to send the response back.
         rx: oneshot::Sender<Result<ListRunsResponse, DatabaseError>>,
     },
@@ -181,8 +191,8 @@ pub enum RunManagerCmd {
     ListSessions {
         /// Number of results to return.
         limit: Option<i64>,
-        /// Number of results to skip.
-        offset: Option<i64>,
+        /// The cursor to start after.
+        after: Option<Cursor>,
         /// Channel to send the response back.
         rx: oneshot::Sender<Result<ListSessionsResponse, DatabaseError>>,
     },
@@ -195,8 +205,8 @@ pub enum RunManagerCmd {
         status: Option<TaskStatus>,
         /// Number of results to return.
         limit: Option<i64>,
-        /// Number of results to skip.
-        offset: Option<i64>,
+        /// The cursor to start after.
+        after: Option<Cursor>,
         /// Channel to send the response back.
         rx: oneshot::Sender<Result<ListTasksResponse, DatabaseError>>,
     },
@@ -225,8 +235,8 @@ pub enum RunManagerCmd {
         stream: Option<LogSource>,
         /// Number of results to return.
         limit: Option<i64>,
-        /// Number of results to skip.
-        offset: Option<i64>,
+        /// The cursor to start after.
+        after: Option<Cursor>,
         /// Channel to send the response back.
         rx: oneshot::Sender<Result<ListTaskLogsResponse, DatabaseError>>,
     },
@@ -235,5 +245,13 @@ pub enum RunManagerCmd {
     Shutdown {
         /// Channel to send the response back.
         rx: oneshot::Sender<Result<()>>,
+    },
+    /// Stop tracking new runs and return a tracker of the submitted ones.
+    ///
+    /// Send only after the shutdown context is canceled, so no runs are added
+    /// later. `TaskTracker::wait` finishes once every run's task has finished.
+    Drain {
+        /// Channel to send the tracker back.
+        rx: oneshot::Sender<TaskTracker>,
     },
 }

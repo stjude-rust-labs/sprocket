@@ -79,6 +79,7 @@ class SyntaxKind:
     FLOAT: SyntaxKind
     INTEGER: SyntaxKind
     IDENT: SyntaxKind
+    SYMBOLIC_MODULE_PATH: SyntaxKind
     SINGLE_QUOTE: SyntaxKind
     DOUBLE_QUOTE: SyntaxKind
     OPEN_HEREDOC: SyntaxKind
@@ -118,6 +119,7 @@ class SyntaxKind:
     TASK_KEYWORD: SyntaxKind
     THEN_KEYWORD: SyntaxKind
     TRUE_KEYWORD: SyntaxKind
+    VALIDATION_KEYWORD: SyntaxKind
     VERSION_KEYWORD: SyntaxKind
     WORKFLOW_KEYWORD: SyntaxKind
     DIRECTORY_TYPE_KEYWORD: SyntaxKind
@@ -158,7 +160,6 @@ class SyntaxKind:
     IMPORT_STATEMENT_NODE: SyntaxKind
     IMPORT_MEMBERS_NODE: SyntaxKind
     IMPORT_MEMBER_NODE: SyntaxKind
-    SYMBOLIC_MODULE_PATH_NODE: SyntaxKind
     IMPORT_ALIAS_NODE: SyntaxKind
     STRUCT_DEFINITION_NODE: SyntaxKind
     ENUM_DEFINITION_NODE: SyntaxKind
@@ -170,6 +171,8 @@ class SyntaxKind:
     BOUND_DECL_NODE: SyntaxKind
     INPUT_SECTION_NODE: SyntaxKind
     OUTPUT_SECTION_NODE: SyntaxKind
+    VALIDATION_BLOCK_NODE: SyntaxKind
+    VALIDATION_CLAUSE_NODE: SyntaxKind
     COMMAND_SECTION_NODE: SyntaxKind
     REQUIREMENTS_SECTION_NODE: SyntaxKind
     REQUIREMENTS_ITEM_NODE: SyntaxKind

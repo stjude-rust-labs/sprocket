@@ -301,14 +301,11 @@ pub fn ensure_no_analysis_errors(
 
 /// Returns the default global module cache root.
 ///
-/// Precedence is `config_root/cache/modules`, then
-/// `dirs::cache_dir()/sprocket/modules`, then a CWD-relative fallback.
+/// Precedence is `$SPROCKET_CACHE_ROOT/modules`, `<cache
+/// dir>/sprocket/modules`, then a CWD-relative fallback.
 pub(crate) fn default_cache_root() -> PathBuf {
-    if let Some(root) = crate::config::config_root() {
-        return root.join("cache").join("modules");
-    }
-    if let Some(cache) = dirs::cache_dir() {
-        return cache.join("sprocket").join("modules");
+    if let Some(cache) = crate::config::cache_root() {
+        return cache.join("modules");
     }
     PathBuf::from(".sprocket/cache/modules")
 }
@@ -551,6 +548,7 @@ fn get_lint_visitor(rules_config: &wdl::lint::Config) -> Linter {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::path::PathBuf;
 
     use super::Analysis;
@@ -572,18 +570,12 @@ mod tests {
     #[test]
     fn cache_root_uses_global_location() {
         let result = default_cache_root();
-        assert!(
-            result.ends_with("cache/modules"),
-            "`default_cache_root()` should end with `cache/modules`, got `{}`",
-            result.display()
-        );
-        // When any OS/config dir is available the path must be absolute.
-        if crate::config::config_root().is_some() || dirs::cache_dir().is_some() {
-            assert!(
-                result.is_absolute(),
-                "`default_cache_root()` should be absolute, got `{}`",
-                result.display()
-            );
+        match std::env::var("SPROCKET_CACHE_ROOT") {
+            Ok(cache) => assert_eq!(result, Path::new(&cache).join("modules")),
+            Err(_) => match dirs::cache_dir() {
+                Some(cache) => assert_eq!(result, cache.join("sprocket").join("modules")),
+                None => assert_eq!(result, PathBuf::from(".sprocket/cache/modules")),
+            },
         }
     }
 
@@ -612,7 +604,7 @@ mod tests {
     fn module_search_dirs_use_file_parent() {
         let dir = tempfile::TempDir::new().unwrap();
         let file = dir.path().join("main.wdl");
-        std::fs::write(&file, "version 1.3\n").unwrap();
+        std::fs::write(&file, "version 1.4\n").unwrap();
         let url = url::Url::from_file_path(&file).unwrap();
 
         let analysis = Analysis::default().add_source(Source::File(url));
@@ -631,15 +623,14 @@ mod tests {
         std::fs::create_dir_all(&module_dir).unwrap();
         std::fs::create_dir_all(&plain_dir).unwrap();
         std::fs::write(module_dir.join(wdl_modules::MANIFEST_FILENAME), MANIFEST).unwrap();
-        std::fs::write(module_dir.join("main.wdl"), "version 1.3\n").unwrap();
-        std::fs::write(plain_dir.join("main.wdl"), "version 1.3\n").unwrap();
+        std::fs::write(module_dir.join("main.wdl"), "version 1.4\n").unwrap();
+        std::fs::write(plain_dir.join("main.wdl"), "version 1.4\n").unwrap();
 
         let module_url = url::Url::from_file_path(module_dir.join("main.wdl")).unwrap();
         let plain_url = url::Url::from_file_path(plain_dir.join("main.wdl")).unwrap();
         let analysis = Analysis::default()
             .add_source(Source::File(module_url))
             .add_source(Source::File(plain_url))
-            .feature_flags(super::FeatureFlags::default().with_wdl_1_4())
             .modules_config(modules_config(dir.path().join("cache")));
 
         let resolution = analysis
@@ -656,7 +647,7 @@ mod tests {
             MANIFEST,
         )
         .unwrap();
-        std::fs::write(module_dir.path().join("main.wdl"), "version 1.3\n").unwrap();
+        std::fs::write(module_dir.path().join("main.wdl"), "version 1.4\n").unwrap();
 
         let module_url = url::Url::from_file_path(module_dir.path().join("main.wdl")).unwrap();
         let analysis = Analysis::default()

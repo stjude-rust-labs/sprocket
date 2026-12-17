@@ -7,6 +7,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+* `BashSetSyntax` now highlights only the `command` keyword when a `command` section is missing a
+  `set` command, instead of the entire section
+  ([#1522](https://github.com/stjude-rust-labs/sprocket/pull/1522)).
+
+### Fixed
+
+* `ShellSplitting` now uses its own configured severity instead of the `ShellCheck` rule's severity
+  ([#1525](https://github.com/stjude-rust-labs/sprocket/pull/1525)).
+
+## 0.30.2 - 2026-12-09
+
+### Added
+
+* `Linter` forwards the new `validation_block` and `validation_clause` visitor callbacks to lint
+  rules ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Changed
+
+* Bumped the default severity of `StructOverMap` from `off` to `note`
+  ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
+
 ## 0.30.1 - 2026-11-18
 
 ### Changed

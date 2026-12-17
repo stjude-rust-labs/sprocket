@@ -1,0 +1,11 @@
+RootNode@0..32
+  VersionStatementNode@0..11
+    VersionKeyword@0..7 "version"
+    Whitespace@7..8 " "
+    Version@8..11 "1.3"
+  Whitespace@11..13 "\n\n"
+  ImportStatementNode@13..31
+    ImportKeyword@13..19 "import"
+    Whitespace@19..20 " "
+    SymbolicModulePath@20..31 "from/csvkit"
+  Whitespace@31..32 "\n"

@@ -9,9 +9,59 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* `sprocket format` now removes `input:` from call statements in WDL 1.2+ when
+  `upgrade_deprecations = true` ([#1517](https://github.com/stjude-rust-labs/sprocket/pull/1517)).
+
+### Changed
+
+* `FormatElement` now has a `document_version` field which will allow version aware formatting
+  decisions. The `AstElementFormatExt::into_format_element()` method now takes a
+  `fallback_version: Option<SupportedVersion>` argument and is fallible for missing or unsupported
+  versions. ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+
+### Removed
+
+* Removed the `wdl_format::element::node` module which contained the `AstNodeFormatExt` trait.
+  Instead, use `wdl_format::element::AstElementFormatExt` which has now been implemented for AST
+  `Node` ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+
+### Fixed
+
+* When a brace style command mixes tabs and spaces, the formatter keeps both braces.
+  ([#1503](https://github.com/stjude-rust-labs/sprocket/pull/1503)).
+
+## 0.23.0 - 2026-12-09
+
+### Added
+
 * Added formatting of the WDL 1.4 postfix unwrap operator (`x!`) from
   [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777)
   ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Formatting for WDL 1.4 `validation` blocks in `input` and `output` sections from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778). Each clause is written on its own
+  line, and a blank line separates the block from adjacent declarations. Input sorting never moves
+  declarations across a validation block
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Changed
+
+* `sprocket format` allows blank lines in more contexts (unsorted `input` sections, unsorted
+  `import`s, `output` sections, `hints` sections, and `requirement`/`runtime` sections)
+  ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+* `TriviaBlankLineSpacingPolicy::RemoveTrailingBlanks` has been renamed to `IgnoreSeparatingBlanks`
+  (functionality unchanged). `TokenStream::ignore_trailing_blank_lines()` also renamed to
+  `ignore_separating_blanks()` ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+
+### Fixed
+
+* `sprocket format` ignores blank lines within if-then-else constructs, array literals, and import
+  member lists ([#1463](https://github.com/stjude-rust-labs/sprocket/pull/1463)).
+
+### Removed
+
+* Removed `v1::import::format_symbolic_module_path`, as symbolic module paths are now formatted
+  directly as a single `SyntaxKind::SymbolicModulePath` token
+  ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
 
 ## 0.22.2 - 2026-11-18
 

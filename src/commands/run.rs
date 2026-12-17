@@ -78,6 +78,7 @@ use crate::log_output;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::RunBackend;
 use crate::system::v1::db::SprocketCommand;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::exec::HeartbeatGuard;
 use crate::system::v1::exec::RunContext;
 use crate::system::v1::exec::Target;
@@ -1381,12 +1382,10 @@ async fn setup_run_context(
     // operations across concurrent processes (e.g., database creation,
     // directory structure initialization, and symlink management).
     //
-    // NOTE: this lock covers setup only. Post-setup operations on shared
-    // state (e.g., index symlink creation in `set_run_success`) are not
-    // covered—concurrent processes indexing on the same name can still
-    // race on symlinks. This is acceptable because each parallel test
-    // uses a unique target name.
+    // NOTE: this lock covers setup only. Creating index entries after a run
+    // succeeds takes a separate lock so that new runs do not wait for it.
     let _lock = FileSystemLock::acquire(output_dir.root())
+        .await
         .context("failed to acquire lock on output directory")?;
 
     // Create the run directory
@@ -1432,7 +1431,7 @@ async fn setup_run_context(
         .relative_path()
         .to_str()
         .context("run directory path is not valid UTF-8")?;
-    db.update_run_directory(run_id, run_dir_str)
+    retry_on_lock(|| db.update_run_directory(run_id, run_dir_str))
         .await
         .context("failed to update run directory")?;
 

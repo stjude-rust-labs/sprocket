@@ -71,7 +71,6 @@ The following interfaces are unstable or otherwise outside the executable compat
 - Commands, options, formats, and behavior under `sprocket dev`.
 - `module.json`, `module-lock.json`, module signatures, and related module formats while module
   commands remain under `sprocket dev module`.
-- WDL 1.4 support.
 - Configuration keys and features explicitly documented as unstable.
 - Configuration keys that exclusively configure `sprocket dev` commands until those commands
   graduate.

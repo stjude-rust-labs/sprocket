@@ -53,25 +53,40 @@ impl SprocketTestCache {
             bail!("unsupported uri: {uri}");
         };
 
-        Ok(self
-            .documents
-            .lock()
-            .await
-            .entry(uri)
-            .or_insert_with(|| {
-                Arc::new(SprocketTestYaml {
-                    lines: LineIndex::new(&content),
-                    source: content,
-                    path,
-                    document: None,
-                })
-            })
-            .clone())
+        let mut docs = self.documents.lock().await;
+        let test_yaml = Arc::new(SprocketTestYaml {
+            lines: LineIndex::new(&content),
+            source: content,
+            path,
+            document: None,
+        });
+        docs.insert(uri, test_yaml.clone());
+        Ok(test_yaml)
     }
 
     /// Drop a [`SprocketTestYaml`] from the cache.
+    ///
+    /// If `uri` is a directory, all cached test documents within that directory
+    /// are dropped.
     pub async fn close(&self, uri: &Url) {
-        self.documents.lock().await.remove(uri);
+        let mut documents = self.documents.lock().await;
+
+        let Ok(path) = uri.to_file_path() else {
+            documents.remove(uri);
+            return;
+        };
+
+        documents.retain(|doc_uri, _| {
+            if doc_uri == uri {
+                return false;
+            }
+            if let Ok(doc_path) = doc_uri.to_file_path()
+                && doc_path.starts_with(&path)
+            {
+                return false;
+            }
+            true
+        });
     }
 
     /// Apply a change to a [`SprocketTestYaml`].
@@ -108,9 +123,11 @@ impl SprocketTestCache {
         if let Entry::Occupied(mut entry) = docs.entry(uri) {
             if entry.get().document.is_none() {
                 let test_yaml = Arc::make_mut(entry.get_mut());
-                test_yaml.document = match DocumentTests::parse(&test_yaml.source) {
-                    Ok(result) => Some(Document::Parsed(result)),
-                    Err(err) => Some(Document::Failed(err)),
+                let mut diagnostics = Diagnostics::default();
+                test_yaml.document = match DocumentTests::parse(&test_yaml.source, &mut diagnostics)
+                {
+                    Some(result) => Some(Document::Parsed((result, diagnostics))),
+                    None => Some(Document::Failed(diagnostics)),
                 };
             }
 
@@ -183,4 +200,32 @@ pub fn is_sprocket_test_file(uri: &Url) -> bool {
 
     let wdl_sibling = parent.join(base_name).with_extension("wdl");
     wdl_sibling.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cache_preserves_invalid_test_name_diagnostic() {
+        let source = "main:\n  - name: \"../escape\"\n";
+        let uri =
+            Url::from_file_path(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-name.yml"))
+                .unwrap();
+        let cache = SprocketTestCache::default();
+        cache.open(uri.clone(), source.into()).await.unwrap();
+        let document = cache.ensure_parsed(uri).await.unwrap().unwrap();
+        let Some(Document::Parsed((tests, diagnostics))) = &document.document else {
+            panic!("test document should be parsed");
+        };
+        assert!(tests.targets.values().all(Vec::is_empty));
+        assert!(diagnostics.has_errors());
+        let diagnostic = diagnostics.iter().next().unwrap();
+        assert!(diagnostic.severity().is_error());
+        assert_eq!(diagnostic.message(), "invalid test name");
+        assert_eq!(
+            diagnostic.labels().next().unwrap().span(),
+            wdl_ast::Span::new(source.find("\"../escape\"").unwrap(), "\"../escape\"".len()),
+        );
+    }
 }

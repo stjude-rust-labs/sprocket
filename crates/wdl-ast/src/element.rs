@@ -177,8 +177,6 @@ pub enum Node<N: TreeNode = SyntaxNode> {
     ImportMember(ImportMember<N>),
     /// The braced selected-members clause in a symbolic import.
     ImportMembers(ImportMembers<N>),
-    /// The unquoted path of a symbolic import.
-    SymbolicModulePath(SymbolicModulePath<N>),
     /// An index expression.
     IndexExpr(IndexExpr<N>),
     /// An inequality expression.
@@ -297,6 +295,10 @@ pub enum Node<N: TreeNode = SyntaxNode> {
     UnboundDecl(UnboundDecl<N>),
     /// An unwrap expression.
     UnwrapExpr(UnwrapExpr<N>),
+    /// A validation block within an input or output section.
+    ValidationBlock(ValidationBlock<N>),
+    /// A clause within a validation block.
+    ValidationClause(ValidationClause<N>),
     /// A version statement.
     VersionStatement(VersionStatement<N>),
     /// A workflow definition.
@@ -346,7 +348,6 @@ ast_element_impl!(
         import_statement(): ImportStatementNode => ImportStatement => ImportStatement,
         import_member(): ImportMemberNode => ImportMember => ImportMember,
         import_members(): ImportMembersNode => ImportMembers => ImportMembers,
-        symbolic_module_path(): SymbolicModulePathNode => SymbolicModulePath => SymbolicModulePath,
         index_expr(): IndexExprNode => IndexExpr => IndexExpr,
         inequality_expr(): InequalityExprNode => InequalityExpr => InequalityExpr,
         input_section(): InputSectionNode => InputSection => InputSection,
@@ -406,6 +407,8 @@ ast_element_impl!(
         type_ref(): TypeRefNode => TypeRef => TypeRef,
         unbound_decl(): UnboundDeclNode => UnboundDecl => UnboundDecl,
         unwrap_expr(): UnwrapExprNode => UnwrapExpr => UnwrapExpr,
+        validation_block(): ValidationBlockNode => ValidationBlock => ValidationBlock,
+        validation_clause(): ValidationClauseNode => ValidationClause => ValidationClause,
         version_statement(): VersionStatementNode => VersionStatement => VersionStatement,
         workflow_definition(): WorkflowDefinitionNode => WorkflowDefinition => WorkflowDefinition,
         workflow_hints_array(): WorkflowHintsArrayNode => WorkflowHintsArray => WorkflowHintsArray,
@@ -565,12 +568,16 @@ pub enum Token<T: TreeToken = SyntaxToken> {
     StringTypeKeyword(StringTypeKeyword<T>),
     /// The `struct` keyword.
     StructKeyword(StructKeyword<T>),
+    /// A symbolic module path.
+    SymbolicModulePath(SymbolicModulePath<T>),
     /// The `task` keyword.
     TaskKeyword(TaskKeyword<T>),
     /// The `then` keyword.
     ThenKeyword(ThenKeyword<T>),
     /// The `true` keyword.
     TrueKeyword(TrueKeyword<T>),
+    /// The `validation` keyword.
+    ValidationKeyword(ValidationKeyword<T>),
     /// A version.
     Version(Version<T>),
     /// The `version` keyword.
@@ -658,9 +665,11 @@ ast_element_impl!(
         string_text(): LiteralStringText => StringText => StringText,
         string_type_keyword(): StringTypeKeyword => StringTypeKeyword => StringTypeKeyword,
         struct_keyword(): StructKeyword => StructKeyword => StructKeyword,
+        symbolic_module_path(): SymbolicModulePath => SymbolicModulePath => SymbolicModulePath,
         task_keyword(): TaskKeyword => TaskKeyword => TaskKeyword,
         then_keyword(): ThenKeyword => ThenKeyword => ThenKeyword,
         true_keyword(): TrueKeyword => TrueKeyword => TrueKeyword,
+        validation_keyword(): ValidationKeyword => ValidationKeyword => ValidationKeyword,
         version_keyword(): VersionKeyword => VersionKeyword => VersionKeyword,
         version(): Version => Version => Version,
         whitespace(): Whitespace => Whitespace => Whitespace,

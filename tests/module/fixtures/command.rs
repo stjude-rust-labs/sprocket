@@ -15,10 +15,10 @@ pub(crate) fn sprocket(args: &[&str]) -> Command {
 /// A per-process temporary configuration root shared by every spawned
 /// `sprocket` command.
 ///
-/// The `sprocket` binary resolves its trust store and module cache under
-/// `SPROCKET_CONFIG_ROOT` (see `sprocket::config::config_root`). Pointing that
-/// at a fresh temporary directory keeps tests from touching (or racing on) the
-/// developer's or CI runner's real Sprocket config directory. Under nextest
+/// The `sprocket` binary resolves its trust store under
+/// `SPROCKET_CONFIG_ROOT` (see [`sprocket::config::config_root()`]). Pointing
+/// that at a fresh temporary directory keeps tests from touching (or racing on)
+/// the developer's or CI runner's real Sprocket config directory. Under nextest
 /// each test runs in its own process, so this yields full per-test isolation;
 /// under plain `cargo test` it is a single fresh directory per run, which is
 /// still strictly better than the real config directory. The `TempDir` is kept
@@ -26,9 +26,17 @@ pub(crate) fn sprocket(args: &[&str]) -> Command {
 /// out from under running commands.
 pub(crate) static SHARED_CONFIG_ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
 
+/// Same as [`SHARED_CONFIG_ROOT`], but for the cache directory.
+///
+/// The `sprocket` binary resolves its cache under `SPROCKET_CACHE_ROOT` (see
+/// [`sprocket::config::cache_root()`]).
+pub(crate) static SHARED_CACHE_ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
+
 pub(crate) fn sprocket_with_global_args(global_args: &[&str], args: &[&str]) -> Command {
     let config_root = SHARED_CONFIG_ROOT
         .get_or_init(|| tempfile::tempdir().expect("failed to create shared config root"));
+    let cache_root = SHARED_CACHE_ROOT
+        .get_or_init(|| tempfile::tempdir().expect("failed to create shared cache root"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_sprocket"));
     crate::common::configure_child_llvm_profile(&mut command);
     command
@@ -36,6 +44,7 @@ pub(crate) fn sprocket_with_global_args(global_args: &[&str], args: &[&str]) -> 
         .args(global_args)
         .args(args)
         .env("SPROCKET_CONFIG_ROOT", config_root.path())
+        .env("SPROCKET_CACHE_ROOT", cache_root.path())
         .env("RUST_LOG", "none")
         .env_remove("RUST_BACKTRACE");
     command
@@ -72,13 +81,18 @@ pub(crate) fn isolated_home(base: &Path, name: &str) -> PathBuf {
 
 pub(crate) fn use_home(command: &mut Command, home: &Path) {
     // Also override the config root so home-isolated tests keep their own trust
-    // store and cache under `$HOME/.config/sprocket`. This re-sets the
-    // `SPROCKET_CONFIG_ROOT` set in `sprocket_with_global_args`; a later `.env`
+    // store under `$HOME/.config/sprocket` and cache under
+    // `$HOME/.cache/sprocket`. This re-sets the `SPROCKET_CONFIG_ROOT` and
+    // `SPROCKET_CACHE_ROOT` set in `sprocket_with_global_args`; a later `.env`
     // for the same key overrides the earlier one for `std::process::Command`.
-    command.env("HOME", home).env("USERPROFILE", home).env(
-        "SPROCKET_CONFIG_ROOT",
-        home.join(".config").join("sprocket"),
-    );
+    command
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env(
+            "SPROCKET_CONFIG_ROOT",
+            home.join(".config").join("sprocket"),
+        )
+        .env("SPROCKET_CACHE_ROOT", home.join(".cache").join("sprocket"));
 }
 
 #[cfg(test)]

@@ -671,6 +671,7 @@ class InputKeyword(AstToken):
 class InputSection(AstNode):
     def declarations(self) -> list[Decl]: ...
     def parent(self) -> SectionParent: ...
+    def validation(self) -> ValidationBlock | None: ...
 
 @typing.final
 class IntTypeKeyword(AstToken):
@@ -1120,6 +1121,7 @@ class OutputKeyword(AstToken):
 class OutputSection(AstNode):
     def declarations(self) -> list[BoundDecl]: ...
     def parent(self) -> SectionParent: ...
+    def validation(self) -> ValidationBlock | None: ...
 
 @typing.final
 class PairType(AstNode):
@@ -1371,9 +1373,8 @@ class SubtractionExpr(AstNode):
     def operands(self) -> tuple[Expr, Expr]: ...
 
 @typing.final
-class SymbolicModulePath(AstNode):
-    def components(self) -> list[Ident]: ...
-    def text(self) -> str: ...
+class SymbolicModulePath(AstToken):
+    def components(self) -> list[str]: ...
 
 @typing.final
 class TaskDefinition(AstNode):
@@ -1576,6 +1577,20 @@ class Unknown(AstToken):
 @typing.final
 class UnwrapExpr(AstNode):
     def operand(self) -> Expr: ...
+
+@typing.final
+class ValidationBlock(AstNode):
+    def clauses(self) -> list[ValidationClause]: ...
+    def keyword(self) -> ValidationKeyword: ...
+
+@typing.final
+class ValidationClause(AstNode):
+    def condition(self) -> Expr: ...
+    def message(self) -> Expr: ...
+
+@typing.final
+class ValidationKeyword(AstToken):
+    pass
 
 @typing.final
 class VersionKeyword(AstToken):
@@ -1982,6 +1997,9 @@ __all__ = [
     "UnboundDecl",
     "Unknown",
     "UnwrapExpr",
+    "ValidationBlock",
+    "ValidationClause",
+    "ValidationKeyword",
     "VersionKeyword",
     "WorkflowDefinition",
     "WorkflowHintsArray",

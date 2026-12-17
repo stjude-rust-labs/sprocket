@@ -208,6 +208,7 @@ fn run_sprocket(test_path: &Path, working_test_directory: &Path) -> Result<Comma
         .ok_or_else(|| anyhow!("failed to split command args"))?;
     let mut command = Command::new(sprocket_exe);
     let config_root = TempDir::new().context("failed to create isolated config root")?;
+    let cache_root = TempDir::new().context("failed to create isolated cache root")?;
 
     let env_path = test_path.join("env");
 
@@ -259,6 +260,7 @@ fn run_sprocket(test_path: &Path, working_test_directory: &Path) -> Result<Comma
         .stderr(Stdio::piped())
         .envs(custom_envs)
         .env("SPROCKET_CONFIG_ROOT", config_root.path())
+        .env("SPROCKET_CACHE_ROOT", cache_root.path())
         .env("RUST_LOG", "none")
         .env_remove("RUST_BACKTRACE")
         .spawn()

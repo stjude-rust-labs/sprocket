@@ -127,7 +127,7 @@ repository, read its `RELEASE.md` before starting—the steps may have changed s
       [`stjude-rust-labs/sprocket.nvim`](https://github.com/stjude-rust-labs/sprocket.nvim/blob/main/RELEASE.md)
       if applicable.
 - [ ] Release the latest version on the St. Jude HPC module system.
-- [ ] Update the Docker pull command in [`README.md`](./README.md) to use the latest `sprocket`
-      release tag.
+- [ ] Update the Docker pull command and the Nix flake commands in [`README.md`](./README.md) to use
+      the latest `sprocket` release tag.
 - [ ] Update the official WDL documentation for the Sprocket entries if anything changed.
 - [ ] Post a message to Slack channels with the updated version.

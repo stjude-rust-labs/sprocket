@@ -107,8 +107,8 @@ pub fn resolve_configs(path: &Path) -> Result<HashMap<String, TestConfig>, anyho
             Ok((
                 name,
                 TestConfig {
+                    analysis: AnalysisConfig::default(),
                     engine,
-                    ..Default::default()
                 },
             ))
         })

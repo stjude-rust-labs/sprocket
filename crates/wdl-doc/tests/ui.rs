@@ -50,11 +50,12 @@ pub trait WebDriverExt {
         key: impl AsRef<str> + Send,
     ) -> impl Future<Output = WebDriverResult<Option<String>>> + Send;
 
-    /// Type `input` into the search box.
+    /// Type `input` into the search box and wait for the resulting search to
+    /// finish.
     fn search(
         &self,
         input: impl AsRef<str> + Send,
-    ) -> impl Future<Output = WebDriverResult<()>> + Send;
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 
 impl WebDriverExt for WebDriver {
@@ -68,14 +69,37 @@ impl WebDriverExt for WebDriver {
         ret.convert()
     }
 
-    async fn search(&self, input: impl AsRef<str> + Send) -> WebDriverResult<()> {
+    async fn search(&self, input: impl AsRef<str> + Send) -> anyhow::Result<()> {
+        let input = input.as_ref();
         let searchbox = self
             .query(By::Id("searchbox"))
             .wait(Duration::from_secs(10), Duration::from_millis(100))
             .first()
             .await?;
-        searchbox.send_keys(input.as_ref()).await?;
-        Ok(())
+        searchbox.send_keys(input).await?;
+
+        // The search box updates the store after a debounce, so wait until the
+        // store holds the query and is not loading. `pagefind` must be
+        // non-null too: the store only registers its search effect once
+        // Pagefind has loaded, so before then no search runs at all.
+        let script = r#"
+            const store = window.Alpine && window.Alpine.store('search');
+            return !!store
+                && store.pagefind !== null
+                && store.query === arguments[0]
+                && store.loading === false;
+        "#;
+        for _ in 0..100 {
+            let ret = self
+                .execute(script, vec![serde_json::Value::from(input)])
+                .await?;
+            if ret.json().as_bool() == Some(true) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        bail!("search for `{input}` did not settle within 10 seconds")
     }
 }
 

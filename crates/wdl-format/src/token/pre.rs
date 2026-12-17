@@ -212,7 +212,7 @@ impl TokenStream<PreToken> {
             fit_end,
             split_end,
             split_end_line,
-        })
+        });
     }
 
     /// Inserts a trivial blank lines "always allowed" context change.
@@ -222,11 +222,10 @@ impl TokenStream<PreToken> {
         ));
     }
 
-    /// Inserts a trivial blank lines "not allowed after comments" context
-    /// change.
-    pub fn ignore_trailing_blank_lines(&mut self) {
+    /// Inserts a trivial blank lines "ignore" context change.
+    pub fn ignore_separating_blanks(&mut self) {
         self.0.push(PreToken::LineSpacingPolicy(
-            TriviaBlankLineSpacingPolicy::RemoveTrailingBlanks,
+            TriviaBlankLineSpacingPolicy::IgnoreSeparatingBlanks,
         ));
     }
 

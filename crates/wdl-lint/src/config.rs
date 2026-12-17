@@ -156,7 +156,6 @@ macro_rules! define_rules_config {
                 ///
                 /// A rule that is `off` is never run, so `note` is returned
                 /// for it.
-                #[allow(dead_code)]
                 pub(crate) fn diagnostic_severity(&self) -> Severity {
                     self.severity.severity().unwrap_or(Severity::Note)
                 }
@@ -588,7 +587,7 @@ define_rules_config! {
             severity = RuleSeverity::Note;
         }
         "StructOverMap" => struct_over_map: StructOverMapConfig {
-            severity = RuleSeverity::Off;
+            severity = RuleSeverity::Note;
         }
     }
 }

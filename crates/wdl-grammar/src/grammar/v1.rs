@@ -1,5 +1,7 @@
 //! Module for the V1 grammar functions.
 
+use logos::Logos as _;
+
 use super::macros::expected;
 use super::macros::expected_fn;
 use crate::Span;
@@ -10,6 +12,7 @@ use crate::lexer::v1::BraceCommandToken;
 use crate::lexer::v1::DQStringToken;
 use crate::lexer::v1::HeredocToken;
 use crate::lexer::v1::SQStringToken;
+use crate::lexer::v1::SymbolicModulePathToken;
 use crate::lexer::v1::Token;
 use crate::parser;
 use crate::parser::CompletedMarker;
@@ -71,6 +74,15 @@ const TYPE_EXPECTED_SET: TokenSet = PRIMITIVE_TYPE_SET.union(TokenSet::new(&[
     Token::Ident as u8,
 ]));
 
+/// A set of keywords introduced in WDL 1.4 that may still name a user-defined
+/// type (or otherwise appear where only a plain identifier is accepted) in
+/// documents of earlier versions.
+///
+/// These are accepted wherever a type name is expected; [`ident`] reports a
+/// diagnostic when such a keyword is used as an identifier in WDL 1.4+.
+const VERSIONED_KEYWORD_IDENT_SET: TokenSet =
+    TokenSet::new(&[Token::FromKeyword as u8, Token::ValidationKeyword as u8]);
+
 /// The recovery set for struct items.
 const STRUCT_ITEM_RECOVERY_SET: TokenSet = TYPE_EXPECTED_SET.union(TokenSet::new(&[
     Token::MetaKeyword as u8,
@@ -91,12 +103,23 @@ const ENUM_SECTION_RECOVERY_SET: TokenSet =
     TokenSet::new(&[Token::Ident as u8, Token::CloseBrace as u8]);
 
 /// The recovery set for input items.
-const INPUT_ITEM_RECOVERY_SET: TokenSet =
-    TYPE_EXPECTED_SET.union(TokenSet::new(&[Token::CloseBrace as u8]));
+const INPUT_ITEM_RECOVERY_SET: TokenSet = TYPE_EXPECTED_SET.union(TokenSet::new(&[
+    Token::ValidationKeyword as u8,
+    Token::CloseBrace as u8,
+]));
 
 /// The recovery set for output items.
-const OUTPUT_ITEM_RECOVERY_SET: TokenSet =
-    TYPE_EXPECTED_SET.union(TokenSet::new(&[Token::CloseBrace as u8]));
+const OUTPUT_ITEM_RECOVERY_SET: TokenSet = TYPE_EXPECTED_SET.union(TokenSet::new(&[
+    Token::ValidationKeyword as u8,
+    Token::CloseBrace as u8,
+]));
+
+/// The recovery set for validation clauses.
+///
+/// As both the condition and the message of a validation clause are
+/// expressions, we recover only at the next comma.
+const VALIDATION_CLAUSE_RECOVERY_SET: TokenSet =
+    TokenSet::new(&[Token::Comma as u8, Token::CloseBrace as u8]);
 
 /// The recovery set for runtime items.
 const RUNTIME_ITEM_RECOVERY_SET: TokenSet =
@@ -381,6 +404,7 @@ const ANY_IDENT: TokenSet = TokenSet::new(&[
     Token::TaskKeyword as u8,
     Token::ThenKeyword as u8,
     Token::TrueKeyword as u8,
+    Token::ValidationKeyword as u8,
     Token::VersionKeyword as u8,
     Token::WorkflowKeyword as u8,
 ]);
@@ -551,6 +575,63 @@ fn item(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDia
     }
 }
 
+/// Returns `true` if `token` is a reserved keyword in the given WDL `version`.
+fn is_reserved_keyword(token: Token, version: SupportedVersion) -> bool {
+    match token {
+        // WDL 1.0+
+        Token::ArrayTypeKeyword
+        | Token::BooleanTypeKeyword
+        | Token::FileTypeKeyword
+        | Token::FloatTypeKeyword
+        | Token::IntTypeKeyword
+        | Token::MapTypeKeyword
+        | Token::NullKeyword
+        | Token::ObjectTypeKeyword
+        | Token::PairTypeKeyword
+        | Token::StringTypeKeyword
+        | Token::AliasKeyword
+        | Token::AsKeyword
+        | Token::CallKeyword
+        | Token::CommandKeyword
+        | Token::ElseKeyword
+        | Token::FalseKeyword
+        | Token::IfKeyword
+        | Token::InKeyword
+        | Token::ImportKeyword
+        | Token::InputKeyword
+        | Token::MetaKeyword
+        | Token::ObjectKeyword
+        | Token::OutputKeyword
+        | Token::ParameterMetaKeyword
+        | Token::RuntimeKeyword
+        | Token::ScatterKeyword
+        | Token::StructKeyword
+        | Token::TaskKeyword
+        | Token::ThenKeyword
+        | Token::TrueKeyword
+        | Token::WorkflowKeyword => version >= SupportedVersion::V1(V1::Zero),
+
+        // WDL 1.1+
+        Token::NoneKeyword | Token::AfterKeyword | Token::VersionKeyword => {
+            version >= SupportedVersion::V1(V1::One)
+        }
+
+        // WDL 1.2+
+        Token::DirectoryTypeKeyword
+        | Token::HintsKeyword
+        | Token::RequirementsKeyword
+        | Token::EnvKeyword => version >= SupportedVersion::V1(V1::Two),
+
+        // WDL 1.3+
+        Token::EnumKeyword => version >= SupportedVersion::V1(V1::Three),
+
+        // WDL 1.4+
+        Token::FromKeyword | Token::ValidationKeyword => version >= SupportedVersion::V1(V1::Four),
+
+        _ => false,
+    }
+}
+
 /// Parses an identifier.
 ///
 /// This also has special treatment for keywords, where they'll get a diagnostic
@@ -558,86 +639,12 @@ fn item(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDia
 fn ident(parser: &mut Parser<'_>, name: &str) -> Result<(), ParseDiagnostic> {
     match parser.peek() {
         Some((Token::Ident, _)) => {}
-
-        // WDL 1.0+
-        found @ Some((
-            Token::ArrayTypeKeyword
-            | Token::BooleanTypeKeyword
-            | Token::FileTypeKeyword
-            | Token::FloatTypeKeyword
-            | Token::IntTypeKeyword
-            | Token::MapTypeKeyword
-            | Token::NullKeyword
-            | Token::ObjectTypeKeyword
-            | Token::PairTypeKeyword
-            | Token::StringTypeKeyword
-            | Token::AliasKeyword
-            | Token::AsKeyword
-            | Token::CallKeyword
-            | Token::CommandKeyword
-            | Token::ElseKeyword
-            | Token::FalseKeyword
-            | Token::IfKeyword
-            | Token::InKeyword
-            | Token::ImportKeyword
-            | Token::InputKeyword
-            | Token::MetaKeyword
-            | Token::ObjectKeyword
-            | Token::OutputKeyword
-            | Token::ParameterMetaKeyword
-            | Token::RuntimeKeyword
-            | Token::ScatterKeyword
-            | Token::StructKeyword
-            | Token::TaskKeyword
-            | Token::ThenKeyword
-            | Token::TrueKeyword
-            | Token::WorkflowKeyword,
-            _,
-        )) => {
-            if parser.version() >= SupportedVersion::V1(V1::Zero) {
+        found @ Some((token, _)) if ANY_IDENT.contains(token.into_raw()) => {
+            if is_reserved_keyword(token, parser.version()) {
                 let diagnostic = parser.unexpected(name, found);
                 parser.diagnostic(diagnostic);
             }
         }
-
-        // WDL 1.1+
-        found @ Some((Token::NoneKeyword | Token::AfterKeyword | Token::VersionKeyword, _)) => {
-            if parser.version() >= SupportedVersion::V1(V1::One) {
-                let diagnostic = parser.unexpected(name, found);
-                parser.diagnostic(diagnostic);
-            }
-        }
-
-        // WDL 1.2+
-        found @ Some((
-            Token::DirectoryTypeKeyword
-            | Token::HintsKeyword
-            | Token::RequirementsKeyword
-            | Token::EnvKeyword,
-            _,
-        )) => {
-            if parser.version() >= SupportedVersion::V1(V1::Two) {
-                let diagnostic = parser.unexpected(name, found);
-                parser.diagnostic(diagnostic);
-            }
-        }
-
-        // WDL 1.3+
-        found @ Some((Token::EnumKeyword, _)) => {
-            if parser.version() >= SupportedVersion::V1(V1::Three) {
-                let diagnostic = parser.unexpected(name, found);
-                parser.diagnostic(diagnostic);
-            }
-        }
-
-        // WDL 1.4+
-        found @ Some((Token::FromKeyword, _)) => {
-            if parser.version() >= SupportedVersion::V1(V1::Four) {
-                let diagnostic = parser.unexpected(name, found);
-                parser.diagnostic(diagnostic);
-            }
-        }
-
         found => {
             return Err(parser.unexpected(name, found));
         }
@@ -698,8 +705,11 @@ fn import_statement(
         Some((Token::SingleQuote | Token::DoubleQuote | Token::OpenHeredoc, _)) => {
             expected_fn!(parser, marker, string);
         }
-        Some((Token::Ident, _)) => {
-            expected_fn!(parser, marker, symbolic_module_path);
+        Some((token, _))
+            if ANY_IDENT.contains(token.into_raw())
+                && !is_reserved_keyword(token, parser.version()) =>
+        {
+            symbolic_module_path(parser);
         }
         found => {
             let expected = if has_selection {
@@ -714,7 +724,7 @@ fn import_statement(
     // Form 1 suffix: optional `as <alias>` and zero-or-more `alias` clauses.
     // Forms 2 and 3 do not accept either.
     if !has_selection {
-        if parser.next_if(Token::AsKeyword) {
+        if parser.next_if(Token::AsKeyword).is_some() {
             ident!(parser, marker, "import namespace");
         }
 
@@ -753,7 +763,7 @@ fn import_member(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker,
     expected_in!(parser, marker, ANY_IDENT, "selected member");
     parser.update_last_token_kind(SyntaxKind::Ident);
 
-    if parser.next_if(Token::AsKeyword) {
+    if parser.next_if(Token::AsKeyword).is_some() {
         expected_in!(parser, marker, ANY_IDENT, "member alias");
         parser.update_last_token_kind(SyntaxKind::Ident);
     }
@@ -762,24 +772,29 @@ fn import_member(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker,
     Ok(())
 }
 
-/// Parses the module path of a symbolic import.
-///
-/// The path consists of one or more `Ident` tokens separated by `Slash`
-/// (`/`) tokens.
-fn symbolic_module_path(
-    parser: &mut Parser<'_>,
-    marker: Marker,
-) -> Result<(), (Marker, ParseDiagnostic)> {
-    expected_in!(parser, marker, ANY_IDENT, "symbolic module path");
-    parser.update_last_token_kind(SyntaxKind::Ident);
+/// Parses the module path of a symbolic import as a single
+/// [`SyntaxKind::SymbolicModulePath`] token.
+fn symbolic_module_path(parser: &mut Parser<'_>) {
+    let span = parser.morph_with::<SymbolicModulePathToken, _, _>(|mut parser| {
+        let span = parser.require(SymbolicModulePathToken::Path);
+        (parser.morph(), span)
+    });
 
-    while parser.next_if(Token::Slash) {
-        expected_in!(parser, marker, ANY_IDENT, "symbolic module path component");
-        parser.update_last_token_kind(SyntaxKind::Ident);
+    let mut offset = span.start();
+    for component in parser.source(span).split('/') {
+        let mut lexer = Token::lexer(component);
+        if let Some(Ok(tok)) = lexer.next()
+            && is_reserved_keyword(tok, parser.version())
+        {
+            let component_span = Span::new(offset, component.len());
+            let diagnostic = parser.unexpected(
+                "symbolic module path component",
+                Some((tok, component_span)),
+            );
+            parser.diagnostic(diagnostic);
+        }
+        offset += component.len() + 1;
     }
-
-    marker.complete(parser, SyntaxKind::SymbolicModulePathNode);
-    Ok(())
 }
 
 /// Parses an import alias.
@@ -809,9 +824,7 @@ fn struct_item(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, P
     match parser.peek() {
         Some((Token::MetaKeyword, _)) => metadata_section(parser, marker),
         Some((Token::ParameterMetaKeyword, _)) => parameter_metadata_section(parser, marker),
-        Some((t, _)) if TYPE_EXPECTED_SET.contains(t.into_raw()) => {
-            struct_member_decl(parser, marker)
-        }
+        Some((t, _)) if starts_type(t) => struct_member_decl(parser, marker),
         found => Err((
             marker,
             parser.unexpected_many(STRUCT_ITEM_EXPECTED_NAMES, found),
@@ -924,6 +937,12 @@ fn workflow_definition(
     Ok(())
 }
 
+/// Determines if the given token may start a type.
+fn starts_type(token: Token) -> bool {
+    TYPE_EXPECTED_SET.contains(token.into_raw())
+        || VERSIONED_KEYWORD_IDENT_SET.contains(token.into_raw())
+}
+
 /// Parses a type used in a declaration.
 fn ty(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDiagnostic)> {
     match parser.peek() {
@@ -931,7 +950,9 @@ fn ty(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDiagn
         Some((Token::ArrayTypeKeyword, _)) => array_type(parser, marker),
         Some((Token::PairTypeKeyword, _)) => pair_type(parser, marker),
         Some((Token::ObjectTypeKeyword, _)) => object_type(parser, marker),
-        Some((Token::Ident, _)) => type_ref(parser, marker),
+        Some((t, _)) if t == Token::Ident || VERSIONED_KEYWORD_IDENT_SET.contains(t.into_raw()) => {
+            type_ref(parser, marker)
+        }
         Some((t, _)) if PRIMITIVE_TYPE_SET.contains(t.into_raw()) => primitive_type(parser, marker),
         found => Err((marker, parser.unexpected("type", found))),
     }
@@ -997,7 +1018,7 @@ fn object_type(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, P
 
 /// Parses a type reference used in a declaration.
 fn type_ref(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDiagnostic)> {
-    parser.require(Token::Ident);
+    ident!(parser, marker, "type name");
     parser.next_if(Token::QuestionMark);
     marker.complete(parser, SyntaxKind::TypeRefNode);
     Ok(())
@@ -1035,7 +1056,7 @@ fn task_item(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, Par
         Some((Token::HintsKeyword, _)) => task_hints_section(parser, marker),
         Some((Token::MetaKeyword, _)) => metadata_section(parser, marker),
         Some((Token::ParameterMetaKeyword, _)) => parameter_metadata_section(parser, marker),
-        Some((t, _)) if t == Token::EnvKeyword || TYPE_EXPECTED_SET.contains(t.into_raw()) => {
+        Some((t, _)) if t == Token::EnvKeyword || starts_type(t) => {
             bound_decl(parser, marker, false, true)
         }
         found => Err((
@@ -1056,9 +1077,7 @@ fn workflow_item(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker,
         Some((Token::IfKeyword, _)) => conditional_statement(parser, marker),
         Some((Token::ScatterKeyword, _)) => scatter_statement(parser, marker),
         Some((Token::CallKeyword, _)) => call_statement(parser, marker),
-        Some((t, _)) if TYPE_EXPECTED_SET.contains(t.into_raw()) => {
-            bound_decl(parser, marker, false, false)
-        }
+        Some((t, _)) if starts_type(t) => bound_decl(parser, marker, false, false),
         found => Err((
             marker,
             parser.unexpected_many(WORKFLOW_ITEM_EXPECTED_NAMES, found),
@@ -1075,9 +1094,7 @@ fn workflow_statement(
         Some((Token::IfKeyword, _)) => conditional_statement(parser, marker),
         Some((Token::ScatterKeyword, _)) => scatter_statement(parser, marker),
         Some((Token::CallKeyword, _)) => call_statement(parser, marker),
-        Some((t, _)) if TYPE_EXPECTED_SET.contains(t.into_raw()) => {
-            bound_decl(parser, marker, false, false)
-        }
+        Some((t, _)) if starts_type(t) => bound_decl(parser, marker, false, false),
         found => Err((marker, parser.unexpected("workflow statement", found))),
     }
 }
@@ -1100,12 +1117,71 @@ fn input_section(
     Ok(())
 }
 
+/// Determines if the next tokens start a validation block.
+///
+/// A validation block is only recognized when the `validation` keyword is
+/// immediately followed by an open brace; otherwise, `validation` may be the
+/// name of a user-defined type in a declaration of a pre-1.4 document.
+fn at_validation_block(parser: &mut Parser<'_>) -> bool {
+    parser.peek2().is_some_and(|peek| {
+        peek.first.0 == Token::ValidationKeyword && peek.second.0 == Token::OpenBrace
+    })
+}
+
+/// Parses a validation block in an input or output section.
+fn validation_block(
+    parser: &mut Parser<'_>,
+    marker: Marker,
+) -> Result<(), (Marker, ParseDiagnostic)> {
+    parser.require(Token::ValidationKeyword);
+    braced_items!(
+        parser,
+        marker,
+        Some(Token::Comma),
+        VALIDATION_CLAUSE_RECOVERY_SET,
+        validation_clause
+    );
+    marker.complete(parser, SyntaxKind::ValidationBlockNode);
+    Ok(())
+}
+
+/// Parses a validation clause in a validation block.
+///
+/// Errors encountered while parsing a clause are recovered from within the
+/// validation block itself (i.e. at the next `,` or `}`). Otherwise, as clauses
+/// commonly start with an identifier, the delimited item parsing would treat
+/// the clause as the start of a new declaration in the containing section.
+fn validation_clause(
+    parser: &mut Parser<'_>,
+    marker: Marker,
+) -> Result<(), (Marker, ParseDiagnostic)> {
+    /// Parses the condition and message of the clause.
+    fn parse(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDiagnostic)> {
+        expected_fn!(parser, marker, expr);
+        expected!(parser, marker, Token::Colon);
+        expected_fn!(parser, marker, expr);
+        marker.complete(parser, SyntaxKind::ValidationClauseNode);
+        Ok(())
+    }
+
+    if let Err((marker, e)) = parse(parser, marker) {
+        parser.recover(e);
+        marker.abandon(parser);
+    }
+
+    Ok(())
+}
+
 /// Parses an input item.
 fn input_item(
     parser: &mut Parser<'_>,
     marker: Marker,
     allow_env: bool,
 ) -> Result<(), (Marker, ParseDiagnostic)> {
+    if at_validation_block(parser) {
+        return validation_block(parser, marker);
+    }
+
     if allow_env {
         parser.next_if(Token::EnvKeyword);
     }
@@ -1113,7 +1189,7 @@ fn input_item(
     expected_fn!(parser, marker, ty);
     ident!(parser, marker, "input name");
 
-    let kind = if parser.next_if(Token::Assignment) {
+    let kind = if parser.next_if(Token::Assignment).is_some() {
         expected_fn!(parser, marker, expr);
         SyntaxKind::BoundDeclNode
     } else {
@@ -1378,15 +1454,18 @@ fn output_section(
     marker: Marker,
 ) -> Result<(), (Marker, ParseDiagnostic)> {
     parser.require(Token::OutputKeyword);
-    braced_items!(
-        parser,
-        marker,
-        None,
-        OUTPUT_ITEM_RECOVERY_SET,
-        |parser, marker| bound_decl(parser, marker, true, false)
-    );
+    braced_items!(parser, marker, None, OUTPUT_ITEM_RECOVERY_SET, output_item);
     marker.complete(parser, SyntaxKind::OutputSectionNode);
     Ok(())
+}
+
+/// Parses an output item.
+fn output_item(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDiagnostic)> {
+    if at_validation_block(parser) {
+        return validation_block(parser, marker);
+    }
+
+    bound_decl(parser, marker, true, false)
 }
 
 /// Parses a runtime section in a task.
@@ -2140,7 +2219,7 @@ fn conditional_else_if_clause(
     marker: Marker,
 ) -> Result<(), (Marker, ParseDiagnostic)> {
     parser.require(Token::ElseKeyword);
-    if parser.next_if(Token::IfKeyword) {
+    if parser.next_if(Token::IfKeyword).is_some() {
         paren!(parser, marker, |parser, _| {
             expected_fn!(parser, expr);
             Ok(())
@@ -2177,7 +2256,14 @@ fn scatter_statement(
 ) -> Result<(), (Marker, ParseDiagnostic)> {
     parser.require(Token::ScatterKeyword);
     paren!(parser, marker, |parser, _| {
-        parser.expect_with_name(Token::Ident, "scatter variable name")?;
+        match parser.peek() {
+            Some((t, _)) if VERSIONED_KEYWORD_IDENT_SET.contains(t.into_raw()) => {
+                ident(parser, "scatter variable name")?;
+            }
+            _ => {
+                parser.expect_with_name(Token::Ident, "scatter variable name")?;
+            }
+        }
         parser.expect(Token::InKeyword)?;
         expected_fn!(parser, expr);
         Ok(())
@@ -2196,7 +2282,7 @@ fn scatter_statement(
 /// Parses a call statement in a workflow.
 fn call_statement(
     parser: &mut Parser<'_>,
-    marker: Marker,
+    mut marker: Marker,
 ) -> Result<(), (Marker, ParseDiagnostic)> {
     parser.require(Token::CallKeyword);
     expected_fn!(parser, marker, call_target);
@@ -2214,20 +2300,22 @@ fn call_statement(
         // brace, we unfortunately can't use
         // `Parser::matching_delimited` here
         let open_span = parser.require(Token::OpenBrace);
+        marker = parser.with_open_delimiter(open_span, Token::OpenBrace, |parser| {
+            if parser.next_if(Token::InputKeyword).is_some() {
+                expected!(parser, marker, Token::Colon);
+            }
 
-        if parser.next_if(Token::InputKeyword) {
-            expected!(parser, marker, Token::Colon);
-        }
+            parser.delimited(
+                Token::CloseBrace,
+                TokenSet::EMPTY,
+                Some(Token::Comma),
+                CALL_INPUT_ITEM_RECOVERY_SET,
+                call_input_item,
+            );
 
-        parser.delimited(
-            Token::CloseBrace,
-            TokenSet::EMPTY,
-            Some(Token::Comma),
-            CALL_INPUT_ITEM_RECOVERY_SET,
-            call_input_item,
-        );
-
-        parser.consume_close_token(Token::OpenBrace, open_span, Token::CloseBrace);
+            parser.consume_close_token(Token::OpenBrace, open_span, Token::CloseBrace);
+            Ok(marker)
+        })?;
     }
 
     marker.complete(parser, SyntaxKind::CallStatementNode);
@@ -2238,7 +2326,7 @@ fn call_statement(
 fn call_target(parser: &mut Parser<'_>, marker: Marker) -> Result<(), (Marker, ParseDiagnostic)> {
     ident!(parser, marker, "call target name");
 
-    while parser.next_if(Token::Dot) {
+    while parser.next_if(Token::Dot).is_some() {
         ident!(parser, marker, "call target name");
     }
 
@@ -2273,7 +2361,7 @@ fn call_input_item(
     ident!(parser, marker, "call input key");
     parser.update_last_token_kind(SyntaxKind::Ident);
 
-    if parser.next_if(Token::Assignment) {
+    if parser.next_if(Token::Assignment).is_some() {
         expected_fn!(parser, marker, expr);
     }
 
@@ -2483,13 +2571,18 @@ fn pair_or_paren_expr(
     marker: Marker,
 ) -> Result<CompletedMarker, (Marker, ParseDiagnostic)> {
     let open_span = match parser.expect(Token::OpenParen) {
-        Ok(span) => span,
+        Ok(span) => {
+            parser.push_open_delimiter(span, Token::OpenParen);
+            span
+        }
         Err(e) => return Err((marker, e)),
     };
 
     expected_fn!(parser, marker, expr);
 
-    if parser.next_if(Token::CloseParen) {
+    if parser.next_if(Token::CloseParen).is_some() {
+        parser.pop_open_delimiter();
+
         // This was actually a parenthesized expression.
         return Ok(marker.complete(parser, SyntaxKind::ParenthesizedExprNode));
     }
@@ -2499,7 +2592,10 @@ fn pair_or_paren_expr(
     expected_fn!(parser, marker, expr);
 
     match parser.next() {
-        Some((Token::CloseParen, _)) => Ok(marker.complete(parser, SyntaxKind::LiteralPairNode)),
+        Some((Token::CloseParen, _)) => {
+            parser.pop_open_delimiter();
+            Ok(marker.complete(parser, SyntaxKind::LiteralPairNode))
+        }
         found => Err((
             marker,
             parser.unmatched(
@@ -2702,7 +2798,7 @@ fn literal_input_item(
 ) -> Result<(), (Marker, ParseDiagnostic)> {
     ident!(parser, marker, "input key");
 
-    while parser.next_if(Token::Dot) {
+    while parser.next_if(Token::Dot).is_some() {
         ident!(parser, marker, "struct member name");
     }
 
@@ -2735,7 +2831,7 @@ fn literal_output_item(
 ) -> Result<(), (Marker, ParseDiagnostic)> {
     ident!(parser, marker, "output key");
 
-    while parser.next_if(Token::Dot) {
+    while parser.next_if(Token::Dot).is_some() {
         ident!(parser, marker, "struct member name");
     }
 
@@ -2849,5 +2945,125 @@ fn postfix_precedence(token: Token) -> u8 {
         Token::OpenBracket => 11,
         Token::Dot => 12,
         _ => panic!("unknown postfix operator token"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use crate::Span;
+    use crate::SyntaxKind;
+    use crate::SyntaxTree;
+
+    #[test]
+    fn symbolic_path_single_token_and_trailing_comment() {
+        let source = "version 1.4\n\nimport csvkit\nimport openwdl/csvkit#comment\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {diagnostics:#?}"
+        );
+        assert_eq!(tree.root().text().to_string(), source);
+
+        let paths: Vec<_> = tree
+            .root()
+            .descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .filter(|t| t.kind() == SyntaxKind::SymbolicModulePath)
+            .map(|t| t.text().to_string())
+            .collect();
+        assert_eq!(paths, vec!["csvkit", "openwdl/csvkit"]);
+    }
+
+    #[test]
+    fn symbolic_path_embedded_nul_byte_is_lossless() {
+        let source = "version 1.4\n\nimport openwdl/foo\0bar\ntask ok { command <<<>>> }\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert_eq!(
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.message().contains("unknown token")),
+            "expected unknown token diagnostic for NUL byte: {diagnostics:#?}"
+        );
+        assert!(
+            tree.root()
+                .children()
+                .any(|n| n.kind() == SyntaxKind::TaskDefinitionNode),
+            "expected surviving TaskDefinitionNode: {tree:#?}"
+        );
+    }
+
+    #[test]
+    fn symbolic_path_spaced_slash_reports_unexpected_slash() {
+        let source = "version 1.4\n\nimport openwdl / csvkit\ntask ok { command <<<>>> }\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert_eq!(
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
+        );
+        assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:#?}");
+        assert!(
+            diagnostics[0].message().contains("but found `/`"),
+            "expected unexpected `/` diagnostic, got: {}",
+            diagnostics[0].message()
+        );
+        assert!(
+            tree.root()
+                .children()
+                .any(|n| n.kind() == SyntaxKind::TaskDefinitionNode),
+            "expected surviving TaskDefinitionNode: {tree:#?}"
+        );
+    }
+
+    #[test]
+    fn symbolic_path_trailing_ident_reports_unexpected_identifier() {
+        let source = "version 1.4\n\nimport foo/bar baz\ntask ok { command <<<>>> }\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert_eq!(
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
+        );
+        assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:#?}");
+        assert!(
+            diagnostics[0].message().contains("identifier"),
+            "expected unexpected identifier diagnostic, got: {}",
+            diagnostics[0].message()
+        );
+        assert!(
+            tree.root()
+                .children()
+                .any(|n| n.kind() == SyntaxKind::TaskDefinitionNode),
+            "expected surviving TaskDefinitionNode: {tree:#?}"
+        );
+    }
+
+    #[test]
+    fn symbolic_path_keyword_component_span() {
+        let source = "version 1.4\n\nimport openwdl/task/csvkit\n";
+        let (tree, diagnostics) = SyntaxTree::parse(source, None);
+        assert_eq!(
+            tree.root().text().to_string(),
+            source,
+            "CST must be lossless"
+        );
+        assert_eq!(diagnostics.len(), 1, "diagnostics: {diagnostics:#?}");
+        assert!(
+            diagnostics[0]
+                .message()
+                .contains("expected symbolic module path component, but found `task` keyword"),
+            "unexpected diagnostic: {}",
+            diagnostics[0].message()
+        );
+        let task_start = source.find("task").unwrap();
+        let label_span = diagnostics[0].labels().next().unwrap().span();
+        assert_eq!(label_span, Span::new(task_start, "task".len()));
     }
 }

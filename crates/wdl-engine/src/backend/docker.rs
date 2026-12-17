@@ -397,6 +397,7 @@ impl ManagedTask for DockerTask<'_> {
                     .expect("path should be UTF-8"),
             )
             .into(),
+            preemptions: 0,
         }))
     }
 }
@@ -920,6 +921,7 @@ mod tests {
             base_dir: &base_dir,
             attempt_dir: &attempt_dir,
             temp_dir: &temp_dir,
+            preemptions: 0,
         };
 
         let work_dir = request.work_dir();
