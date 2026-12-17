@@ -266,6 +266,37 @@ fn remove_abandoned_partial_images(cache_dir: &Path, max_age: Duration) -> usize
     removed
 }
 
+/// Records the host(s) a scheduler reported running a task attempt.
+///
+/// Sends a [`EngineEvent::TaskHosts`] event; does nothing when `hosts` is
+/// empty.
+pub(crate) fn record_hosts(events: &Events, name: &str, hosts: Vec<String>) {
+    if hosts.is_empty() {
+        return;
+    }
+
+    if let Some(sender) = events.engine() {
+        let _ = sender.send(EngineEvent::TaskHosts {
+            name: name.to_string(),
+            hosts,
+        });
+    }
+}
+
+/// Adds newly reported hosts to the hosts already known for a task attempt,
+/// keeping first-seen order.
+///
+/// Returns `true` if any host was added.
+pub(crate) fn merge_hosts(known: &mut Vec<String>, reported: Vec<String>) -> bool {
+    let before = known.len();
+    for host in reported {
+        if !known.contains(&host) {
+            known.push(host);
+        }
+    }
+    known.len() > before
+}
+
 /// Represents the Apptainer container runtime.
 pub struct ApptainerRuntime {
     /// The shared image cache lock.
@@ -1212,6 +1243,22 @@ mod tests {
             .await
             .is_err()
         );
+    }
+
+    #[test]
+    fn recording_hosts_announces_them() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+
+        record_hosts(&events, "task-0", vec![]);
+        assert!(receiver.try_recv().is_err());
+
+        record_hosts(&events, "task-0", vec!["node01".into(), "node02".into()]);
+        let crate::EngineEvent::TaskHosts { name, hosts } = receiver.try_recv().unwrap() else {
+            panic!("expected a `TaskHosts` event");
+        };
+        assert_eq!(name, "task-0");
+        assert_eq!(hosts, ["node01", "node02"]);
     }
 
     #[tokio::test]

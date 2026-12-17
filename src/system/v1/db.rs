@@ -312,6 +312,14 @@ pub enum TaskWrite {
         /// The backend's ID for the task.
         external_id: String,
     },
+    /// Record the hosts a scheduler ran a task on (see
+    /// [`Database::update_task_hosts`]).
+    Hosts {
+        /// The task's name.
+        name: String,
+        /// The serialized JSON array of hostnames.
+        hosts: String,
+    },
     /// Record the reason the scheduler gave for ending a task (see
     /// [`Database::update_task_termination_reason`]).
     TerminationReason {
@@ -606,6 +614,16 @@ pub trait Database: Send + Sync {
     #[must_use = "the return value indicates whether a task was updated"]
     async fn update_task_external_id(&self, name: &str, external_id: &str) -> Result<bool>;
 
+    /// Record the hosts a scheduler ran a task on, as a serialized JSON array
+    /// of hostnames.
+    ///
+    /// No status guard applies, since the hosts may arrive after the task has
+    /// already reached a terminal status.
+    ///
+    /// Returns `true` if a task was updated, `false` if it was not found.
+    #[must_use = "the return value indicates whether a task was updated"]
+    async fn update_task_hosts(&self, name: &str, hosts: &str) -> Result<bool>;
+
     /// Record the reason the scheduler gave for ending a task.
     ///
     /// No status guard applies, since the engine and Crankshaft event
@@ -824,6 +842,9 @@ pub trait Database: Send + Sync {
                 }
                 TaskWrite::ExternalId { name, external_id } => {
                     self.update_task_external_id(&name, &external_id).await?;
+                }
+                TaskWrite::Hosts { name, hosts } => {
+                    self.update_task_hosts(&name, &hosts).await?;
                 }
                 TaskWrite::TerminationReason { name, reason } => {
                     self.update_task_termination_reason(&name, &reason).await?;

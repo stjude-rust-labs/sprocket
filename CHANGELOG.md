@@ -12,6 +12,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
+  run-metrics APIs, local `metrics.json`, and `sprocket server metrics`
+  ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
 * Added the `exit_signal` and `termination_reason` fields to metrics and the task API. They report
   the signal that ended a task attempt and the scheduler's reason for ending it, such as LSF's
   `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`
