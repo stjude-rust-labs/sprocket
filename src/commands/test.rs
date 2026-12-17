@@ -849,7 +849,7 @@ impl Runner {
     ) -> Result<()> {
         let wdl_document = analysis.document();
         let doc_id = wdl_document.id().clone();
-        let doc_name = document_name(&self.workspace, Path::new(&*wdl_document.path()));
+        let doc_name = document_name(&self.workspace, Path::new(&*wdl_document.path()))?;
 
         let mut document_results = IndexMap::new();
 
@@ -1589,22 +1589,23 @@ pub async fn test(
     Ok(())
 }
 
-fn document_name(workspace: &Path, document_path: &Path) -> Arc<str> {
+fn document_name(workspace: &Path, document_path: &Path) -> Result<Arc<str>> {
     let workspace = absolute(workspace)
-        .expect("workspace path is valid")
+        .context("failed to make path absolute")?
         .clean();
 
     let document_path = absolute(document_path)
-        .expect("document path is valid")
+        .context("failed to make path absolute")?
         .clean();
 
-    document_path
+    let name = document_path
         .strip_prefix(&workspace)
         .expect("document is within workspace")
         .with_extension("")
         .to_string_lossy()
-        .replace('\\', "/")
-        .into()
+        .replace('\\', "/");
+
+    Ok(name.into())
 }
 
 #[cfg(test)]
@@ -1616,12 +1617,12 @@ mod tests {
         let workspace = Path::new("/workspace");
 
         assert_eq!(
-            &*document_name(workspace, Path::new("/workspace/modules/a/index.wdl")),
+            &*document_name(workspace, Path::new("/workspace/modules/a/index.wdl")).unwrap(),
             "modules/a/index"
         );
 
         assert_eq!(
-            &*document_name(workspace, Path::new("/workspace/modules/b/index.wdl")),
+            &*document_name(workspace, Path::new("/workspace/modules/b/index.wdl")).unwrap(),
             "modules/b/index"
         );
     }
@@ -1631,7 +1632,7 @@ mod tests {
         let workspace = std::env::current_dir().unwrap();
 
         assert_eq!(
-            &*document_name(&workspace, Path::new("modules/a/index.wdl")),
+            &*document_name(&workspace, Path::new("modules/a/index.wdl")).unwrap(),
             "modules/a/index"
         );
     }
