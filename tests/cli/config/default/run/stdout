@@ -199,7 +199,55 @@ lint = false
 
 [engines]
 
+[engines.default]
+output_dir = "./out"
+suppress_env_specific_output = false
+experimental_features_enabled = false
+fail = "slow"
+digest_cache_capacity = 1000
+choice_cache_capacity = 1000
+regex_cache_capacity = 1000
+
+[engines.default.http]
+cache_dir = "default"
+retries = 5
+parallelism = "available"
+hash_algorithm = "sha256"
+response_cache_capacity = 1000
+
+[engines.default.workflow]
+
+[engines.default.workflow.scatter]
+concurrency = 1000
+
+[engines.default.task]
+retries = "default"
+container = "ubuntu:latest"
+shell = "bash"
+cpu_limit_behavior = "deny"
+memory_limit_behavior = "deny"
+cache_dir = "default"
+cache = "off"
+digests = "weak"
+excluded_cache_requirements = []
+excluded_cache_hints = []
+excluded_cache_inputs = []
+
+[engines.default.storage]
+
+[engines.default.storage.azure]
+
+[engines.default.storage.s3]
+
+[engines.default.storage.google]
+
 [backends]
+
+[backends.default]
+type = "docker"
+cleanup = true
+resource_usage_interval = 1
+cgroup_usage = true
 
 [run]
 engine = "default"
