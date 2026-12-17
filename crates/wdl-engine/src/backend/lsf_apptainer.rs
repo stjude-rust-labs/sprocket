@@ -64,6 +64,7 @@ use crate::backend::ApptainerRuntime;
 use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
+use crate::backend::apptainer::merge_hosts;
 use crate::backend::apptainer::record_hosts;
 use crate::backend::apptainer::record_job_id;
 use crate::config::Config;
@@ -300,10 +301,11 @@ struct Job {
     /// The `exec_host` value LSF last reported for the job, so an unchanged
     /// value is not parsed (or warned about) again.
     exec_host: String,
-    /// The execution hosts last reported for the job; empty until reported.
+    /// Every execution host reported for the job, in first-seen order; empty
+    /// until reported.
     ///
-    /// A requeued job keeps its job ID, so hosts are reported again whenever
-    /// LSF reports a different set.
+    /// A requeued job keeps its job ID, so the hosts it ran on before a
+    /// requeue are kept, as one of them may be at fault.
     hosts: Vec<String>,
     /// The channel to notify of the completion of the job; provides the job's
     /// exit code.
@@ -378,15 +380,14 @@ impl MonitorState {
             }
 
             // Report the execution hosts when LSF first reports them, and again
-            // if a requeue moves the job; this must precede the removal of a
+            // when a requeue adds a host; this must precede the removal of a
             // terminated job below. Only a changed value is parsed, so an
             // unrecognized entry is warned about once
             if record.exec_host != job.exec_host {
                 job.exec_host = record.exec_host.clone();
                 let hosts = parse_lsf_exec_host(&record.exec_host);
-                if !hosts.is_empty() && hosts != job.hosts {
-                    job.hosts = hosts.clone();
-                    record_hosts(&job.events, &job.name, hosts);
+                if merge_hosts(&mut job.hosts, hosts) {
+                    record_hosts(&job.events, &job.name, job.hosts.clone());
                 }
             }
 
@@ -1229,16 +1230,22 @@ mod tests {
         let (completed_tx, _completed_rx) = oneshot::channel();
         state.add_job(42, 0, "task-0", &events, completed_tx);
 
-        // A requeue keeps the job ID; the job is redispatched elsewhere
+        // A requeue keeps the job ID; the job is redispatched elsewhere, and
+        // the host it left is kept, as it may be the one at fault
         state.update_jobs(vec![host_record("RUN", "node03")]);
         state.update_jobs(vec![host_record("PEND", "")]);
         state.update_jobs(vec![host_record("RUN", "node11")]);
         state.update_jobs(vec![host_record("RUN", "node11")]);
+        state.update_jobs(vec![host_record("PEND", "")]);
+        state.update_jobs(vec![host_record("RUN", "node03")]);
         assert_eq!(
             reported_hosts(&mut receiver),
             [
                 ("task-0".to_string(), vec!["node03".to_string()]),
-                ("task-0".to_string(), vec!["node11".to_string()]),
+                (
+                    "task-0".to_string(),
+                    vec!["node03".to_string(), "node11".to_string()]
+                ),
             ]
         );
     }

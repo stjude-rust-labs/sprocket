@@ -49,6 +49,7 @@ use tracing::warn;
 use super::ApptainerRuntime;
 use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
+use super::apptainer::merge_hosts;
 use super::apptainer::record_hosts;
 use super::apptainer::record_job_id;
 use super::output_with_timeout;
@@ -602,10 +603,11 @@ struct Job {
     /// The node list Slurm last reported for the job, so an unchanged value is
     /// not parsed (or warned about) again.
     node_list: String,
-    /// The execution hosts last reported for the job; empty until reported.
+    /// Every execution host reported for the job, in first-seen order; empty
+    /// until reported.
     ///
-    /// A requeued job keeps its job ID, so hosts are reported again whenever
-    /// Slurm allocates a different set.
+    /// A requeued job keeps its job ID, so the hosts it ran on before a
+    /// requeue are kept, as one of them may be at fault.
     hosts: Vec<String>,
     /// The channel to notify of the completion of the job; provides the job's
     /// exit code.
@@ -712,17 +714,15 @@ impl MonitorState {
             };
 
             // Report the execution hosts when Slurm first reports them, and
-            // again if a requeue moves the job; this must precede the removal
+            // again when a requeue adds a host; this must precede the removal
             // of a terminated job below. Only a changed node list is parsed, so
             // an unrecognized one is warned about once
             if record.node_list != job.node_list {
                 job.node_list = record.node_list.to_string();
                 if let Some(hosts) = parse_slurm_node_list(record.node_list)
-                    && !hosts.is_empty()
-                    && hosts != job.hosts
+                    && merge_hosts(&mut job.hosts, hosts)
                 {
-                    job.hosts = hosts.clone();
-                    record_hosts(&job.events, &job.name, hosts);
+                    record_hosts(&job.events, &job.name, job.hosts.clone());
                 }
             }
 
@@ -1580,18 +1580,25 @@ mod tests {
         let mut monitor = MonitorState::new();
         monitor.add_job(42, 7, "task-0", &events, completed);
 
-        // A requeue keeps the job ID; the job is reallocated elsewhere
+        // A requeue keeps the job ID; the job is reallocated elsewhere, and
+        // the host it left is kept, as it may be the one at fault
         monitor.update_jobs("42|RUNNING|0:0||||||||node03");
         monitor.update_jobs("42|PENDING|0:0||||||||None assigned");
         monitor.update_jobs("42|RUNNING|0:0||||||||node[11-12]");
         monitor.update_jobs("42|RUNNING|0:0||||||||node[11-12]");
+        monitor.update_jobs("42|PENDING|0:0||||||||None assigned");
+        monitor.update_jobs("42|RUNNING|0:0||||||||node03");
         assert_eq!(
             reported_hosts(&mut receiver),
             [
                 ("task-0".to_string(), vec!["node03".to_string()]),
                 (
                     "task-0".to_string(),
-                    vec!["node11".to_string(), "node12".to_string()]
+                    vec![
+                        "node03".to_string(),
+                        "node11".to_string(),
+                        "node12".to_string()
+                    ]
                 ),
             ]
         );

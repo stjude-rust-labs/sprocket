@@ -697,13 +697,14 @@ pub enum EngineEvent {
     /// attempt.
     ///
     /// Sent by the LSF and Slurm backends when the scheduler first reports
-    /// hosts for the job, and again if they change (such as when a requeued
-    /// job is redispatched); the latest event supersedes earlier ones.
+    /// hosts for the job, and again when a requeue runs it on a new host. Each
+    /// event carries every host seen so far, so the latest event supersedes
+    /// earlier ones.
     TaskHosts {
         /// The unique name of the task for this attempt.
         name: String,
-        /// The hosts running the attempt, as ordered, de-duplicated plain
-        /// hostnames; never empty.
+        /// Every host the attempt has run on, as de-duplicated plain hostnames
+        /// in the order first seen; never empty.
         hosts: Vec<String>,
     },
     /// A task execution attempt failed and is being retried.

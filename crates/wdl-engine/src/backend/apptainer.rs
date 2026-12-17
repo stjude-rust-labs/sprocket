@@ -271,6 +271,20 @@ pub(crate) fn record_hosts(events: &Events, name: &str, hosts: Vec<String>) {
     }
 }
 
+/// Adds newly reported hosts to the hosts already known for a task attempt,
+/// keeping first-seen order.
+///
+/// Returns `true` if any host was added.
+pub(crate) fn merge_hosts(known: &mut Vec<String>, reported: Vec<String>) -> bool {
+    let before = known.len();
+    for host in reported {
+        if !known.contains(&host) {
+            known.push(host);
+        }
+    }
+    known.len() > before
+}
+
 /// Represents the Apptainer container runtime.
 pub struct ApptainerRuntime {
     /// The shared image cache lock.
