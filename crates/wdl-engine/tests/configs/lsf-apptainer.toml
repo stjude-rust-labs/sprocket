@@ -1,0 +1,10 @@
+# Run from the repository root on the St. Jude HPC with a shared target directory:
+# SPROCKET_TEST_ENGINE_CONFIG="$PWD/crates/wdl-engine/tests/configs/lsf-apptainer.toml" \
+#   cargo nextest run -p wdl-engine --test tasks \
+#   -E 'test(=hello_env_config) | test(=funky-input-filename_env_config)'
+workflow.scatter.concurrency = 200
+backends.default.type = "lsf_apptainer"
+backends.default.default_lsf_queue.name = "short"
+backends.default.default_lsf_queue.max_cpu_per_task = 4
+backends.default.default_lsf_queue.max_memory_per_task = "16 GiB"
+backends.default.job_name_prefix = "sprocket"

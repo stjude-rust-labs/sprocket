@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added a `Document::supported_version()` method
+  ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+
 ## 0.28.0 - 2026-12-09
 
 ### Added

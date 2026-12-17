@@ -16,7 +16,6 @@ async-lsp = { workspace = true, features = ["tokio"] }
 futures.workspace = true
 indexmap = { workspace = true, features = ["serde"] }
 line-index = { workspace = true }
-parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sprocket-test-types = { path = "../sprocket-test-types", version = "0.4.0" }

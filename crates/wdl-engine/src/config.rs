@@ -4051,6 +4051,22 @@ cgroup_usage = false
     }
 
     #[test]
+    fn hpc_test_configs_build_without_warnings() {
+        for (path, backend) in [
+            ("tests/configs/lsf-apptainer.toml", "lsf_apptainer"),
+            ("tests/configs/slurm-apptainer.toml", "slurm_apptainer"),
+        ] {
+            let BuiltConfig { config, warnings } = Config::builder()
+                .with_file_source(path)
+                .try_build()
+                .unwrap();
+            assert!(warnings.is_empty(), "{path}: {warnings:?}");
+            assert_eq!(config.backend().unwrap().name(), backend);
+            assert_eq!(config.workflow.scatter.concurrency, 200);
+        }
+    }
+
+    #[test]
     fn it_builds_with_no_sources() {
         let BuiltConfig { config, warnings } = Config::builder().try_build().expect("should build");
         assert!(warnings.is_empty());
