@@ -111,7 +111,7 @@ async fn should_rename_struct_parameter_meta() {
         "structs.wdl",
         // Position of `name` in `String name`
         Position::new(3, 12),
-        "identifier",
+        NEW_NAME,
     )
     .await
     .expect("request should succeed")
@@ -138,7 +138,7 @@ async fn should_rename_struct_parameter_meta() {
     assert_eq!(
         edits.len(),
         expected_edits.len(),
-        "should have exactly two edits (the output declaration and its usage)"
+        "should have exactly two edits (the struct member and its `parameter_meta` key)"
     );
 
     for edit in &expected_edits {
@@ -257,6 +257,88 @@ async fn should_not_rename_unrelated_idents() {
         assert!(edits.contains(edit), "missing expected edit: {:?}", edit);
     }
 
+    const NEW_NAME2: &str = "sep_renamed";
+
+    // Position of `sep` in `String sep`
+    let edit = rename_request(
+        &mut ctx,
+        "requirements.wdl",
+        Position::new(37, 16),
+        NEW_NAME2,
+    )
+    .await
+    .expect("request should succeed")
+    .unwrap();
+
+    let changes = edit.changes.expect("expected changes");
+    let edits = changes
+        .get(&ctx.doc_uri("requirements.wdl"))
+        .expect("should have edits for requirements.wdl");
+
+    let expected_edits = vec![
+        // `sep` input
+        TextEdit {
+            range: Range::new(Position::new(37, 15), Position::new(37, 18)),
+            new_text: NEW_NAME2.to_string(),
+        },
+    ];
+
+    assert_eq!(
+        edits.len(),
+        expected_edits.len(),
+        "should have exactly one edit"
+    );
+
+    for edit in &expected_edits {
+        assert!(edits.contains(edit), "missing expected edit: {:?}", edit);
+    }
+
+    const NEW_NAME3: &str = "length_renamed";
+
+    // Position of `length` in `Int length`
+    let edit = rename_request(
+        &mut ctx,
+        "requirements.wdl",
+        Position::new(38, 16),
+        NEW_NAME3,
+    )
+    .await
+    .expect("request should succeed")
+    .unwrap();
+
+    let changes = edit.changes.expect("expected changes");
+    let edits = changes
+        .get(&ctx.doc_uri("requirements.wdl"))
+        .expect("should have edits for requirements.wdl");
+
+    let expected_edits = vec![
+        // `length` input
+        TextEdit {
+            range: Range::new(Position::new(38, 12), Position::new(38, 18)),
+            new_text: NEW_NAME3.to_string(),
+        },
+        // `runtime.length` value
+        TextEdit {
+            range: Range::new(Position::new(49, 16), Position::new(49, 22)),
+            new_text: NEW_NAME3.to_string(),
+        },
+        // `hints.inputs.length` name
+        TextEdit {
+            range: Range::new(Position::new(54, 12), Position::new(54, 18)),
+            new_text: NEW_NAME3.to_string(),
+        },
+    ];
+
+    assert_eq!(
+        edits.len(),
+        expected_edits.len(),
+        "should have exactly two edits"
+    );
+
+    for edit in &expected_edits {
+        assert!(edits.contains(edit), "missing expected edit: {:?}", edit);
+    }
+
     // Preparing a rename on the `requirements` key should be rejected.
     let prepare = ctx
         .request::<PrepareRenameRequest>(TextDocumentPositionParams {
@@ -271,6 +353,18 @@ async fn should_not_rename_unrelated_idents() {
         prepare.is_none(),
         "should not allow renaming a requirements key"
     );
+
+    // Same for `runtime` keys
+    let prepare = ctx
+        .request::<PrepareRenameRequest>(TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier {
+                uri: ctx.doc_uri("requirements.wdl"),
+            },
+            position: Position::new(49, 10),
+        })
+        .await
+        .expect("request should succeed");
+    assert!(prepare.is_none(), "should not allow renaming a runtime key");
 }
 
 #[tokio::test]

@@ -32,3 +32,30 @@ task say_hello {
         container: container
     }
 }
+
+task say_goodbye {
+    input {
+        String sep
+        Int length
+    }
+
+    command <<<
+        echo "Goodbye, World! ~{sep='' []}"
+    >>>
+
+    # Function names should be left alone
+    Int length_result = length([])
+
+    runtime {
+        length: length
+    }
+
+    hints {
+        inputs: input {
+            length: hints {
+                # hints literal keys should also be ignored
+                length: 1
+            }
+        }
+    }
+}

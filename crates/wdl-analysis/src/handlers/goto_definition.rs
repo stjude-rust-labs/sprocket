@@ -205,12 +205,12 @@ fn resolve_by_context(
                 return Ok(None);
             };
 
+            let Some(grandparent) = param_meta.inner().parent() else {
+                return Ok(None);
+            };
+
             // Check if this `parameter_meta` belongs to a struct
-            if let Some(struct_def) = param_meta
-                .inner()
-                .parent()
-                .and_then(v1::StructDefinition::cast)
-            {
+            if let Some(struct_def) = v1::StructDefinition::cast(grandparent.clone()) {
                 if let Some(member) = struct_def
                     .members()
                     .find(|m| m.name().text() == token.text())
@@ -225,9 +225,33 @@ fn resolve_by_context(
                 return Ok(None);
             }
 
-            // Otherwise, we're in a task/workflow so leave it up to the scope
-            // search
-            Ok(Some(Resolution::Undetermined))
+            // Otherwise, we're in a task/workflow
+            if let Some(inputs) = v1::TaskDefinition::cast(grandparent.clone())
+                .as_ref()
+                .and_then(v1::TaskDefinition::input)
+                .or_else(|| {
+                    v1::WorkflowDefinition::cast(grandparent)
+                        .as_ref()
+                        .and_then(v1::WorkflowDefinition::input)
+                })
+            {
+                let Some(decl) = inputs
+                    .declarations()
+                    .find(|d| d.name().text() == token.text())
+                else {
+                    // Some invalid `parameter_meta` entry, not significant for
+                    // lookup
+                    return Ok(None);
+                };
+
+                return Ok(Some(Resolution::Resolved(location_from_span(
+                    &analysis_doc.uri(),
+                    decl.name().span(),
+                    lines,
+                )?)));
+            }
+
+            Ok(None)
         }
 
         // Any identifiers in these node types should be ignored
@@ -239,7 +263,9 @@ fn resolve_by_context(
         | SyntaxKind::LiteralHintsItemNode
         | SyntaxKind::LiteralObjectItemNode
         | SyntaxKind::CallExprNode
-        | SyntaxKind::SymbolicModulePathNode => Ok(None),
+        | SyntaxKind::SymbolicModulePathNode
+        | SyntaxKind::PlaceholderSepOptionNode
+        | SyntaxKind::PlaceholderDefaultOptionNode => Ok(None),
 
         // Need to try again with scope/global search.
         SyntaxKind::NameRefExprNode => Ok(Some(Resolution::Undetermined)),

@@ -9,7 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-* `rename` requests will no longer edit unrelated identifiers (e.g., `requirements` section keys)
+* Requests doing symbol lookup (e.g., `textDocument/definition`, `textDocument/rename`, etc.) will
+  no longer consider unrelated identifiers (e.g., `requirements` section keys)
   ([#1443](https://github.com/stjude-rust-labs/sprocket/pull/1443)).
 
 ## 0.25.2 - 2026-11-18
