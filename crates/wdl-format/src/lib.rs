@@ -85,9 +85,6 @@ impl Writable for &FormatElement {
                     v1::import::format_import_members(self, stream, config)
                 }
                 AstNode::ImportMember(_) => v1::import::format_import_member(self, stream, config),
-                AstNode::SymbolicModulePath(_) => {
-                    v1::import::format_symbolic_module_path(self, stream, config)
-                }
                 AstNode::IndexExpr(_) => v1::expr::format_index_expr(self, stream, config),
                 AstNode::InequalityExpr(_) => {
                     v1::expr::format_inequality_expr(self, stream, config)
@@ -271,7 +268,7 @@ mod tests {
     use wdl_ast::Node;
 
     use crate::Formatter;
-    use crate::element::node::AstNodeFormatExt as _;
+    use crate::element::AstElementFormatExt as _;
 
     #[test]
     fn smoke() {
@@ -295,7 +292,9 @@ workflow bar # This is an inline comment on the workflow ident.
         );
 
         assert!(diagnostics.is_empty());
-        let document = Node::Ast(document.ast().into_v1().unwrap()).into_format_element();
+        let document = Node::Ast(document.ast().into_v1().unwrap())
+            .into_format_element(None)
+            .unwrap();
         let formatter = Formatter::default();
         let result = formatter.format(&document);
         match result {

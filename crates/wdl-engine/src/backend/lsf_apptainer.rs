@@ -3,12 +3,6 @@
 //! This experimental backend submits each task as an LSF job which invokes
 //! Apptainer to provide the appropriate container environment for the WDL
 //! command to execute.
-//!
-//! Due to the proprietary nature of LSF, and limited ability to install
-//! Apptainer locally or in CI, this is currently tested by hand; expect (and
-//! report) bugs! In follow-up work, we hope to build a limited test suite based
-//! on mocking CLI invocations and/or golden testing of generated
-//! `bsub`/`apptainer` scripts.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -174,37 +168,6 @@ impl FromStr for JobState {
     }
 }
 
-/// The codes of the reasons LSF gives for ending a job.
-///
-/// See <https://www.ibm.com/docs/en/spectrum-lsf/10.1.0?topic=reference-bacct>
-/// for a description of each.
-const LSF_EXIT_REASONS: [&str; 24] = [
-    "TERM_ADMIN",
-    "TERM_BUCKET_KILL",
-    "TERM_CHKPNT",
-    "TERM_CPULIMIT",
-    "TERM_CWD_NOTEXIST",
-    "TERM_DEADLINE",
-    "TERM_EXTERNAL_SIGNAL",
-    "TERM_FORCE_ADMIN",
-    "TERM_FORCE_OWNER",
-    "TERM_LOAD",
-    "TERM_MEMLIMIT",
-    "TERM_ORPHAN_SYSTEM",
-    "TERM_OWNER",
-    "TERM_PREEMPT",
-    "TERM_PROCESSLIMIT",
-    "TERM_REMOVE_HUNG_JOB",
-    "TERM_REQUEUE_ADMIN",
-    "TERM_REQUEUE_OWNER",
-    "TERM_RUNLIMIT",
-    "TERM_SWAP",
-    "TERM_THREADLIMIT",
-    "TERM_UNKNOWN",
-    "TERM_WINDOW",
-    "TERM_ZOMBIE",
-];
-
 /// The expected job record structure output by `bjobs`.
 #[derive(Default, Deserialize)]
 struct JobRecord {
@@ -247,9 +210,8 @@ impl JobRecord {
     /// `TERM_MEMLIMIT`, if any.
     ///
     /// LSF reports a code followed by a description; only the code is kept.
-    /// A code missing from [`LSF_EXIT_REASONS`] is still returned, as LSF may
-    /// add codes. Text that does not start with a `TERM_` code is not a
-    /// termination reason, and is ignored.
+    /// Text that does not start with a `TERM_` code is not a termination
+    /// reason, and is ignored.
     fn exit_reason(&self) -> Option<&str> {
         let reason = self.exit_reason.trim();
         let end = reason
@@ -262,10 +224,6 @@ impl JobRecord {
                 debug!("ignoring LSF exit reason `{reason}` without a `TERM_` code");
             }
             return None;
-        }
-
-        if !LSF_EXIT_REASONS.contains(&code) {
-            debug!("LSF reported an unrecognized exit reason `{code}`");
         }
 
         Some(code)
@@ -515,17 +473,12 @@ impl Monitor {
         }
     }
 
-    /// Submits a new LSF job with the monitor by spawning `bsub`.
-    ///
-    /// Upon success, returns information about the submitted job.
-    async fn submit_job(
-        &self,
+    /// Builds the submission command without contacting LSF.
+    async fn build_bsub_command(
         config: &LsfApptainerBackendConfig,
         request: &ExecuteTaskRequest<'_>,
-        crankshaft_id: TaskId,
         command_path: &Path,
-    ) -> Result<SubmittedJob> {
-        let task_name = request.name.to_string();
+    ) -> Result<Command> {
         let mut command = Command::new("bsub");
 
         // Set the queue to use if specified in configuration
@@ -554,6 +507,7 @@ impl Monitor {
         // but we should not truncate the prefix
         let job_name = format!(
             "{prefix}{sep}{task_name}",
+            task_name = request.name,
             prefix = config.job_name_prefix.as_deref().unwrap_or(""),
             sep = if config.job_name_prefix.is_some() {
                 "-"
@@ -595,6 +549,21 @@ impl Monitor {
             ))
             .arg(command_path);
 
+        Ok(command)
+    }
+
+    /// Submits a new LSF job with the monitor by spawning `bsub`.
+    ///
+    /// Upon success, returns information about the submitted job.
+    async fn submit_job(
+        &self,
+        config: &LsfApptainerBackendConfig,
+        request: &ExecuteTaskRequest<'_>,
+        crankshaft_id: TaskId,
+        command_path: &Path,
+    ) -> Result<SubmittedJob> {
+        let task_name = request.name;
+        let mut command = Self::build_bsub_command(config, request, command_path).await?;
         trace!(
             "spawning `bsub` to queue task: `{command:?}`",
             command = command.as_std()
@@ -642,7 +611,7 @@ impl Monitor {
         record_job_id(
             request.context.events(),
             request.attempt_dir,
-            &task_name,
+            task_name,
             job_id,
         )
         .await;
@@ -652,7 +621,7 @@ impl Monitor {
         state.add_job(
             job_id,
             crankshaft_id,
-            &task_name,
+            task_name,
             request.context.events(),
             tx,
         );
@@ -1190,6 +1159,9 @@ fn exit_status_from_code(exit_code: u8) -> ExitStatus {
     status
 }
 
+#[cfg(all(test, unix))]
+mod command_tests;
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -1370,9 +1342,6 @@ mod tests {
         );
         for text in ["", "-", "job exited with code 1", "TERMINATED"] {
             assert_eq!(reason(text), None, "{text:?}");
-        }
-        for code in LSF_EXIT_REASONS {
-            assert_eq!(reason(code).as_deref(), Some(code));
         }
     }
 

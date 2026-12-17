@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-09
+
 ### Added
 
 * Added parsing of the WDL 1.4 postfix unwrap operator (`x!`) as `SyntaxKind::UnwrapExprNode` from
@@ -20,11 +22,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* Fixed symbolic module path parsing to lex paths as a single contiguous
+  `SyntaxKind::SymbolicModulePath` token via a dedicated `SymbolicModulePathToken` sub-lexer,
+  rejecting internal whitespace, comments, empty/trailing slashes, reserved keywords, and invalid
+  identifier characters per the WDL 1.4 specification
+  ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
+* Fixed `Lexer::morph` and `Lexer::consume_remainder` rewinding peeked lexers across mismatched
+  token types ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
 * Recovery of struct literal items has been improved
   ([#1425](https://github.com/stjude-rust-labs/sprocket/pull/1425)).
 
 ### Changed
 
+* Replaced `SyntaxKind::SymbolicModulePathNode` with a single `SyntaxKind::SymbolicModulePath` token
+  and added `Parser::morph_with` ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
 * Changed `SupportedVersion::default()` from `1.3` to `1.4`
   ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
 
