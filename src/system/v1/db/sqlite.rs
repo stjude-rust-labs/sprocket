@@ -760,7 +760,7 @@ impl Database for SqliteDatabase {
              where name = ?",
         )
         .bind(hosts)
-.bind(name)
+        .bind(name)
         .execute(&self.pool)
         .await?;
 

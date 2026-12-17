@@ -758,7 +758,10 @@ impl Monitor {
         let mut command = command
             .arg("-json") // JSON output
             .arg("-o") // output specified fields
-            .arg("jobid stat exit_code exit_reason max_mem avg_mem cpu_used ru_utime ru_stime exec_host")
+            .arg(
+                "jobid stat exit_code exit_reason max_mem avg_mem cpu_used ru_utime ru_stime \
+                 exec_host",
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
