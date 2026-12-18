@@ -17,6 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* Numeric operations on `Float` now check for resulting `NaN` and `+/-  infinity` values and treats
+  it as an overflow; such values cannot be represented in WDL. Additionally, division by zero is now
+  explicitly checked for `Float` ([#1542](https://github.com/stjude-rust-labs/sprocket/pull/1542)).
 * Strong file digests now use a 4 MiB buffer per file to prevent memory spikes when hashing large
   files ([#541](https://github.com/stjude-rust-labs/sprocket/issues/541)).
 * The LSF Apptainer backend's `TaskCompleted` event now reports exit codes 128 and 255 as those exit
