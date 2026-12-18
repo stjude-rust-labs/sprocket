@@ -17,6 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* Evaluating a task no longer panics when an optional `env` declaration (e.g. `env String? x`) has
+  no value; the environment variable is now left unset
+  ([#1547](https://github.com/stjude-rust-labs/sprocket/pull/1547)).
 * Numeric operations on `Float` now check for resulting `NaN` and `+/-  infinity` values and treats
   it as an overflow; such values cannot be represented in WDL. Additionally, division by zero is now
   explicitly checked for `Float` ([#1542](https://github.com/stjude-rust-labs/sprocket/pull/1542)).
