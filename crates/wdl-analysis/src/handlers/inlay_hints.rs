@@ -14,7 +14,9 @@ use lsp_types::Range;
 use lsp_types::TextEdit;
 use rowan::TextSize;
 use url::Url;
+use wdl_ast::AstNode;
 use wdl_ast::AstToken;
+use wdl_ast::v1::ScatterStatement;
 
 use crate::graph::DocumentGraph;
 use crate::handlers::common::ensure_analyzed;
@@ -37,6 +39,7 @@ fn position_in_range(pos: &Position, range: &Range) -> bool {
 /// - Enum definitions where the inner type was inferred rather than explicitly
 ///   specified.
 /// - Enum choices without explicit values, showing the inferred string value.
+/// - Scatter variables, showing the element type inferred from the iterable.
 ///
 /// Only returns hints that fall within the specified range.
 pub fn inlay_hints(
@@ -44,7 +47,7 @@ pub fn inlay_hints(
     uri: &Url,
     range: Range,
 ) -> Result<Option<Vec<InlayHint>>> {
-    let (_, _, lines, document) = ensure_analyzed(graph, uri)?;
+    let (_, root, lines, document) = ensure_analyzed(graph, uri)?;
 
     let mut hints = Vec::new();
 
@@ -141,6 +144,53 @@ pub fn inlay_hints(
                 data: None,
             });
         }
+    }
+
+    // Add hints for scatter variables
+    for statement in root.descendants().filter_map(ScatterStatement::cast) {
+        let variable = statement.variable();
+        let variable_end_pos = position(&lines, TextSize::try_from(variable.span().end())?)?;
+
+        // Skip if the variable name end is not within the requested range
+        if !position_in_range(&variable_end_pos, &range) {
+            continue;
+        }
+
+        // The variable is written outside the braces, but analysis introduces
+        // it into the scatter's own scope, so resolve it from inside that
+        // scope.
+        let Some(scope_span) = statement.braced_scope_span(false) else {
+            continue;
+        };
+
+        let Some(scope) = document.find_scope_by_position(scope_span.start()) else {
+            continue;
+        };
+
+        // `local` rather than `lookup`: the variable is inserted directly into
+        // the scatter scope, and looking through parent scopes would report an
+        // outer variable's type for a nested scatter that shadows its name.
+        let Some(name) = scope.local(variable.text()) else {
+            continue;
+        };
+
+        let ty = name.ty();
+        if matches!(ty, Type::Union) {
+            continue;
+        }
+
+        hints.push(InlayHint {
+            position: variable_end_pos,
+            label: InlayHintLabel::String(format!(": {ty}")),
+            kind: Some(InlayHintKind::TYPE),
+            // WDL has no syntax for annotating a scatter variable with its
+            // type, so this hint is display-only.
+            text_edits: None,
+            tooltip: None,
+            padding_left: None,
+            padding_right: None,
+            data: None,
+        });
     }
 
     Ok(Some(hints))

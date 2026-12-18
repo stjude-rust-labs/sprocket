@@ -66,12 +66,12 @@ use crate::EvaluationHttpClient;
 use crate::EvaluationPath;
 use crate::NoneValue;
 use crate::Object;
-use crate::SYSTEM;
 use crate::Value;
 use crate::backend::ExecuteTaskRequest;
 use crate::convert_unit_string;
 use crate::diagnostics::unknown_enum_choice;
 use crate::path::is_supported_url;
+use crate::system;
 use crate::tree::SyntaxNode;
 use crate::v1::DEFAULT_TASK_REQUIREMENT_MAX_RETRIES;
 use crate::v1::ExprEvaluator;
@@ -1657,7 +1657,7 @@ impl LocalBackendConfig {
                 bail!("local backend configuration value `cpu` cannot be zero");
             }
 
-            let total = SYSTEM.cpus().len() as u64;
+            let total = system()?.cpus().len() as u64;
             if cpu > total {
                 bail!(
                     "local backend configuration value `cpu` cannot exceed the virtual CPUs \
@@ -1675,7 +1675,7 @@ impl LocalBackendConfig {
                 bail!("local backend configuration value `memory` cannot be zero");
             }
 
-            let total = SYSTEM.total_memory();
+            let total = system()?.total_memory();
             if memory > total {
                 bail!(
                     "local backend configuration value `memory` cannot exceed the total memory of \
