@@ -12,7 +12,7 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
-* The `UnusedImport` rule now fires for `import {} from "foo.wdl"`.
+* The `UnusedImport` rule now flags empty member lists (e.g., `import {} from "foo.wdl"`) ([#1504](https://github.com/stjude-rust-labs/sprocket/pull/1504)).
 
 ## 0.35.0 - 2026-12-09
 
