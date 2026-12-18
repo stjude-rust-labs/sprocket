@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.22.1 - 2026-12-18
+
 ### Added
 
 * Added `EngineEvent::TaskHosts`, sent by the LSF and Slurm backends with the host(s) running an

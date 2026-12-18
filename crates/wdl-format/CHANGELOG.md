@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.24.0 - 2026-12-18
+
 ### Added
 
 * `sprocket format` now removes `input:` from call statements in WDL 1.2+ when
