@@ -456,10 +456,8 @@ jobs:
 
   # GitHub accepts skipped checks for merging, so this job decides which
   # skips are allowed. It is the only check from this workflow that main's
-  # ruleset requires. It keeps an older check name so PRs opened before this
-  # workflow landed still report it.
+  # ruleset requires.
   full-ci:
-    name: workspace-lints-enabled
     if: always()
     needs:
       - spelling
