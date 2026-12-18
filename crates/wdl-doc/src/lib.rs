@@ -155,11 +155,14 @@ pub fn build_stylesheet(theme_dir: &Path) -> DocResult<()> {
 
 /// Build the search index using [Pagefind](https://pagefind.app).
 pub fn build_search_index(dist_dir: &Path) -> DocResult<()> {
+    // Keep in sync with `install-pagefind/action.yaml`
+    const PAGEFIND_VERSION: &str = "pagefind@1.6.0";
+
     debug!("creating search index");
 
     let dist_dir = absolute(dist_dir)?;
     let mut command = Command::new(npx()?);
-    command.arg("pagefind@1.6.0").arg("--site").arg(dist_dir);
+    command.arg(PAGEFIND_VERSION).arg("--site").arg(dist_dir);
     run_with_logging(&mut command).map_err(NpmError::SearchIndex)?;
 
     Ok(())

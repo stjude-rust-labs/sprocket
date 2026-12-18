@@ -232,31 +232,6 @@ pub fn format_command_section(
             warn!(
                 "command section with mixed indentation: making a best-effort formatting attempt"
             );
-            for child in children {
-                match child.element().kind() {
-                    SyntaxKind::CloseBrace => {
-                        stream.push_literal_in_place_of_token(
-                            child
-                                .element()
-                                .as_token()
-                                .expect("close brace should be token"),
-                            ">>>".to_string(),
-                        );
-                    }
-                    SyntaxKind::CloseHeredoc => {
-                        (&child).write(stream, config);
-                    }
-                    SyntaxKind::LiteralCommandText | SyntaxKind::PlaceholderNode => {
-                        (&child).write(stream, config);
-                    }
-                    _ => {
-                        unreachable!(
-                            "unexpected child in command section: {:?}",
-                            child.element().kind()
-                        );
-                    }
-                }
-            }
         }
         Some(parts) => {
             // Now we parse the stripped command section and format it.
@@ -309,22 +284,22 @@ pub fn format_command_section(
 
             stream.decrement_indent();
             stream.end_line();
+        }
+    }
 
-            for child in children {
-                match child.element().kind() {
-                    SyntaxKind::CloseBrace if config.upgrade_deprecations => {
-                        stream.push_literal_in_place_of_token(
-                            child
-                                .element()
-                                .as_token()
-                                .expect("close brace should be token"),
-                            ">>>".to_string(),
-                        );
-                    }
-                    _ => {
-                        (&child).write(stream, config);
-                    }
-                }
+    for child in children {
+        match child.element().kind() {
+            SyntaxKind::CloseBrace if config.upgrade_deprecations => {
+                stream.push_literal_in_place_of_token(
+                    child
+                        .element()
+                        .as_token()
+                        .expect("close brace should be token"),
+                    ">>>".to_string(),
+                );
+            }
+            _ => {
+                (&child).write(stream, config);
             }
         }
     }
