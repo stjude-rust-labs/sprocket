@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added `Analyzer::code_actions` for `#@ except` lint quick fixes
+  ([#1548](https://github.com/stjude-rust-labs/sprocket/pull/1548)).
+
 ### Changed
 
 * The `UnusedImport` rule now flags empty member lists (e.g., `import {} from "foo.wdl"`)
