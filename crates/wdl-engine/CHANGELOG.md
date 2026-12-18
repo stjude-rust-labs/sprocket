@@ -36,6 +36,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   code 1. It reports Slurm's out-of-memory marker (signal 125) as `SIGKILL`, and signal 127 or more
   as a normal exit, not a stopped process
   ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* Fixed placeholders swallowing runtime errors that are unrelated to a `None` value. Inside a
+  placeholder an operation that would error on a `None` operand, such as `opt!` or
+  `select_first([opt])` when `opt` is unset, evaluates to `None` instead, and every other runtime
+  error is reported rather than rendered as the empty string
+  ([#1534](https://github.com/stjude-rust-labs/sprocket/pull/1534)).
 
 ## 0.22.0 - 2026-12-09
 
