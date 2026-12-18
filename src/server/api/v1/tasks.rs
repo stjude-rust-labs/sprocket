@@ -20,7 +20,6 @@ use super::TaskStatus;
 use super::error::Error;
 use super::next_token;
 use crate::system::v1::db;
-use crate::system::v1::exec::svc::run_manager::commands;
 
 /// Query parameters for listing tasks.
 #[derive(Debug, Clone, Serialize, Deserialize, IntoParams, ToSchema)]
@@ -242,12 +241,6 @@ pub struct RunTaskCountsResponse {
     pub total: i64,
 }
 
-impl From<commands::RunTaskCountsResponse> for RunTaskCountsResponse {
-    fn from(response: commands::RunTaskCountsResponse) -> Self {
-        response.counts.into()
-    }
-}
-
 impl From<Vec<(TaskStatus, i64)>> for RunTaskCountsResponse {
     fn from(response: Vec<(TaskStatus, i64)>) -> Self {
         let mut counts = Self {
@@ -290,12 +283,6 @@ pub struct GetTaskResponse {
     /// The task.
     #[serde(flatten)]
     pub task: Task,
-}
-
-impl From<commands::GetTaskResponse> for GetTaskResponse {
-    fn from(response: commands::GetTaskResponse) -> Self {
-        response.task.into()
-    }
 }
 
 impl From<db::Task> for GetTaskResponse {
@@ -625,9 +612,7 @@ mod tests {
     #[test]
     fn task_response_conversions_preserve_fields() {
         let db_task = db_task();
-        let response = GetTaskResponse::from(commands::GetTaskResponse {
-            task: db_task.clone(),
-        });
+        let response = GetTaskResponse::from(db_task.clone());
 
         assert_eq!(response.task.name, db_task.name);
         assert_eq!(response.task.run_uuid, db_task.run_uuid);

@@ -167,12 +167,6 @@ pub struct RunResponse {
     pub run: Run,
 }
 
-impl From<commands::RunResponse> for RunResponse {
-    fn from(response: commands::RunResponse) -> Self {
-        response.run.into()
-    }
-}
-
 impl From<db::Run> for RunResponse {
     fn from(run: db::Run) -> Self {
         Self { run: run.into() }
@@ -210,12 +204,6 @@ impl From<commands::CancelRunResponse> for CancelRunResponse {
 pub struct RunOutputsResponse {
     /// The run outputs as JSON.
     pub outputs: Option<Value>,
-}
-
-impl From<commands::RunOutputsResponse> for RunOutputsResponse {
-    fn from(response: commands::RunOutputsResponse) -> Self {
-        response.outputs.into()
-    }
 }
 
 impl From<Option<Value>> for RunOutputsResponse {
@@ -461,9 +449,7 @@ mod tests {
     #[test]
     fn run_response_conversions_preserve_fields() {
         let db_run = db_run();
-        let response = RunResponse::from(commands::RunResponse {
-            run: db_run.clone(),
-        });
+        let response = RunResponse::from(db_run.clone());
 
         assert_eq!(response.run.uuid, db_run.uuid);
         assert_eq!(response.run.session_uuid, db_run.session_uuid);
@@ -486,9 +472,7 @@ mod tests {
         let cancel = CancelRunResponse::from(commands::CancelRunResponse { id: Uuid::nil() });
         assert_eq!(cancel.uuid, Uuid::nil());
 
-        let outputs = RunOutputsResponse::from(commands::RunOutputsResponse {
-            outputs: Some(serde_json::json!({ "answer": 42 })),
-        });
+        let outputs = RunOutputsResponse::from(Some(serde_json::json!({ "answer": 42 })));
         assert_eq!(outputs.outputs, Some(serde_json::json!({ "answer": 42 })));
     }
 }
