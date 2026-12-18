@@ -448,7 +448,7 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
             // Bump the placeholder count while evaluating the placeholder
             self.placeholders += 1;
-            let none_would_cause_error = std::mem::replace(&mut self.none_would_cause_error, false);
+            let none_would_cause_error = std::mem::take(&mut self.none_would_cause_error);
             let result = imp(self, placeholder, buffer).await;
             self.placeholders -= 1;
 
@@ -462,11 +462,9 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 result => result,
             };
 
-            self.none_would_cause_error = if self.placeholders == 0 {
-                false
-            } else {
-                self.none_would_cause_error | none_would_cause_error
-            };
+            // Each placeholder is evaluated with its own flag; restore the
+            // flag of the enclosing placeholder
+            self.none_would_cause_error = none_would_cause_error;
             result
         }
         .boxed()
@@ -1508,9 +1506,8 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
             if matches!(op, NumericOperator::Division | NumericOperator::Modulo)
                 && match &right {
                     Value::Primitive(PrimitiveValue::Integer(0)) => true,
-                    Value::Primitive(PrimitiveValue::Float(v)) => {
-                        *v == 0.0 && op == NumericOperator::Modulo
-                    }
+                    // Also matches negative zero
+                    Value::Primitive(PrimitiveValue::Float(v)) => *v == 0.0,
                     _ => false,
                 }
             {
@@ -1577,6 +1574,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 if count <= MAX_PARAMETERS {
                     match f.bind(self.context.version(), types) {
                         Ok(binding) => {
+                            // `select_first` is currently the only WDL
+                            // function that raises an error due to being
+                            // passed `None` values, so it is treated as
+                            // evaluating to `None` in placeholders
                             if self.placeholders > 0
                                 && target.text() == "select_first"
                                 && arguments.len() == 1
@@ -2701,7 +2702,10 @@ pub(crate) mod tests {
                     "attempt to divide by zero",
                 ),
                 (r#""~{opt / 0}""#, "attempt to divide by zero"),
+                (r#""~{opt / 0.0}""#, "attempt to divide by zero"),
+                (r#""~{opt / -0.0}""#, "attempt to divide by zero"),
                 (r#""~{opt % 0}""#, "attempt to divide by zero"),
+                (r#""~{opt % 0.0}""#, "attempt to divide by zero"),
                 (
                     r#""~{length([opt, 5]) + a[10]}""#,
                     "array index 10 is out of range",
@@ -2750,6 +2754,14 @@ pub(crate) mod tests {
                 (r#""~{aopt[a[10]]}""#, "array index 10 is out of range"),
                 (r#""~{aopt[1 / 0]}""#, "attempt to divide by zero"),
                 (r#""~{"~{opt}x" + 1 / 0}""#, "attempt to divide by zero"),
+                (
+                    r#""~{"~{a[10]}" + select_first([opt])}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{(if defined(select_first([opt])) then "a" else "b") + "~{a[10]}"}""#,
+                    "array index 10 is out of range",
+                ),
             ] {
                 let diagnostic = match eval_v1_expr(&env, version, source).await {
                     Ok(_) => panic!("{source} should fail on WDL {version}"),
@@ -2783,8 +2795,8 @@ pub(crate) mod tests {
                 r#""~{if true then select_first([opt]) else 0}""#,
                 r#""~{sopt + select_first([opt, 5])}""#,
                 r#""~{"~{select_first([opt])}"}""#,
-                r#""~{defined("~{select_first([opt])}")}""#,
                 r#""~{default="d" select_first([opt])}""#,
+                r#""~{(if defined(select_first([opt])) then "a" else "b") + "~{5}"}""#,
                 r#""~{opt + 5}""#,
                 r#""~{opt - 5}""#,
                 r#""~{opt * 5}""#,
@@ -2830,6 +2842,9 @@ pub(crate) mod tests {
                 (r#""~{select_first([opt, 5])}""#, "5"),
                 (r#""~{sep="," select_all([opt, 5])}""#, "5"),
                 (r#""~{select_first([opt])} ~{5}""#, " 5"),
+                (r#""~{defined("~{select_first([opt])}")}""#, "true"),
+                (r#""~{"~{select_first([opt])}" + "bar"}""#, "bar"),
+                (r#""a~{"~{select_first([opt])}b"}c""#, "abc"),
             ] {
                 let value = eval_v1_expr(&env, version, source)
                     .await
@@ -2871,6 +2886,11 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(value.unwrap_string().as_str(), "xy");
+
+        let value = eval_v1_expr(&env, V1::Four, r#""~{"~{"foo" + sopt!}" + "bar"}""#)
+            .await
+            .unwrap();
+        assert_eq!(value.unwrap_string().as_str(), "bar");
     }
 
     #[tokio::test]
