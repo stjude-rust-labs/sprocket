@@ -22,6 +22,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   condition and message placeholders instead of just the keyword
   ([#1480](https://github.com/stjude-rust-labs/sprocket/pull/1480)).
 
+### Fixed
+
+* Requests doing symbol lookup (e.g., `textDocument/definition`, `textDocument/rename`, etc.) will
+  no longer consider unrelated identifiers (e.g., `requirements` section keys)
+  ([#1443](https://github.com/stjude-rust-labs/sprocket/pull/1443)).
+
 ## 0.25.3 - 2026-12-09
 
 ### Added
