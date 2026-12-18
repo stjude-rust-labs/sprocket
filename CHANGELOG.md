@@ -22,7 +22,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Changed
 
-* The `UnusedImport` rule now flags empty member lists (e.g., `import {} from "foo.wdl"`) ([#1504](https://github.com/stjude-rust-labs/sprocket/pull/1504)).
+* The `UnusedImport` rule now flags empty member lists (e.g., `import {} from "foo.wdl"`)
+  ([#1504](https://github.com/stjude-rust-labs/sprocket/pull/1504)).
 
 ### Fixed
 
