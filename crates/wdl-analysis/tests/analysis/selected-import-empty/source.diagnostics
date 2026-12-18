@@ -1,0 +1,7 @@
+warning[UnusedImport]: import selects no members
+  ┌─ tests/analysis/selected-import-empty/source.wdl:3:8
+  │
+3 │ import {} from "lib.wdl"
+  │        ^^
+  │
+  = fix: select at least one member or remove the import
