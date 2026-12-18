@@ -265,7 +265,6 @@ fn resolve_by_context(
         | SyntaxKind::LiteralHintsItemNode
         | SyntaxKind::LiteralObjectItemNode
         | SyntaxKind::CallExprNode
-        | SyntaxKind::SymbolicModulePath
         | SyntaxKind::PlaceholderSepOptionNode
         | SyntaxKind::PlaceholderDefaultOptionNode => Ok(None),
 
