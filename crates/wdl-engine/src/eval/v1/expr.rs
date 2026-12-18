@@ -1408,11 +1408,18 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
             span: Span,
             rhs_span: Span,
         ) -> Result<f64, Diagnostic> {
-            Ok(match op {
+            let result = match op {
                 NumericOperator::Addition => left + right,
                 NumericOperator::Subtraction => left - right,
                 NumericOperator::Multiplication => left * right,
-                NumericOperator::Division => left / right,
+                NumericOperator::Division => {
+                    // Also matches negative zero
+                    if right == 0.0 {
+                        return Err(division_by_zero(span, rhs_span));
+                    }
+
+                    left / right
+                }
                 NumericOperator::Modulo => {
                     // Also matches negative zero
                     if right == 0.0 {
@@ -1424,7 +1431,16 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                     left % right
                 }
                 NumericOperator::Exponentiation => left.pow(right),
-            })
+            };
+
+            // If the operation resulted in NaN or +/- infinity, then treat it
+            // like an numerical overflow; WDL has no way of representing these
+            // values
+            if result.is_nan() || result.is_infinite() {
+                return Err(numeric_overflow(span));
+            }
+
+            Ok(result)
         }
 
         let left = self.evaluate_expr(lhs).await?;
@@ -3746,6 +3762,18 @@ pub(crate) mod tests {
             "evaluation of arithmetic expression resulted in overflow"
         );
 
+        let diagnostic = eval_v1_expr(
+            &env,
+            V1::Zero,
+            &format!(r#"{max:?} + {max:?}"#, max = f64::MAX),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
+
         let value = eval_v1_expr(&env, V1::Zero, r#""foo" + 1234"#)
             .await
             .unwrap();
@@ -3827,6 +3855,18 @@ pub(crate) mod tests {
             diagnostic.message(),
             "evaluation of arithmetic expression resulted in overflow"
         );
+
+        let diagnostic = eval_v1_expr(
+            &env,
+            V1::Zero,
+            &format!(r#"{min:?} - {max:?}"#, min = f64::MIN, max = f64::MAX),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
     }
 
     #[tokio::test]
@@ -3859,6 +3899,14 @@ pub(crate) mod tests {
             diagnostic.message(),
             "evaluation of arithmetic expression resulted in overflow"
         );
+
+        let diagnostic = eval_v1_expr(&env, V1::Zero, &format!(r#"{max:?} * 2"#, max = f64::MAX))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
     }
 
     #[tokio::test]
@@ -3885,9 +3933,26 @@ pub(crate) mod tests {
         let diagnostic = eval_v1_expr(&env, V1::Zero, r#"10 / 0"#).await.unwrap_err();
         assert_eq!(diagnostic.message(), "attempt to divide by zero");
 
+        let diagnostic = eval_v1_expr(&env, V1::Zero, r#"10.0 / 0.0"#)
+            .await
+            .unwrap_err();
+        assert_eq!(diagnostic.message(), "attempt to divide by zero");
+
         let diagnostic = eval_v1_expr(&env, V1::Zero, &format!(r#"{min} / -1"#, min = i64::MIN))
             .await
             .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
+
+        let diagnostic = eval_v1_expr(
+            &env,
+            V1::Zero,
+            &format!(r#"{max:?} / ( 1 / {max:?})"#, max = f64::MAX),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             diagnostic.message(),
             "evaluation of arithmetic expression resulted in overflow"
@@ -3972,6 +4037,14 @@ pub(crate) mod tests {
         approx::assert_relative_eq!(value.unwrap_float(), 625.0);
 
         let diagnostic = eval_v1_expr(&env, V1::Two, &format!(r#"{max} ** 2"#, max = i64::MAX))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
+
+        let diagnostic = eval_v1_expr(&env, V1::Two, &format!(r#"{max:?} ** 2"#, max = f64::MAX))
             .await
             .unwrap_err();
         assert_eq!(
