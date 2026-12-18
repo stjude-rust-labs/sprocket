@@ -36,6 +36,7 @@ use lsp_types::SemanticTokensResult;
 use lsp_types::SignatureHelp;
 use lsp_types::SymbolInformation;
 use lsp_types::WorkspaceEdit;
+use lsp_types::request::GotoTypeDefinitionResponse;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 use petgraph::Direction;
@@ -55,7 +56,7 @@ use wdl_ast::Node;
 use wdl_ast::Severity;
 use wdl_ast::v1::ImportSource;
 use wdl_format::Formatter;
-use wdl_format::element::node::AstNodeFormatExt as _;
+use wdl_format::element::AstElementFormatExt as _;
 use wdl_modules::lockfile::ResolvedSource;
 use wdl_modules::module::Module;
 use wdl_modules::module::ModuleId;
@@ -177,9 +178,11 @@ pub enum Request<Context> {
     /// A request to get all outgoing calls from a symbol.
     OutgoingCalls(OutgoingCallsRequest<Context>),
     /// A request to get signature help.
-    SignatureHelp(SignatureHelpRequest),
+    SignatureHelp(SignatureHelpRequest<Context>),
     /// A request to get inlay hints for a document.
     InlayHints(InlayHintsRequest<Context>),
+    /// A request to goto the type definition of a symbol.
+    TypeDefinition(TypeDefinitionRequest<Context>),
     /// Replace the current validator.
     SwapValidator(SwapValidatorRequest),
 }
@@ -471,7 +474,7 @@ pub struct OutgoingCallsRequest<Context> {
 }
 
 /// Represents a request for signature help.
-pub struct SignatureHelpRequest {
+pub struct SignatureHelpRequest<Context> {
     /// The document where the request was initiated.
     pub document: Url,
     /// The position of the cursor in the document.
@@ -480,6 +483,8 @@ pub struct SignatureHelpRequest {
     pub encoding: SourcePositionEncoding,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<SignatureHelp>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
 }
 
 /// Represents a request for inlay hints.
@@ -490,6 +495,21 @@ pub struct InlayHintsRequest<Context> {
     pub range: lsp_types::Range,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<Vec<InlayHint>>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
+}
+
+/// Represents a request to find the type definition of a symbol at a given
+/// position.
+pub struct TypeDefinitionRequest<Context> {
+    /// The document to search for the symbol definition.
+    pub document: Url,
+    /// The position of the symbol in the document.
+    pub position: SourcePosition,
+    /// The encoding used for the position.
+    pub encoding: SourcePositionEncoding,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<GotoTypeDefinitionResponse>>,
     /// The context to provide to the progress callback.
     pub context: Context,
 }
@@ -943,7 +963,9 @@ where
                                 .into_v1()
                                 .and_then(|ast| {
                                     let formatter = Formatter::new(*self.config.format());
-                                    let element = Node::Ast(ast).into_format_element();
+                                    let element = Node::Ast(ast)
+                                        .into_format_element(self.config.fallback_version())
+                                        .ok()?;
 
                                     formatter
                                         .format(&element)
@@ -1403,6 +1425,7 @@ where
                     position,
                     encoding,
                     completed,
+                    context,
                 }) => {
                     let start = Instant::now();
                     debug!(
@@ -1411,7 +1434,7 @@ where
                         char = position.character
                     );
 
-                    if !self.ensure_parsed(&document) {
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
                         completed.send(None).ok();
                         continue;
                     }
@@ -1456,6 +1479,45 @@ where
                         }
                         Err(err) => {
                             error!("inlay hints request failed: {err:?}");
+                            completed.send(None).ok();
+                        }
+                    }
+                }
+                Request::TypeDefinition(TypeDefinitionRequest {
+                    document,
+                    position,
+                    encoding,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+                    debug!(
+                        "received request for type definition at {document}: {line}:{char}",
+                        line = position.line,
+                        char = position.character
+                    );
+
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::type_definition(&graph, &document, position, encoding) {
+                        Ok(result) => {
+                            debug!(
+                                "type definition request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+
+                            let location = result.map(GotoTypeDefinitionResponse::Scalar);
+                            completed.send(location).ok();
+                        }
+                        Err(err) => {
+                            error!(
+                                "error occurred while completing the type definition request: \
+                                 {err:?}"
+                            );
                             completed.send(None).ok();
                         }
                     }

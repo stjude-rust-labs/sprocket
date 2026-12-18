@@ -33,8 +33,8 @@ use wdl_ast::SyntaxKind;
 use wdl_format::Config as FormatConfig;
 use wdl_format::Formatter;
 use wdl_format::NewlineStyle;
+use wdl_format::element::AstElementFormatExt;
 use wdl_format::element::FormatElement;
-use wdl_format::element::node::AstNodeFormatExt;
 
 /// Normalizes a result.
 fn normalize(s: &str) -> String {
@@ -131,7 +131,9 @@ fn prepare_document(source: &str, path: &Path) -> Result<FormatElement, anyhow::
         );
     };
 
-    Ok(Node::Ast(document.ast().into_v1().unwrap()).into_format_element())
+    Ok(Node::Ast(document.ast().into_v1().unwrap())
+        .into_format_element(None)
+        .expect("parsed document has a supported version"))
 }
 
 /// Counts the nodes of each kind in a document.

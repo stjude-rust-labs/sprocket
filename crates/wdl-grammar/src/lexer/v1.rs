@@ -315,13 +315,13 @@ impl ParserToken<'_> for SymbolicModulePathToken {
 /// As WDL supports string interpolation and context-sensitive constructs,
 /// sub-lexers are used when certain tokens are encountered:
 ///
-/// | Token                                                                      | Sub-lexer token           |
-/// | -------------------------------------------------------------------------- | ------------------------- |
-/// | [SingleQuote][Token::SingleQuote]                                          | [SQStringToken]           |
-/// | [DoubleQuote][Token::DoubleQuote]                                          | [DQStringToken]           |
-/// | [OpenHeredoc][Token::OpenHeredoc]                                          | [HeredocToken]            |
-/// | [CommandKeyword][Token::CommandKeyword] ~> [OpenBrace][Token::OpenBrace]   | [BraceCommandToken]       |
-/// | [ImportKeyword][Token::ImportKeyword] / [FromKeyword][Token::FromKeyword]  | [SymbolicModulePathToken] |
+/// | Token                                                                     | Sub-lexer token           |
+/// | ------------------------------------------------------------------------- | ------------------------- |
+/// | [SingleQuote][Token::SingleQuote]                                         | [SQStringToken]           |
+/// | [DoubleQuote][Token::DoubleQuote]                                         | [DQStringToken]           |
+/// | [OpenHeredoc][Token::OpenHeredoc]                                         | [HeredocToken]            |
+/// | [CommandKeyword][Token::CommandKeyword] ~> [OpenBrace][Token::OpenBrace]  | [BraceCommandToken]       |
+/// | [ImportKeyword][Token::ImportKeyword] / [FromKeyword][Token::FromKeyword] | [SymbolicModulePathToken] |
 ///
 /// After the start token is encountered, the [morph][super::Lexer::morph]
 /// method is used to morph the current lexer into a sub-lexer.

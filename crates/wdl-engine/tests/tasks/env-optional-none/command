@@ -1,0 +1,1 @@
+echo "x=${x-UNSET} y=${y-UNSET} z=${z-UNSET}"
