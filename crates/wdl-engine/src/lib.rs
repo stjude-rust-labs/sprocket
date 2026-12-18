@@ -98,12 +98,16 @@ fn convert_ast_type_v1<N: TreeNode>(
 }
 
 /// Cached information about the host system.
-static SYSTEM: LazyLock<System> = LazyLock::new(|| {
-    let mut system = System::new();
-    system.refresh_cpu_list(CpuRefreshKind::nothing());
-    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-    system
-});
+fn system() -> anyhow::Result<&'static System> {
+    static SYSTEM: LazyLock<Result<System, sysinfo::Error>> = LazyLock::new(|| {
+        let mut system = System::new()?;
+        system.refresh_cpu_list(CpuRefreshKind::nothing());
+        system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        Ok(system)
+    });
+
+    SYSTEM.as_ref().map_err(anyhow::Error::msg)
+}
 
 /// Represents either file or directory content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoPrimitive)]
