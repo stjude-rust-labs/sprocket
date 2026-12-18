@@ -2573,6 +2573,154 @@ mod byte_size {
     }
 }
 
+/// The kind of HPC scheduler queue being validated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchedulerQueueKind {
+    /// An LSF queue.
+    LsfQueue,
+    /// A Slurm partition.
+    SlurmPartition,
+}
+
+impl SchedulerQueueKind {
+    /// Gets the suffix of the configuration key for the queue kind (e.g.
+    /// `lsf_queue` for `default_lsf_queue`).
+    fn key_suffix(self) -> &'static str {
+        match self {
+            Self::LsfQueue => "lsf_queue",
+            Self::SlurmPartition => "slurm_partition",
+        }
+    }
+
+    /// Gets the context to attach to an error from spawning the validation
+    /// command.
+    fn context(self) -> &'static str {
+        match self {
+            Self::LsfQueue => "validating LSF queue",
+            Self::SlurmPartition => "validating Slurm partition",
+        }
+    }
+
+    /// Builds the command that validates the queue with the given name exists.
+    fn command(self, name: &str) -> Command {
+        match self {
+            Self::LsfQueue => {
+                let mut command = Command::new("bqueues");
+                command.arg(name);
+                command
+            }
+            Self::SlurmPartition => {
+                let mut command = Command::new("scontrol");
+                command.arg("show").arg("partition").arg(name);
+                command
+            }
+        }
+    }
+}
+
+/// Validates an HPC scheduler queue (an LSF queue or a Slurm partition).
+///
+/// The `role` is the role of the queue in the configuration (e.g. `default` or
+/// `gpu`).
+///
+/// This checks that the queue name is not empty, that any per-task limits are
+/// nonzero, and that the scheduler recognizes the queue.
+async fn validate_scheduler_queue(
+    kind: SchedulerQueueKind,
+    role: &str,
+    name: &str,
+    max_cpu_per_task: Option<u64>,
+    max_memory_per_task: Option<ByteSize>,
+) -> Result<()> {
+    let key = format!("{role}_{suffix}", suffix = kind.key_suffix());
+    ensure!(!name.is_empty(), "{key} name cannot be empty");
+    if let Some(max_cpu_per_task) = max_cpu_per_task {
+        ensure!(
+            max_cpu_per_task > 0,
+            "{key} `{name}` must allow at least 1 CPU to be provisioned"
+        );
+    }
+    if let Some(max_memory_per_task) = max_memory_per_task {
+        ensure!(
+            max_memory_per_task.as_u64() > 0,
+            "{key} `{name}` must allow at least some memory to be provisioned"
+        );
+    }
+
+    match tokio::time::timeout(
+        // 10 seconds is rather arbitrary; `bqueues` and `scontrol` ordinarily
+        // return extremely quickly, but we don't want things to run away on a
+        // misconfigured system
+        std::time::Duration::from_secs(10),
+        kind.command(name).output(),
+    )
+    .await
+    {
+        Ok(output) => {
+            let output = output.context(kind.context())?;
+            if !output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                match kind {
+                    SchedulerQueueKind::LsfQueue => {
+                        error!(%stdout, %stderr, queue = %name, "failed to validate {key}");
+                    }
+                    SchedulerQueueKind::SlurmPartition => {
+                        error!(%stdout, %stderr, partition = %name, "failed to validate {key}");
+                    }
+                }
+                Err(anyhow!("failed to validate {key} `{name}`"))
+            } else {
+                Ok(())
+            }
+        }
+        Err(_) => Err(anyhow!("timed out trying to validate {key} `{name}`")),
+    }
+}
+
+/// Selects the HPC scheduler queue (an LSF queue or a Slurm partition) for a
+/// task.
+///
+/// Specialized hardware requirements are prioritized over other
+/// characteristics, with FPGA taking precedence over GPU; short tasks are
+/// prioritized next. If a matching specialized queue is not configured, the
+/// next applicable queue is considered, falling back to the default queue.
+fn select_queue_for_task<'a, T>(
+    fpga: Option<&'a T>,
+    gpu: Option<&'a T>,
+    short_task: Option<&'a T>,
+    default: Option<&'a T>,
+    requirements: &Object,
+    hints: &Object,
+) -> Option<&'a T> {
+    let is_true = |object: &Object, key: &str| {
+        matches!(object.get(key).and_then(Value::as_boolean), Some(true))
+    };
+
+    // Specialized hardware gets priority.
+    if let Some(queue) = fpga
+        && is_true(requirements, wdl_ast::v1::TASK_REQUIREMENT_FPGA)
+    {
+        return Some(queue);
+    }
+
+    if let Some(queue) = gpu
+        && is_true(requirements, wdl_ast::v1::TASK_REQUIREMENT_GPU)
+    {
+        return Some(queue);
+    }
+
+    // Then short tasks.
+    if let Some(queue) = short_task
+        && is_true(hints, wdl_ast::v1::TASK_HINT_SHORT_TASK)
+    {
+        return Some(queue);
+    }
+
+    // Finally the default queue.
+    default
+}
+
 /// Configuration for an LSF queue.
 ///
 /// Each queue can optionally have per-task CPU and memory limits set so that
@@ -2599,44 +2747,14 @@ pub struct LsfQueueConfig {
 impl LsfQueueConfig {
     /// Validate that this LSF queue exists according to the local `bqueues`.
     pub async fn validate(&self, name: &str) -> Result<(), anyhow::Error> {
-        let queue = &self.name;
-        ensure!(!queue.is_empty(), "{name}_lsf_queue name cannot be empty");
-        if let Some(max_cpu_per_task) = self.max_cpu_per_task {
-            ensure!(
-                max_cpu_per_task > 0,
-                "{name}_lsf_queue `{queue}` must allow at least 1 CPU to be provisioned"
-            );
-        }
-        if let Some(max_memory_per_task) = self.max_memory_per_task {
-            ensure!(
-                max_memory_per_task.as_u64() > 0,
-                "{name}_lsf_queue `{queue}` must allow at least some memory to be provisioned"
-            );
-        }
-        match tokio::time::timeout(
-            // 10 seconds is rather arbitrary; `bqueues` ordinarily returns
-            // extremely quickly, but we don't want things to run away on a
-            // misconfigured system
-            std::time::Duration::from_secs(10),
-            Command::new("bqueues").arg(queue).output(),
+        validate_scheduler_queue(
+            SchedulerQueueKind::LsfQueue,
+            name,
+            &self.name,
+            self.max_cpu_per_task,
+            self.max_memory_per_task,
         )
         .await
-        {
-            Ok(output) => {
-                let output = output.context("validating LSF queue")?;
-                if !output.status.success() {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    error!(%stdout, %stderr, %queue, "failed to validate {name}_lsf_queue");
-                    Err(anyhow!("failed to validate {name}_lsf_queue `{queue}`"))
-                } else {
-                    Ok(())
-                }
-            }
-            Err(_) => Err(anyhow!(
-                "timed out trying to validate {name}_lsf_queue `{queue}`"
-            )),
-        }
     }
 }
 
@@ -2759,35 +2877,16 @@ impl LsfApptainerBackendConfig {
         requirements: &Object,
         hints: &Object,
     ) -> Option<&LsfQueueConfig> {
-        // Specialized hardware gets priority.
-        if let Some(queue) = self.fpga_lsf_queue.as_ref()
-            && let Some(true) = requirements
-                .get(wdl_ast::v1::TASK_REQUIREMENT_FPGA)
-                .and_then(Value::as_boolean)
-        {
-            return Some(queue);
-        }
-
-        if let Some(queue) = self.gpu_lsf_queue.as_ref()
-            && let Some(true) = requirements
-                .get(wdl_ast::v1::TASK_REQUIREMENT_GPU)
-                .and_then(Value::as_boolean)
-        {
-            return Some(queue);
-        }
-
-        // Then short tasks.
-        if let Some(queue) = self.short_task_lsf_queue.as_ref()
-            && let Some(true) = hints
-                .get(wdl_ast::v1::TASK_HINT_SHORT_TASK)
-                .and_then(Value::as_boolean)
-        {
-            return Some(queue);
-        }
-
-        // Finally the default queue. If this is `None`, `bsub` gets run without
-        // a queue argument and the cluster's default is used.
-        self.default_lsf_queue.as_ref()
+        // If no queue is selected, `bsub` gets run without a queue argument
+        // and the cluster's default is used.
+        select_queue_for_task(
+            self.fpga_lsf_queue.as_ref(),
+            self.gpu_lsf_queue.as_ref(),
+            self.short_task_lsf_queue.as_ref(),
+            self.default_lsf_queue.as_ref(),
+            requirements,
+            hints,
+        )
     }
 }
 
@@ -2819,54 +2918,14 @@ impl SlurmPartitionConfig {
     /// Validate that this Slurm partition exists according to the local
     /// `sinfo`.
     pub async fn validate(&self, name: &str) -> Result<(), anyhow::Error> {
-        let partition = &self.name;
-        ensure!(
-            !partition.is_empty(),
-            "{name}_slurm_partition name cannot be empty"
-        );
-        if let Some(max_cpu_per_task) = self.max_cpu_per_task {
-            ensure!(
-                max_cpu_per_task > 0,
-                "{name}_slurm_partition `{partition}` must allow at least 1 CPU to be provisioned"
-            );
-        }
-        if let Some(max_memory_per_task) = self.max_memory_per_task {
-            ensure!(
-                max_memory_per_task.as_u64() > 0,
-                "{name}_slurm_partition `{partition}` must allow at least some memory to be \
-                 provisioned"
-            );
-        }
-        match tokio::time::timeout(
-            // 10 seconds is rather arbitrary; `scontrol` ordinarily returns
-            // extremely quickly, but we don't want things to run away on a
-            // misconfigured system
-            std::time::Duration::from_secs(10),
-            Command::new("scontrol")
-                .arg("show")
-                .arg("partition")
-                .arg(partition)
-                .output(),
+        validate_scheduler_queue(
+            SchedulerQueueKind::SlurmPartition,
+            name,
+            &self.name,
+            self.max_cpu_per_task,
+            self.max_memory_per_task,
         )
         .await
-        {
-            Ok(output) => {
-                let output = output.context("validating Slurm partition")?;
-                if !output.status.success() {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    error!(%stdout, %stderr, %partition, "failed to validate {name}_slurm_partition");
-                    Err(anyhow!(
-                        "failed to validate {name}_slurm_partition `{partition}`"
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
-            Err(_) => Err(anyhow!(
-                "timed out trying to validate {name}_slurm_partition `{partition}`"
-            )),
-        }
     }
 }
 
@@ -2983,37 +3042,17 @@ impl SlurmApptainerBackendConfig {
         // `TaskExecutionConstraints`? Should this be there instead, or be
         // pulling values from that instead of directly from
         // `requirements` and `hints`?
-
-        // Specialized hardware gets priority.
-        if let Some(partition) = self.fpga_slurm_partition.as_ref()
-            && let Some(true) = requirements
-                .get(wdl_ast::v1::TASK_REQUIREMENT_FPGA)
-                .and_then(Value::as_boolean)
-        {
-            return Some(partition);
-        }
-
-        if let Some(partition) = self.gpu_slurm_partition.as_ref()
-            && let Some(true) = requirements
-                .get(wdl_ast::v1::TASK_REQUIREMENT_GPU)
-                .and_then(Value::as_boolean)
-        {
-            return Some(partition);
-        }
-
-        // Then short tasks.
-        if let Some(partition) = self.short_task_slurm_partition.as_ref()
-            && let Some(true) = hints
-                .get(wdl_ast::v1::TASK_HINT_SHORT_TASK)
-                .and_then(Value::as_boolean)
-        {
-            return Some(partition);
-        }
-
-        // Finally the default partition. If this is `None`, `sbatch` gets run
-        // without a partition argument and the cluster's default is
-        // used.
-        self.default_slurm_partition.as_ref()
+        //
+        // If no partition is selected, `sbatch` gets run without a partition
+        // argument and the cluster's default is used.
+        select_queue_for_task(
+            self.fpga_slurm_partition.as_ref(),
+            self.gpu_slurm_partition.as_ref(),
+            self.short_task_slurm_partition.as_ref(),
+            self.default_slurm_partition.as_ref(),
+            requirements,
+            hints,
+        )
     }
 }
 
@@ -4420,6 +4459,55 @@ type = 'lsf_apptainer'
         assert_eq!(
             toml_spanner::to_string(&args).unwrap(),
             "condition = 'cpu == 1 && hint.bar == \"foo\"'\nargs = []\n"
+        );
+    }
+
+    #[test]
+    fn queues_are_selected_by_task_priority() {
+        let object = |entries: &[(&str, bool)]| {
+            Object::new(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), (*value).into()))
+                    .collect(),
+            )
+        };
+        let select = |fpga, gpu, short, requirements: &[(&str, bool)], hints: &[(&str, bool)]| {
+            select_queue_for_task(
+                fpga,
+                gpu,
+                short,
+                Some(&"default"),
+                &object(requirements),
+                &object(hints),
+            )
+            .copied()
+        };
+        let all = [("fpga", true), ("gpu", true)];
+        let short = [("short_task", true)];
+
+        // FPGA takes precedence over GPU, which takes precedence over short
+        // tasks.
+        let (f, g, s) = (Some(&"fpga"), Some(&"gpu"), Some(&"short"));
+        assert_eq!(select(f, g, s, &all, &short), Some("fpga"));
+        assert_eq!(select(f, g, s, &[("gpu", true)], &short), Some("gpu"));
+        assert_eq!(select(f, g, s, &[], &short), Some("short"));
+        assert_eq!(select(f, g, s, &[], &[]), Some("default"));
+
+        // A `false` value does not select a specialized queue.
+        let none = [("fpga", false), ("gpu", false)];
+        assert_eq!(
+            select(f, g, s, &none, &[("short_task", false)]),
+            Some("default")
+        );
+
+        // An unconfigured specialized queue falls through to the next one.
+        assert_eq!(select(None, g, s, &all, &short), Some("gpu"));
+        assert_eq!(select(None, None, s, &all, &short), Some("short"));
+        assert_eq!(select(None, None, None, &all, &short), Some("default"));
+        assert_eq!(
+            select_queue_for_task::<&str>(None, None, None, None, &object(&all), &object(&short)),
+            None
         );
     }
 

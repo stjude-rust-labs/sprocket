@@ -11,6 +11,7 @@ use anyhow::Result;
 use anyhow::bail;
 use futures::future::BoxFuture;
 use indexmap::IndexMap;
+use tracing::warn;
 
 use crate::CancellationContext;
 use crate::ContentKind;
@@ -19,14 +20,18 @@ use crate::EvaluationPath;
 use crate::Events;
 use crate::GuestPath;
 use crate::ImageSource;
+use crate::ONE_GIBIBYTE;
 use crate::Object;
 use crate::TaskInputs;
 use crate::Value;
+use crate::config::Config;
+use crate::config::TaskResourceLimitBehavior;
 use crate::digest::DigestCalculator;
 use crate::http::Location;
 
 mod apptainer;
 mod docker;
+mod hpc;
 mod local;
 mod lsf_apptainer;
 pub(crate) mod manager;
@@ -90,6 +95,112 @@ async fn output_with_timeout(
             "`{program}` did not exit within {secs} seconds and was terminated",
             secs = timeout.as_secs()
         ),
+    }
+}
+
+/// The source of a CPU or memory limit applied to a task.
+///
+/// This determines how the limit is described in diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResourceLimitSource {
+    /// The limit is the amount of the resource available on the host.
+    Host,
+    /// The limit is the maximum the execution backend can provision.
+    Backend,
+}
+
+/// Enforces a CPU limit on a task's CPU requirement.
+///
+/// The `max_cpu_display` value is used to describe the limit in diagnostics;
+/// this allows integer limits to be displayed without loss of precision.
+///
+/// Returns the CPU requirement to use for the task: the original requirement
+/// if it does not exceed the limit, or the limit itself if the configured
+/// behavior is to try with the maximum.
+///
+/// Returns an error if the requirement exceeds the limit and the configured
+/// behavior is to deny the task.
+fn enforce_cpu_limit(
+    cpu: f64,
+    max_cpu: f64,
+    max_cpu_display: impl fmt::Display,
+    config: &Config,
+    source: ResourceLimitSource,
+) -> Result<f64> {
+    if cpu <= max_cpu || cpu.is_nan() || max_cpu.is_nan() {
+        return Ok(cpu);
+    }
+
+    let env_specific = if config.suppress_env_specific_output {
+        String::new()
+    } else {
+        match source {
+            ResourceLimitSource::Host => {
+                format!(", but the host only has {max_cpu_display} available")
+            }
+            ResourceLimitSource::Backend => {
+                format!(", but the execution backend has a maximum of {max_cpu_display}")
+            }
+        }
+    };
+
+    let s = if cpu == 1.0 { "" } else { "s" };
+    match config.task.cpu_limit_behavior {
+        TaskResourceLimitBehavior::TryWithMax => {
+            warn!("task requires at least {cpu} CPU{s}{env_specific}");
+            // Clamp the reported constraint to what's available
+            Ok(max_cpu)
+        }
+        TaskResourceLimitBehavior::Deny => {
+            bail!("task requires at least {cpu} CPU{s}{env_specific}");
+        }
+    }
+}
+
+/// Enforces a memory limit, in bytes, on a task's memory requirement, in
+/// bytes.
+///
+/// Returns the memory requirement to use for the task: the original
+/// requirement if it does not exceed the limit, or the limit itself if the
+/// configured behavior is to try with the maximum.
+///
+/// Returns an error if the requirement exceeds the limit and the configured
+/// behavior is to deny the task.
+fn enforce_memory_limit(
+    memory: u64,
+    max_memory: u64,
+    config: &Config,
+    source: ResourceLimitSource,
+) -> Result<u64> {
+    if memory <= max_memory {
+        return Ok(memory);
+    }
+
+    // Display memory in GiB, as it is the most common unit for memory
+    let env_specific = if config.suppress_env_specific_output {
+        String::new()
+    } else {
+        let max_memory = max_memory as f64 / ONE_GIBIBYTE;
+        match source {
+            ResourceLimitSource::Host => {
+                format!(", but the host only has {max_memory} GiB available")
+            }
+            ResourceLimitSource::Backend => {
+                format!(", but the execution backend has a maximum of {max_memory} GiB")
+            }
+        }
+    };
+
+    let memory_gib = memory as f64 / ONE_GIBIBYTE;
+    match config.task.memory_limit_behavior {
+        TaskResourceLimitBehavior::TryWithMax => {
+            warn!("task requires at least {memory_gib} GiB of memory{env_specific}");
+            // Clamp the reported constraint to what's available
+            Ok(max_memory)
+        }
+        TaskResourceLimitBehavior::Deny => {
+            bail!("task requires at least {memory_gib} GiB of memory{env_specific}");
+        }
     }
 }
 
@@ -485,6 +596,178 @@ pub(crate) mod tests {
         fn compile_regex(&self, pattern: &str) -> Result<regex::Regex, regex::Error> {
             regex::Regex::new(pattern)
         }
+    }
+
+    /// Creates a configuration with the given resource limit behavior.
+    fn limit_config(behavior: TaskResourceLimitBehavior, suppress: bool) -> Config {
+        let mut config = Config::default();
+        config.task.cpu_limit_behavior = behavior;
+        config.task.memory_limit_behavior = behavior;
+        config.suppress_env_specific_output = suppress;
+        config
+    }
+
+    #[test]
+    fn cpu_limits_at_or_below_the_maximum_are_unchanged() {
+        let config = limit_config(TaskResourceLimitBehavior::Deny, false);
+        for cpu in [1.0, 4.0] {
+            assert_eq!(
+                enforce_cpu_limit(cpu, 4.0, 4.0, &config, ResourceLimitSource::Host).unwrap(),
+                cpu
+            );
+        }
+    }
+
+    #[test]
+    fn cpu_limits_deny_with_the_limit_source() {
+        let config = limit_config(TaskResourceLimitBehavior::Deny, false);
+        let error = |cpu, source| {
+            enforce_cpu_limit(cpu, 0.5, 0.5, &config, source)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            error(1.0, ResourceLimitSource::Host),
+            "task requires at least 1 CPU, but the host only has 0.5 available"
+        );
+        assert_eq!(
+            error(2.5, ResourceLimitSource::Backend),
+            "task requires at least 2.5 CPUs, but the execution backend has a maximum of 0.5"
+        );
+
+        let config = limit_config(TaskResourceLimitBehavior::Deny, true);
+        assert_eq!(
+            enforce_cpu_limit(2.0, 1.0, 1.0, &config, ResourceLimitSource::Host)
+                .unwrap_err()
+                .to_string(),
+            "task requires at least 2 CPUs"
+        );
+    }
+
+    #[test]
+    fn cpu_limits_display_integer_maximums_exactly() {
+        let config = limit_config(TaskResourceLimitBehavior::Deny, false);
+        let max_cpu = (1u64 << 53) + 1;
+        assert_eq!(
+            enforce_cpu_limit(
+                2.0f64.powi(54),
+                max_cpu as f64,
+                max_cpu,
+                &config,
+                ResourceLimitSource::Backend
+            )
+            .unwrap_err()
+            .to_string(),
+            "task requires at least 18014398509481984 CPUs, but the execution backend has a \
+             maximum of 9007199254740993"
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn cpu_limits_clamp_to_the_maximum() {
+        let config = limit_config(TaskResourceLimitBehavior::TryWithMax, false);
+        assert_eq!(
+            enforce_cpu_limit(8.0, 2.0, 2u64, &config, ResourceLimitSource::Backend).unwrap(),
+            2.0
+        );
+        assert!(logs_contain(
+            "task requires at least 8 CPUs, but the execution backend has a maximum of 2"
+        ));
+    }
+
+    #[test]
+    fn memory_limits_at_or_below_the_maximum_are_unchanged() {
+        let config = limit_config(TaskResourceLimitBehavior::Deny, false);
+        for memory in [1, 1024] {
+            assert_eq!(
+                enforce_memory_limit(memory, 1024, &config, ResourceLimitSource::Host).unwrap(),
+                memory
+            );
+        }
+    }
+
+    #[test]
+    fn memory_limits_deny_with_the_limit_source() {
+        let gib = ONE_GIBIBYTE as u64;
+        let config = limit_config(TaskResourceLimitBehavior::Deny, false);
+        let error = |source| {
+            enforce_memory_limit(3 * gib, gib / 2, &config, source)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            error(ResourceLimitSource::Host),
+            "task requires at least 3 GiB of memory, but the host only has 0.5 GiB available"
+        );
+        assert_eq!(
+            error(ResourceLimitSource::Backend),
+            "task requires at least 3 GiB of memory, but the execution backend has a maximum of \
+             0.5 GiB"
+        );
+
+        let config = limit_config(TaskResourceLimitBehavior::Deny, true);
+        assert_eq!(
+            enforce_memory_limit(gib + 1, gib, &config, ResourceLimitSource::Host)
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "task requires at least {} GiB of memory",
+                (gib + 1) as f64 / ONE_GIBIBYTE
+            )
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn memory_limits_clamp_to_the_maximum() {
+        let gib = ONE_GIBIBYTE as u64;
+        let config = limit_config(TaskResourceLimitBehavior::TryWithMax, false);
+        assert_eq!(
+            enforce_memory_limit(4 * gib, 2 * gib, &config, ResourceLimitSource::Host).unwrap(),
+            2 * gib
+        );
+        assert!(logs_contain(
+            "task requires at least 4 GiB of memory, but the host only has 2 GiB available"
+        ));
+    }
+
+    #[tokio::test]
+    async fn local_constraints_deny_cpu_before_evaluating_memory() {
+        let mut config = limit_config(TaskResourceLimitBehavior::Deny, false);
+        config.backends = [(
+            "default".to_string(),
+            crate::config::LocalBackendConfig {
+                cpu: Some(1),
+                memory: Some("1 GiB".to_string()),
+            }
+            .into(),
+        )]
+        .into();
+        let backend = LocalBackend::new(std::sync::Arc::new(config)).unwrap();
+        let constraints = |cpu: f64, memory: &str| {
+            backend
+                .constraints(
+                    &TaskInputs::default(),
+                    &Object::new(
+                        [
+                            ("cpu".into(), cpu.into()),
+                            ("memory".into(), memory.to_string().into()),
+                        ]
+                        .into(),
+                    ),
+                    &Default::default(),
+                    &Object::empty(),
+                )
+                .unwrap_err()
+                .to_string()
+        };
+
+        assert_eq!(
+            constraints(2.0, "invalid"),
+            "task requires at least 2 CPUs, but the host only has 1 available"
+        );
+        assert!(constraints(1.0, "invalid").contains("invalid"));
     }
 
     #[test]

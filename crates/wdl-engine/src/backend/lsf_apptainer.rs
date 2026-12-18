@@ -4,7 +4,6 @@
 //! Apptainer to provide the appropriate container environment for the WDL
 //! command to execute.
 
-use std::collections::HashMap;
 use std::fmt;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt as _;
@@ -16,29 +15,17 @@ use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use bytesize::ByteSize;
-use crankshaft::events::Event as CrankshaftEvent;
-use crankshaft::events::TaskId;
 use crankshaft::events::TaskResourceUsage;
-use crankshaft::events::send_event;
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use nonempty::NonEmpty;
 use serde::Deserialize;
-use tokio::fs;
-use tokio::fs::File;
 use tokio::process::Command;
-use tokio::select;
-use tokio::sync::Semaphore;
-use tokio::sync::oneshot;
-use tokio::time::MissedTickBehavior;
-use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use tracing::error;
 use tracing::trace;
@@ -46,30 +33,28 @@ use tracing::warn;
 
 use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
+use super::hpc::BatchScheduler;
+use super::hpc::DEFAULT_MAX_CONCURRENCY;
+use super::hpc::DEFAULT_MONITOR_INTERVAL;
+use super::hpc::HpcApptainerBackend;
+use super::hpc::JobCompletion;
+use super::hpc::JobStateKind;
+use super::hpc::MonitorState;
+use super::hpc::TerminatedJob;
+use super::hpc::append_additional_args;
+use super::hpc::format_job_name;
 use super::output_with_timeout;
 use crate::ContainerImageOverrides;
-use crate::EvaluationPath;
-use crate::Events;
-use crate::ONE_GIBIBYTE;
 use crate::Object;
-use crate::PrimitiveValue;
 use crate::TaskInputs;
-use crate::backend::ApptainerRuntime;
 use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
-use crate::backend::apptainer::merge_hosts;
-use crate::backend::apptainer::record_hosts;
-use crate::backend::apptainer::record_job_id;
-use crate::backend::apptainer::report_termination_reason;
+use crate::config::ApptainerConfig;
+use crate::config::BackendConfig;
 use crate::config::Config;
 use crate::config::LsfApptainerBackendConfig;
-use crate::config::TaskResourceLimitBehavior;
-use crate::slow::warn_if_slow;
 use crate::v1::requirements;
-
-/// The name of the file where the Apptainer command invocation will be written.
-const APPTAINER_COMMAND_FILE_NAME: &str = "apptainer_command";
 
 /// The name of the file which stores the full command used to enqueue the task.
 const BSUB_COMMAND_FILE_NAME: &str = "bsub_command";
@@ -78,12 +63,6 @@ const BSUB_COMMAND_FILE_NAME: &str = "bsub_command";
 ///
 /// See <https://www.ibm.com/docs/en/spectrum-lsf/10.1.0?topic=o-j>.
 const LSF_JOB_NAME_MAX_LENGTH: usize = 4094;
-
-/// The default monitor interval, in seconds.
-const DEFAULT_MONITOR_INTERVAL: u64 = 30;
-
-/// The default maximum concurrency for `bsub` and `bkill` operations.
-const DEFAULT_MAX_CONCURRENCY: u32 = 10;
 
 /// The maximum number of jobs to request per `bjobs` invocation.
 const MAX_JOBS_PER_QUERY: usize = 1000;
@@ -111,15 +90,6 @@ fn truncate_job_name(name: &str) -> &str {
     &name[0..index]
 }
 
-/// Writes a `bsub_command` file with the given `bsub` command.
-async fn write_bsub_command_file(dir: &Path, command: &Command) -> Result<()> {
-    let path = dir.join(BSUB_COMMAND_FILE_NAME);
-    fs::write(&path, format!("{command:?}\n", command = command.as_std()))
-        .await
-        .with_context(|| format!("failed to write file `{path}`", path = path.display()))?;
-    Ok(())
-}
-
 /// Represents an LSF job state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum JobState {
@@ -139,6 +109,22 @@ impl JobState {
     /// Determines if the job is in a terminated state.
     fn terminated(&self) -> bool {
         matches!(self, Self::Done | Self::Exited)
+    }
+}
+
+impl JobStateKind for JobState {
+    const SCHEDULER_NAME: &'static str = "LSF";
+
+    fn pending() -> Self {
+        Self::Pending
+    }
+
+    fn is_running(self) -> bool {
+        self == Self::Running
+    }
+
+    fn is_terminated(self) -> bool {
+        self.terminated()
     }
 }
 
@@ -310,73 +296,8 @@ fn parse_lsf_seconds(value: &str) -> Option<u64> {
     (ms.is_finite() && ms >= 0.0).then_some(ms as u64)
 }
 
-/// Represents information about an LSF job.
-#[derive(Debug)]
-struct Job {
-    /// The Crankshaft identifier for the job.
-    crankshaft_id: TaskId,
-    /// The unique name of the task attempt the job runs.
-    name: String,
-    /// The last known state of the job.
-    state: JobState,
-    /// The events associated with the job.
-    events: Events,
-    /// The `exec_host` value LSF last reported for the job, so an unchanged
-    /// value is not parsed (or warned about) again.
-    exec_host: String,
-    /// Every execution host reported for the job, in first-seen order; empty
-    /// until reported.
-    ///
-    /// A requeued job keeps its job ID, so the hosts it ran on before a
-    /// requeue are kept, as one of them may be at fault.
-    hosts: Vec<String>,
-    /// The channel to notify of the completion of the job; provides the job's
-    /// exit code.
-    completed: oneshot::Sender<Result<u8>>,
-}
-
-/// State used by the LSF task monitor.
-#[derive(Default, Debug)]
-struct MonitorState {
-    /// The map of jobs being monitored.
-    ///
-    /// The key is the LSF job identifier.
-    jobs: HashMap<u64, Job>,
-}
-
-impl MonitorState {
-    /// Adds a new job to the monitor state.
-    fn add_job(
-        &mut self,
-        job_id: u64,
-        crankshaft_id: u64,
-        name: &str,
-        events: &Events,
-        completed: oneshot::Sender<Result<u8>>,
-    ) {
-        let prev = self.jobs.insert(
-            job_id,
-            Job {
-                crankshaft_id,
-                name: name.to_string(),
-                state: JobState::Pending,
-                events: events.clone(),
-                exec_host: String::new(),
-                hosts: Vec::new(),
-                completed,
-            },
-        );
-
-        if prev.is_some() {
-            warn!(
-                "encountered duplicate LSF job id `{job_id}`: tasks may not be monitored correctly"
-            );
-        }
-    }
-
+impl MonitorState<JobState> {
     /// Update the jobs based on the current job records.
-    ///
-    /// This is also responsible for sending "task started" events.
     fn update_jobs(&mut self, records: Vec<JobRecord>) {
         for record in records {
             let Ok(job_id) = record.job_id.parse() else {
@@ -387,145 +308,144 @@ impl MonitorState {
                 continue;
             };
 
-            let Some(job) = self.jobs.get_mut(&job_id) else {
+            if !self.contains_job(job_id) {
                 // Ignore unknown jobs
                 continue;
-            };
+            }
 
             if !record.error.is_empty() {
-                let job = self.jobs.remove(&job_id).unwrap();
-                let _ = job.completed.send(Err(anyhow!(
-                    "LSF job `{id}` encountered an error: {error}",
-                    id = record.job_id,
-                    error = record.error
-                )));
+                self.fail_job(
+                    job_id,
+                    anyhow!(
+                        "LSF job `{id}` encountered an error: {error}",
+                        id = record.job_id,
+                        error = record.error
+                    ),
+                );
                 continue;
             }
 
-            // Report the execution hosts when LSF first reports them, and again
-            // when a requeue adds a host; this must precede the removal of a
-            // terminated job below. Only a changed value is parsed, so an
-            // unrecognized entry is warned about once
-            if record.exec_host != job.exec_host {
-                job.exec_host = record.exec_host.clone();
-                let hosts = parse_lsf_exec_host(&record.exec_host);
-                if merge_hosts(&mut job.hosts, hosts) {
-                    record_hosts(&job.events, &job.name, job.hosts.clone());
-                }
-            }
+            // Report the execution hosts; this must precede the parsing of the
+            // job state and the transition of a terminated job below
+            self.observe_hosts(job_id, &record.exec_host, |hosts| {
+                Some(parse_lsf_exec_host(hosts))
+            });
 
             match record.state.parse::<JobState>() {
-                Ok(job_state) => {
-                    if job.state != job_state {
-                        // If the job state is now running, send the started
-                        // event
-                        if job_state == JobState::Running {
-                            send_event!(
-                                job.events.crankshaft(),
-                                CrankshaftEvent::TaskStarted {
-                                    id: job.crankshaft_id
-                                },
-                            );
-                        }
+                Ok(job_state) => self.transition(job_id, job_state, || {
+                    let exit_code = job_exit_code(job_state, &record.exit_code);
 
-                        if job_state.terminated() {
-                            // If the job was not already in a running state,
-                            // send the
-                            // started event now
-                            if job.state != JobState::Running {
-                                send_event!(
-                                    job.events.crankshaft(),
-                                    CrankshaftEvent::TaskStarted {
-                                        id: job.crankshaft_id
-                                    },
-                                );
-                            }
+                    debug!(
+                        "LSF job `{job_id}` has exited with code `{exit_code}`: average memory \
+                         `{avg_mem}`, maximum memory `{max_mem}`,  CPU used `{cpu_used}`, user \
+                         CPU time `{user_cpu_time}`, system CPU time `{system_cpu_time}`",
+                        job_id = record.job_id,
+                        avg_mem = record.avg_memory,
+                        max_mem = record.max_memory,
+                        cpu_used = record.cpu_used,
+                        user_cpu_time = record.user_cpu_time,
+                        system_cpu_time = record.system_cpu_time
+                    );
 
-                            let exit_code = job_exit_code(job_state, &record.exit_code);
-
-                            debug!(
-                                "LSF job `{job_id}` has exited with code `{exit_code}`: average \
-                                 memory `{avg_mem}`, maximum memory `{max_mem}`,  CPU used \
-                                 `{cpu_used}`, user CPU time `{user_cpu_time}`, system CPU time \
-                                 `{system_cpu_time}`",
-                                job_id = record.job_id,
-                                avg_mem = record.avg_memory,
-                                max_mem = record.max_memory,
-                                cpu_used = record.cpu_used,
-                                user_cpu_time = record.user_cpu_time,
-                                system_cpu_time = record.system_cpu_time
-                            );
-
-                            let job = self.jobs.remove(&job_id).unwrap();
-
-                            // Report the utilization measured by LSF for the
-                            // attempt; this occurs for any termination —
-                            // successful, failed, or canceled alike.
-                            let usage = record.utilization();
-                            if !usage.is_empty() {
-                                send_event!(
-                                    job.events.crankshaft(),
-                                    CrankshaftEvent::TaskResourceUsage {
-                                        id: job.crankshaft_id,
-                                        usage,
-                                    },
-                                );
-                            }
-
-                            if let Some(reason) = record.exit_reason() {
-                                report_termination_reason(&job.events, &job.name, reason);
-                            }
-
-                            let _ = job.completed.send(Ok(exit_code));
-                            continue;
-                        } else {
-                            debug!("LSF job `{job_id}` is now in the `{job_state}` state");
-                        }
-
-                        job.state = job_state;
+                    TerminatedJob {
+                        completion: JobCompletion {
+                            code: exit_code,
+                            status: exit_status_from_code(exit_code),
+                        },
+                        usage: record.utilization(),
+                        termination_reason: record.exit_reason().map(str::to_string),
                     }
-                }
-                Err(e) => {
-                    let job = self.jobs.remove(&job_id).unwrap();
-                    let _ = job.completed.send(Err(e));
-                }
+                }),
+                Err(e) => self.fail_job(job_id, e),
             }
         }
     }
 }
 
-/// Represents a submitted LSF job.
-#[derive(Debug)]
-struct SubmittedJob {
-    /// The identifier for the LSF job.
-    id: u64,
-    /// The receiver for when the job completes.
-    completed: oneshot::Receiver<Result<u8>>,
-}
-
-/// The monitor is responsible for periodically querying LSF for job state and
-/// sending task events.
-#[derive(Debug, Clone)]
-struct Monitor {
-    /// The state of the monitor.
-    state: Arc<Mutex<MonitorState>>,
-    /// A sender for notifying that the monitor has been dropped.
-    _drop: Arc<oneshot::Sender<()>>,
-}
-
-impl Monitor {
-    /// Constructs a new LSF monitor using the given update interval.
-    fn new(interval: Duration) -> Self {
-        let (tx, rx) = oneshot::channel();
-        let state = Arc::new(Mutex::new(MonitorState::default()));
-        tokio::spawn(Self::monitor(state.clone(), interval, rx));
-
-        Self {
-            state,
-            _drop: Arc::new(tx),
+/// Handles the result of querying job status with `bjobs`.
+fn handle_query_result(state: &Mutex<MonitorState<JobState>>, result: Result<Vec<JobRecord>>) {
+    match result {
+        Ok(records) => state
+            .lock()
+            .expect("failed to lock state")
+            .update_jobs(records),
+        Err(error) => {
+            error!("failed to query job status using `bjobs`: {error:#}");
         }
     }
+}
 
+/// Queries the given jobs in chunks of at most `chunk_size` jobs using `read`,
+/// updating the monitor state with the result of each chunk.
+///
+/// A failed chunk is logged and does not prevent later chunks from being
+/// queried.
+async fn poll_job_chunks<F, Fut>(
+    state: &Mutex<MonitorState<JobState>>,
+    job_ids: &[u64],
+    chunk_size: usize,
+    mut read: F,
+) where
+    F: FnMut(Vec<u64>) -> Fut,
+    Fut: Future<Output = Result<Vec<JobRecord>>>,
+{
+    for ids in job_ids.chunks(chunk_size) {
+        handle_query_result(state, read(ids.to_vec()).await);
+    }
+}
+
+/// Reads the current job records using `bjobs`.
+async fn read_job_records(jobs: Vec<u64>) -> Result<Vec<JobRecord>> {
+    /// The expected output of `bjobs`.
+    #[derive(Deserialize)]
+    struct Output {
+        /// The output records.
+        #[serde(rename = "RECORDS")]
+        records: Vec<JobRecord>,
+    }
+
+    let mut command = Command::new("bjobs");
+    let mut command = command
+        .arg("-json") // JSON output
+        .arg("-o") // output specified fields
+        .arg(
+            "jobid stat exit_code exit_reason max_mem avg_mem cpu_used ru_utime ru_stime exec_host",
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    for id in jobs {
+        command = command.arg(id.to_string());
+    }
+
+    trace!(
+        "spawning `bjobs` to monitor tasks: `{command:?}`",
+        command = command.as_std()
+    );
+
+    let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT).await?;
+    if !output.status.success() {
+        bail!(
+            "`bjobs` failed: {status}: {stderr}",
+            status = output.status,
+            stderr = str::from_utf8(&output.stderr)
+                .unwrap_or("<output not UTF-8>")
+                .trim()
+        );
+    }
+
+    Ok(serde_json::from_str::<Output>(
+        str::from_utf8(&output.stdout).map_err(|_| anyhow!("`bjobs` output was not UTF-8"))?,
+    )
+    .context("failed to deserialize `bjobs` output")?
+    .records)
+}
+
+/// The LSF batch scheduler.
+struct LsfScheduler;
+
+impl LsfScheduler {
     /// Builds the submission command without contacting LSF.
     async fn build_bsub_command(
         config: &LsfApptainerBackendConfig,
@@ -545,29 +465,11 @@ impl Monitor {
         }
 
         // Add any user-configured extra arguments.
-        command.args(&config.bsub.args);
-
-        // Evaluate the conditional args
-        // First one that evaluates to `true` wins
-        for conditional in &config.bsub.conditional {
-            if conditional.condition.evaluate(request).await? {
-                command.args(&conditional.args);
-                break;
-            }
-        }
+        append_additional_args(&mut command, &config.bsub, request).await?;
 
         // Format a name for the LSF job; job names do not have to be unique,
         // but we should not truncate the prefix
-        let job_name = format!(
-            "{prefix}{sep}{task_name}",
-            task_name = request.name,
-            prefix = config.job_name_prefix.as_deref().unwrap_or(""),
-            sep = if config.job_name_prefix.is_some() {
-                "-"
-            } else {
-                ""
-            }
-        );
+        let job_name = format_job_name(config.job_name_prefix.as_deref(), request.name);
 
         command
             .stdin(Stdio::null())
@@ -604,51 +506,58 @@ impl Monitor {
 
         Ok(command)
     }
+}
 
-    /// Submits a new LSF job with the monitor by spawning `bsub`.
-    ///
-    /// Upon success, returns information about the submitted job.
-    async fn submit_job(
-        &self,
-        config: &LsfApptainerBackendConfig,
-        request: &ExecuteTaskRequest<'_>,
-        crankshaft_id: TaskId,
-        command_path: &Path,
-    ) -> Result<SubmittedJob> {
-        let task_name = request.name;
-        let mut command = Self::build_bsub_command(config, request, command_path).await?;
-        trace!(
-            "spawning `bsub` to queue task: `{command:?}`",
-            command = command.as_std()
-        );
+impl BatchScheduler for LsfScheduler {
+    type Config = LsfApptainerBackendConfig;
+    type State = JobState;
 
-        // Write the full `bsub` command to the attempt directory
-        write_bsub_command_file(request.attempt_dir, &command).await?;
+    const BACKEND_NAME: &'static str = "lsf_apptainer";
+    const CANCEL_PROGRAM: &'static str = "bkill";
+    const DISPLAY_NAME: &'static str = "LSF";
+    const SUBMIT_COMMAND_FILE: &'static str = BSUB_COMMAND_FILE_NAME;
+    const SUBMIT_PROGRAM: &'static str = "bsub";
 
-        // `bsub` is not given a timeout as killing it may leave a submitted
-        // job running that is not being monitored; instead, warn if it is slow
-        let child = command.spawn().context("failed to spawn `bsub`")?;
-        let output = warn_if_slow(child.wait_with_output(), || {
-            format!("submitting task `{task_name}` with `bsub`")
-        })
-        .await
-        .context("failed to wait for `bsub` to exit")?;
-        if !output.status.success() {
-            bail!(
-                "failed to submit LSF job with `bsub` ({status})\n{stderr}",
-                status = output.status,
-                stderr = str::from_utf8(&output.stderr)
-                    .unwrap_or("<output not UTF-8>")
-                    .trim()
-            );
-        }
+    fn extract_config(backend: &BackendConfig) -> Result<&Self::Config> {
+        backend
+            .as_lsf_apptainer()
+            .context("configured backend is not LSF Apptainer")
+    }
 
-        let stdout =
-            str::from_utf8(&output.stdout).map_err(|_| anyhow!("`bsub` output was not UTF-8"))?;
+    fn monitor_interval(config: &Self::Config) -> u64 {
+        config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL)
+    }
 
+    fn max_concurrency(config: &Self::Config) -> u32 {
+        config.max_concurrency.unwrap_or(DEFAULT_MAX_CONCURRENCY)
+    }
+
+    fn apptainer_config(config: &Self::Config) -> &ApptainerConfig {
+        &config.apptainer
+    }
+
+    fn task_resource_limits(
+        config: &Self::Config,
+        requirements: &Object,
+        hints: &Object,
+    ) -> Option<(Option<u64>, Option<ByteSize>)> {
+        config
+            .lsf_queue_for_task(requirements, hints)
+            .map(|queue| (queue.max_cpu_per_task, queue.max_memory_per_task))
+    }
+
+    fn build_submit_command<'a>(
+        config: &'a Self::Config,
+        request: &'a ExecuteTaskRequest<'a>,
+        command_path: &'a Path,
+    ) -> BoxFuture<'a, Result<Command>> {
+        Self::build_bsub_command(config, request, command_path).boxed()
+    }
+
+    fn parse_job_id(stdout: &str) -> Result<u64> {
         // Parse out the job id from the output, which is surrounded by `<` and
         // `>`
-        let job_id: u64 = stdout
+        stdout
             .split(' ')
             .nth(1)
             .and_then(|id| {
@@ -657,233 +566,49 @@ impl Monitor {
                     .parse()
                     .ok()
             })
-            .context("`bsub` output did not contain the job identifier")?;
-
-        // Write out the job id to the attempt directory
-        debug!("task `{task_name}` was queued as LSF job `{job_id}`");
-        record_job_id(
-            request.context.events(),
-            request.attempt_dir,
-            task_name,
-            job_id,
-        )
-        .await;
-
-        let (tx, rx) = oneshot::channel();
-        let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(
-            job_id,
-            crankshaft_id,
-            task_name,
-            request.context.events(),
-            tx,
-        );
-        drop(state);
-
-        Ok(SubmittedJob {
-            id: job_id,
-            completed: rx,
-        })
+            .context("`bsub` output did not contain the job identifier")
     }
 
-    /// Runs the monitoring loop
-    async fn monitor(
-        state: Arc<Mutex<MonitorState>>,
-        interval: Duration,
-        mut drop: oneshot::Receiver<()>,
-    ) {
-        debug!(
-            "LSF task monitor is starting with polling interval of {interval} seconds",
-            interval = interval.as_secs()
-        );
-
-        // The timer for reading LSF task state
-        let mut timer = tokio::time::interval(interval);
-        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-
-        loop {
-            select! {
-                _ = &mut drop => break,
-                _ = timer.tick() => {
-                    let jobs: Vec<u64> = {
-                        let state = state.lock().expect("failed to lock state");
-
-                        // If there are no jobs to monitor, do nothing
-                        if state.jobs.is_empty() {
-                            continue;
-                        }
-
-                        // Collect the current set of job ids
-                        state.jobs.keys().copied().collect()
-                    };
-
-                    // Read the records in chunks using `bjobs` and then update the state
-                    for ids in jobs.chunks(MAX_JOBS_PER_QUERY) {
-                        Self::handle_query_result(
-                            state.as_ref(),
-                            Self::read_job_records(ids).await,
-                        );
-                    }
-                }
-            }
-        }
-
-        debug!("LSF task monitor has shut down");
-    }
-
-    /// Handles the result of querying job status with bjobs.
-    fn handle_query_result(state: &Mutex<MonitorState>, result: Result<Vec<JobRecord>>) {
-        match result {
-            Ok(records) => state
-                .lock()
-                .expect("failed to lock state")
-                .update_jobs(records),
-            Err(error) => {
-                error!("failed to query job status using `bjobs`: {error:#}");
-            }
-        }
-    }
-
-    /// Reads the current job records using `bjobs`.
-    async fn read_job_records(jobs: &[u64]) -> Result<Vec<JobRecord>> {
-        /// The expected output of `bjobs`.
-        #[derive(Deserialize)]
-        struct Output {
-            /// The output records.
-            #[serde(rename = "RECORDS")]
-            records: Vec<JobRecord>,
-        }
-
-        let mut command = Command::new("bjobs");
-        let mut command = command
-            .arg("-json") // JSON output
-            .arg("-o") // output specified fields
-            .arg(
-                "jobid stat exit_code exit_reason max_mem avg_mem cpu_used ru_utime ru_stime \
-                 exec_host",
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        for id in jobs {
-            command = command.arg(id.to_string());
-        }
-
-        trace!(
-            "spawning `bjobs` to monitor tasks: `{command:?}`",
-            command = command.as_std()
-        );
-
-        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT).await?;
-        if !output.status.success() {
-            bail!(
-                "`bjobs` failed: {status}: {stderr}",
-                status = output.status,
-                stderr = str::from_utf8(&output.stderr)
-                    .unwrap_or("<output not UTF-8>")
-                    .trim()
-            );
-        }
-
-        Ok(serde_json::from_str::<Output>(
-            str::from_utf8(&output.stdout).map_err(|_| anyhow!("`bjobs` output was not UTF-8"))?,
-        )
-        .context("failed to deserialize `bjobs` output")?
-        .records)
-    }
-}
-
-/// The experimental LSF + Apptainer backend.
-///
-/// See the module-level documentation for details.
-pub struct LsfApptainerBackend {
-    /// The shared engine configuration.
-    config: Arc<Config>,
-    /// The Apptainer runtime.
-    apptainer: ApptainerRuntime,
-    /// The LSF task monitor.
-    monitor: Monitor,
-    /// The permits for `bsub` and `bkill` operations.
-    permits: Semaphore,
-}
-
-impl LsfApptainerBackend {
-    /// Create a new backend.
-    ///
-    /// The `run_root_dir` argument should be a directory that exists for the
-    /// duration of the entire top-level evaluation. It is used to store
-    /// Apptainer images which should only be created once per container per
-    /// run.
-    pub async fn new(config: Arc<Config>) -> Result<Self> {
-        // Ensure the configured backend is LSF Apptainer
-        let backend_config = config.backend()?;
-
-        let backend_config = backend_config
-            .as_lsf_apptainer()
-            .context("configured backend is not LSF Apptainer")?;
-
-        let monitor = Monitor::new(Duration::from_secs(
-            backend_config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL),
-        ));
-
-        let permits = Semaphore::new(
-            backend_config
-                .max_concurrency
-                .unwrap_or(DEFAULT_MAX_CONCURRENCY) as usize,
-        );
-
-        let apptainer =
-            ApptainerRuntime::new(backend_config.apptainer.image_cache_dir(&config.output_dir))
-                .await?;
-
-        Ok(Self {
-            config,
-            apptainer,
-            monitor,
-            permits,
-        })
-    }
-
-    /// Kills the given LSF job.
-    async fn kill_job(&self, job_id: u64) -> Result<()> {
+    fn build_kill_command(job_id: u64) -> Command {
         let mut command = Command::new("bkill");
-        let command = command
+        command
             .arg("-C")
             .arg("task was cancelled")
             .arg(job_id.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        command
+    }
 
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .context("failed to acquire permit for canceling job")?;
-
-        trace!(
-            "spawning `bkill` to cancel task: `{command:?}`",
-            command = command.as_std()
-        );
-
-        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT)
-            .await
-            .with_context(|| format!("failed to run `bkill` for LSF job `{job_id}`"))?;
-        if !output.status.success() {
-            bail!(
-                "`bkill` failed for LSF job `{job_id}`: {status}",
-                status = output.status
-            );
+    fn poll_jobs<'a>(
+        state: &'a Mutex<MonitorState<Self::State>>,
+        job_ids: Vec<u64>,
+    ) -> BoxFuture<'a, ()> {
+        async move {
+            // Read the records in chunks using `bjobs` and then update the
+            // state
+            poll_job_chunks(state, &job_ids, MAX_JOBS_PER_QUERY, read_job_records).await;
         }
+        .boxed()
+    }
+}
 
-        Ok(())
+/// The experimental LSF + Apptainer backend.
+///
+/// See the module-level documentation for details.
+pub struct LsfApptainerBackend(HpcApptainerBackend<LsfScheduler>);
+
+impl LsfApptainerBackend {
+    /// Create a new backend.
+    pub async fn new(config: Arc<Config>) -> Result<Self> {
+        Ok(Self(HpcApptainerBackend::new(config).await?))
     }
 }
 
 impl TaskExecutionBackend for LsfApptainerBackend {
     fn name(&self) -> &'static str {
-        "lsf_apptainer"
+        self.0.name()
     }
 
     fn constraints(
@@ -893,287 +618,15 @@ impl TaskExecutionBackend for LsfApptainerBackend {
         image_overrides: &ContainerImageOverrides,
         hints: &Object,
     ) -> Result<TaskExecutionConstraints> {
-        let mut required_cpu = requirements::cpu(inputs, requirements);
-        let mut required_memory = ByteSize::b(requirements::memory(inputs, requirements)? as u64);
-
-        let backend_config = self.config.backend()?;
-        let backend_config = backend_config
-            .as_lsf_apptainer()
-            .expect("configured backend is not LSF Apptainer");
-
-        // Determine whether CPU or memory limits are set for this queue, and
-        // clamp or deny them as appropriate if the limits are exceeded
-        if let Some(queue) = backend_config.lsf_queue_for_task(requirements, hints) {
-            if let Some(max_cpu) = queue.max_cpu_per_task
-                && required_cpu > max_cpu as f64
-            {
-                let env_specific = if self.config.suppress_env_specific_output {
-                    String::new()
-                } else {
-                    format!(", but the execution backend has a maximum of {max_cpu}",)
-                };
-                match self.config.task.cpu_limit_behavior {
-                    TaskResourceLimitBehavior::TryWithMax => {
-                        warn!(
-                            "task requires at least {required_cpu} CPU{s}{env_specific}",
-                            s = if required_cpu == 1.0 { "" } else { "s" },
-                        );
-                        // clamp the reported constraint to what's available
-                        required_cpu = max_cpu as f64;
-                    }
-                    TaskResourceLimitBehavior::Deny => {
-                        bail!(
-                            "task requires at least {required_cpu} CPU{s}{env_specific}",
-                            s = if required_cpu == 1.0 { "" } else { "s" },
-                        );
-                    }
-                }
-            }
-
-            if let Some(max_memory) = queue.max_memory_per_task
-                && required_memory > max_memory
-            {
-                let env_specific = if self.config.suppress_env_specific_output {
-                    String::new()
-                } else {
-                    format!(
-                        ", but the execution backend has a maximum of {max_memory} GiB",
-                        max_memory = max_memory.as_u64() as f64 / ONE_GIBIBYTE
-                    )
-                };
-                match self.config.task.memory_limit_behavior {
-                    TaskResourceLimitBehavior::TryWithMax => {
-                        warn!(
-                            "task requires at least {required_memory} GiB of memory{env_specific}",
-                            required_memory = required_memory.as_u64() as f64 / ONE_GIBIBYTE
-                        );
-                        // clamp the reported constraint to what's available
-                        required_memory = max_memory;
-                    }
-                    TaskResourceLimitBehavior::Deny => {
-                        bail!(
-                            "task requires at least {required_memory} GiB of memory{env_specific}",
-                            required_memory = required_memory.as_u64() as f64 / ONE_GIBIBYTE
-                        );
-                    }
-                }
-            }
-        }
-
-        let sources = requirements::container(
-            inputs,
-            requirements,
-            image_overrides,
-            &self.config.task.container,
-        )?;
-
-        Ok(TaskExecutionConstraints {
-            sources,
-            cpu: required_cpu,
-            memory: required_memory.as_u64(),
-            // TODO ACF 2025-10-16: these are almost certainly wrong
-            gpu: Default::default(),
-            fpga: Default::default(),
-            disks: Default::default(),
-        })
+        self.0
+            .constraints(inputs, requirements, image_overrides, hints)
     }
 
     fn execute<'a>(
         &'a self,
         request: &'a ExecuteTaskRequest<'a>,
     ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
-        async move {
-            let backend_config = self.config.backend()?;
-            let backend_config = backend_config
-                .as_lsf_apptainer()
-                .expect("configured backend is not LSF Apptainer");
-
-            let crankshaft_id = crankshaft::events::next_task_id();
-            let name = request.name.to_string();
-
-            // Create a task-specific cancellation token that is independent of the overall
-            // cancellation context
-            let task_token = CancellationToken::new();
-            send_event!(
-                request.context.events().crankshaft(),
-                CrankshaftEvent::TaskCreated {
-                    id: crankshaft_id,
-                    name: name.clone(),
-                    tes_id: None,
-                    token: task_token.clone(),
-                },
-            );
-
-            let run = async {
-                // Create the host directory that will be mapped to the working directory.
-                let work_dir = request.work_dir();
-                fs::create_dir_all(&work_dir).await.with_context(|| {
-                    format!(
-                        "failed to create working directory `{path}`",
-                        path = work_dir.display()
-                    )
-                })?;
-
-                // Create an empty file for the task's stdout.
-                let stdout_path = request.stdout_path();
-                let _ = File::create(&stdout_path).await.with_context(|| {
-                    format!(
-                        "failed to create stdout file `{path}`",
-                        path = stdout_path.display()
-                    )
-                })?;
-
-                // Create an empty file for the task's stderr
-                let stderr_path = request.stderr_path();
-                let _ = File::create(&stderr_path).await.with_context(|| {
-                    format!(
-                        "failed to create stderr file `{path}`",
-                        path = stderr_path.display()
-                    )
-                })?;
-
-                // Write the evaluated command section to a host file.
-                let command_path = request.command_path();
-                fs::write(&command_path, request.command)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "failed to write command contents to `{path}`",
-                            path = command_path.display()
-                        )
-                    })?;
-
-                let Some((apptainer_script, image)) = self
-                    .apptainer
-                    .generate_script(
-                        &backend_config.apptainer,
-                        &self.config.task.shell,
-                        request,
-                        crankshaft_id,
-                    )
-                    .await?
-                else {
-                    send_event!(
-                        request.context.events().crankshaft(),
-                        CrankshaftEvent::TaskCanceled {
-                            id: crankshaft_id,
-                        },
-                    );
-
-                    return Ok(None);
-                };
-
-                let apptainer_command_path = request.attempt_dir.join(APPTAINER_COMMAND_FILE_NAME);
-                fs::write(&apptainer_command_path, apptainer_script)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "failed to write Apptainer command file `{}`",
-                            apptainer_command_path.display()
-                        )
-                    })?;
-
-                // Ensure the command files are executable
-                #[cfg(unix)]
-                {
-                    use std::fs::Permissions;
-                    use std::os::unix::fs::PermissionsExt;
-
-                    fs::set_permissions(&command_path, Permissions::from_mode(0o770)).await?;
-                    fs::set_permissions(&apptainer_command_path, Permissions::from_mode(0o770)).await?;
-                }
-
-                let permit = self
-                    .permits
-                    .acquire()
-                    .await
-                    .context("failed to acquire permit for submitting job")?;
-
-                let job = self.monitor.submit_job(backend_config, request, crankshaft_id, &apptainer_command_path).await?;
-                drop(permit);
-
-                let job_id = job.id;
-
-                let cancelled = async {
-                    send_event!(
-                        request.context.events().crankshaft(),
-                        CrankshaftEvent::TaskCanceled { id: crankshaft_id },
-                    );
-
-                    self.kill_job(job_id).await
-                };
-
-                let token = request.context.cancellation().second();
-                let exit_code = tokio::select! {
-                    _ = task_token.cancelled() => {
-                        if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}`: {e:#}");
-                        }
-
-                        return Ok(None);
-                    }
-                    _ = token.cancelled() => {
-                        if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}`: {e:#}");
-                        }
-
-                        return Ok(None);
-                    }
-                    result = job.completed => match result.context("failed to wait for task to complete")? {
-                        Ok(exit_code) => {
-                            let status = exit_status_from_code(exit_code);
-                            send_event!(
-                                request.context.events().crankshaft(),
-                                CrankshaftEvent::TaskCompleted {
-                                    id: crankshaft_id,
-                                    exit_statuses: NonEmpty::new(status),
-                                }
-                            );
-
-                            exit_code
-                        },
-                        Err(e) => {
-                            return Err(e);
-                        }
-                    }
-                };
-
-                Ok(Some(TaskExecutionResult {
-                    execution_name_override: None,
-                    image: Some(image),
-                    exit_code: exit_code as i32,
-                    work_dir: EvaluationPath::from_local_path(work_dir),
-                    stdout: PrimitiveValue::new_file(
-                        stdout_path
-                            .into_os_string()
-                            .into_string()
-                            .expect("path should be UTF-8"),
-                    )
-                        .into(),
-                    stderr: PrimitiveValue::new_file(
-                        stderr_path
-                            .into_os_string()
-                            .into_string()
-                            .expect("path should be UTF-8"),
-                    )
-                        .into(),
-                    preemptions: 0,
-                }))
-            };
-
-            let result = run.await;
-            if let Err(e) = &result {
-                send_event!(
-                    request.context.events().crankshaft(),
-                    CrankshaftEvent::TaskFailed {
-                        id: crankshaft_id,
-                        message: e.to_string(),
-                    },
-                );
-            }
-
-            result
-        }.boxed()
+        self.0.execute(request)
     }
 }
 
@@ -1221,11 +674,13 @@ mod command_tests;
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
+    use tokio::sync::oneshot;
     use tokio::sync::oneshot::error::TryRecvError;
     use tracing_test::traced_test;
 
     use super::*;
     use crate::EngineEvent;
+    use crate::Events;
 
     /// Builds a job record with the given state and execution hosts.
     fn host_record(state: &str, exec_host: &str) -> JobRecord {
@@ -1359,26 +814,20 @@ mod tests {
         state.add_job(42, 0, "task", &Events::default(), completed_tx);
         let state = Mutex::new(state);
 
-        Monitor::handle_query_result(
+        handle_query_result(
             &state,
             Err(anyhow!("Permission denied (os error 13)")
                 .context("failed to spawn `bjobs` command")),
         );
 
         assert!(matches!(completed_rx.try_recv(), Err(TryRecvError::Empty)));
-        assert!(
-            state
-                .lock()
-                .expect("failed to lock state")
-                .jobs
-                .contains_key(&42)
-        );
+        assert!(state.lock().expect("failed to lock state").contains_job(42));
         assert!(logs_contain(
             "failed to query job status using `bjobs`: failed to spawn `bjobs` command: \
              Permission denied (os error 13)"
         ));
 
-        Monitor::handle_query_result(
+        handle_query_result(
             &state,
             Ok(vec![JobRecord {
                 job_id: "42".to_string(),
@@ -1392,9 +841,73 @@ mod tests {
             completed_rx
                 .try_recv()
                 .expect("job should be completed")
-                .expect("job should complete successfully"),
+                .expect("job should complete successfully")
+                .code,
             0
         );
+    }
+
+    #[test]
+    fn hosts_are_reported_before_an_invalid_state_fails_the_job() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, mut completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("BOGUS", "node05")]);
+        assert!(!state.contains_job(42));
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["node05".to_string()])]
+        );
+        assert_eq!(
+            completed_rx
+                .try_recv()
+                .unwrap()
+                .expect_err("job should have failed")
+                .to_string(),
+            "unknown LSF job state `BOGUS`"
+        );
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn failed_bjobs_chunks_do_not_prevent_later_chunks() {
+        let mut state = MonitorState::default();
+        let (completed_tx, mut first_rx) = oneshot::channel();
+        state.add_job(1, 0, "first", &Events::default(), completed_tx);
+        let (completed_tx, mut second_rx) = oneshot::channel();
+        state.add_job(2, 1, "second", &Events::default(), completed_tx);
+        let state = Mutex::new(state);
+
+        let mut queried = Vec::new();
+        poll_job_chunks(&state, &[1, 2], 1, |ids| {
+            queried.push(ids.clone());
+            async move {
+                match ids.as_slice() {
+                    [1] => Err(anyhow!("`bjobs` timed out")),
+                    [id] => Ok(vec![JobRecord {
+                        job_id: id.to_string(),
+                        state: "DONE".to_string(),
+                        exit_code: "0".to_string(),
+                        ..Default::default()
+                    }]),
+                    _ => unreachable!("chunks should hold one job"),
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(queried, [vec![1], vec![2]]);
+        assert!(logs_contain(
+            "failed to query job status using `bjobs`: `bjobs` timed out"
+        ));
+        assert!(matches!(first_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(second_rx.try_recv().unwrap().unwrap().code, 0);
+        let state = state.lock().unwrap();
+        assert!(state.contains_job(1));
+        assert!(!state.contains_job(2));
     }
 
     #[test]
@@ -1474,15 +987,9 @@ mod tests {
         let state = Mutex::new(state);
 
         assert!(matches!(completed_rx.try_recv(), Err(TryRecvError::Empty)));
-        assert!(
-            state
-                .lock()
-                .expect("failed to lock state")
-                .jobs
-                .contains_key(&42)
-        );
+        assert!(state.lock().expect("failed to lock state").contains_job(42));
 
-        Monitor::handle_query_result(
+        handle_query_result(
             &state,
             Ok(vec![JobRecord {
                 job_id: "42".into(),
@@ -1582,7 +1089,7 @@ mod tests {
             },
         ]);
 
-        assert_eq!(completed_rx.try_recv().unwrap().unwrap(), 130);
+        assert_eq!(completed_rx.try_recv().unwrap().unwrap().code, 130);
         let EngineEvent::TaskTerminationReason { name, reason } = receiver.try_recv().unwrap()
         else {
             panic!("expected a `TaskTerminationReason` event");
