@@ -20,6 +20,7 @@ use wdl_ast::v1::OutputSection;
 use wdl_ast::v1::ParameterMetadataSection;
 use wdl_ast::v1::StructDefinition;
 use wdl_ast::v1::TaskDefinition;
+use wdl_ast::v1::UnboundDecl;
 use wdl_ast::v1::WorkflowDefinition;
 use wdl_ast::v1::format_meta_value;
 use wdl_ast::v1::get_param_meta;
@@ -241,7 +242,7 @@ fn render_runnable_doc(
 }
 
 /// Reads the `description` key from a metadata section as a plain string.
-fn read_meta_description(meta: Option<MetadataSection>) -> Option<String> {
+pub(crate) fn read_meta_description(meta: Option<MetadataSection>) -> Option<String> {
     let meta = meta?;
     let desc = meta.items().find(|i| i.name().text() == "description")?;
     if let MetadataValue::String(s) = desc.value() {
@@ -296,9 +297,7 @@ fn render_struct_doc(n: &StructDefinition) -> String {
     let _ = writeln!(s, "{n}");
     let _ = writeln!(s, "```\n---");
 
-    let description = comments_to_string(n.doc_comments().unwrap_or_default())
-        .or_else(|| read_meta_description(n.metadata().next()));
-    if let Some(desc) = description {
+    if let Some(desc) = struct_documentation(n) {
         let _ = writeln!(s, "{desc}\n");
     }
 
@@ -308,12 +307,7 @@ fn render_struct_doc(n: &StructDefinition) -> String {
         for member in members {
             let name = member.name();
             let _ = write!(s, "- **{}**: `{}`", name.text(), member.ty().inner().text());
-            let doc =
-                first_paragraph_doc(member.doc_comments().unwrap_or_default()).or_else(|| {
-                    get_param_meta(name.text(), n.parameter_metadata().next().as_ref())
-                        .as_ref()
-                        .and_then(render_param_meta_doc)
-                });
+            let doc = struct_member_summary(n, &member);
             if let Some(d) = doc {
                 let _ = writeln!(s, "\n{d}");
             } else {
@@ -323,6 +317,33 @@ fn render_struct_doc(n: &StructDefinition) -> String {
     }
 
     s
+}
+
+/// Attempt to get the documentation of the struct definition.
+///
+/// This will first check the doc comments, then fallback to the
+/// struct's `meta.description`.
+pub fn struct_documentation(n: &StructDefinition) -> Option<String> {
+    comments_to_string(n.doc_comments().unwrap_or_default())
+        .or_else(|| read_meta_description(n.metadata().next()))
+}
+
+/// Attempt to get the first paragraph of `member`'s docs.
+///
+/// This will first check the `member`'s doc comments, then fallback to the
+/// struct's `parameter_meta`.
+pub(crate) fn struct_member_summary(
+    struct_def: &StructDefinition,
+    member: &UnboundDecl,
+) -> Option<String> {
+    first_paragraph_doc(member.doc_comments().unwrap_or_default()).or_else(|| {
+        get_param_meta(
+            member.name().text(),
+            struct_def.parameter_metadata().next().as_ref(),
+        )
+        .as_ref()
+        .and_then(render_param_meta_doc)
+    })
 }
 
 /// Renders markdown documentation for an enum definition.
