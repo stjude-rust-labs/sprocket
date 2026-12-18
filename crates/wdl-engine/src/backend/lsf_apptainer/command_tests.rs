@@ -8,13 +8,20 @@ use std::os::unix::fs::symlink;
 use crankshaft::events::next_task_id;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
+use tokio::fs;
+use tokio::fs::File;
 
 use super::*;
 use crate::ContentKind;
+use crate::EvaluationPath;
+use crate::Events;
 use crate::GuestPath;
 use crate::ImageSource;
+use crate::ONE_GIBIBYTE;
+use crate::backend::ApptainerRuntime;
 use crate::backend::Input;
 use crate::backend::apptainer::APPTAINER_EXIT_CODE_FILE_NAME;
+use crate::backend::hpc::APPTAINER_COMMAND_FILE_NAME;
 use crate::backend::tests::EvalContext;
 use crate::config::DEFAULT_TASK_SHELL;
 
@@ -41,7 +48,7 @@ async fn check_commands(
     request: &ExecuteTaskRequest<'_>,
 ) -> Result<String> {
     let path = request.attempt_dir.join(APPTAINER_COMMAND_FILE_NAME);
-    let command = Monitor::build_bsub_command(config, request, &path).await?;
+    let command = LsfScheduler::build_bsub_command(config, request, &path).await?;
     let command = command.as_std();
     let args: Vec<_> = iter::once(command.get_program())
         .chain(command.get_args())

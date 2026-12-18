@@ -19,13 +19,14 @@ use tokio::process::Command;
 use tokio::select;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
-use tracing::warn;
 
+use super::ResourceLimitSource;
 use super::TaskExecutionBackend;
 use super::TaskExecutionConstraints;
+use super::enforce_cpu_limit;
+use super::enforce_memory_limit;
 use crate::ContainerImageOverrides;
 use crate::EvaluationPath;
-use crate::ONE_GIBIBYTE;
 use crate::Object;
 use crate::PrimitiveValue;
 use crate::TaskInputs;
@@ -34,7 +35,6 @@ use crate::backend::TaskExecutionResult;
 use crate::backend::manager::ManagedTask;
 use crate::backend::manager::TaskManager;
 use crate::config::Config;
-use crate::config::TaskResourceLimitBehavior;
 use crate::convert_unit_string;
 use crate::system;
 use crate::v1::requirements;
@@ -309,65 +309,19 @@ impl TaskExecutionBackend for LocalBackend {
         _: &ContainerImageOverrides,
         _: &Object,
     ) -> Result<TaskExecutionConstraints> {
-        let mut cpu = requirements::cpu(inputs, requirements);
-        if self.cpu < cpu {
-            let env_specific = if self.config.suppress_env_specific_output {
-                String::new()
-            } else {
-                format!(
-                    ", but the host only has {total_cpu} available",
-                    total_cpu = self.cpu
-                )
-            };
-            match self.config.task.cpu_limit_behavior {
-                TaskResourceLimitBehavior::TryWithMax => {
-                    warn!(
-                        "task requires at least {cpu} CPU{s}{env_specific}",
-                        s = if cpu == 1.0 { "" } else { "s" },
-                    );
-                    // clamp the reported constraint to what's available
-                    cpu = self.cpu;
-                }
-                TaskResourceLimitBehavior::Deny => {
-                    bail!(
-                        "task requires at least {cpu} CPU{s}{env_specific}",
-                        s = if cpu == 1.0 { "" } else { "s" },
-                    );
-                }
-            }
-        }
-
-        let mut memory = requirements::memory(inputs, requirements)? as u64;
-        if self.memory < memory as u64 {
-            let env_specific = if self.config.suppress_env_specific_output {
-                String::new()
-            } else {
-                format!(
-                    ", but the host only has {total_memory} GiB available",
-                    total_memory = self.memory as f64 / ONE_GIBIBYTE,
-                )
-            };
-            match self.config.task.memory_limit_behavior {
-                TaskResourceLimitBehavior::TryWithMax => {
-                    warn!(
-                        "task requires at least {memory} GiB of memory{env_specific}",
-                        // Display the error in GiB, as it is the most common
-                        // unit for memory
-                        memory = memory as f64 / ONE_GIBIBYTE,
-                    );
-                    // clamp the reported constraint to what's available
-                    memory = self.memory;
-                }
-                TaskResourceLimitBehavior::Deny => {
-                    bail!(
-                        "task requires at least {memory} GiB of memory{env_specific}",
-                        // Display the error in GiB, as it is the most common
-                        // unit for memory
-                        memory = memory as f64 / ONE_GIBIBYTE,
-                    );
-                }
-            }
-        }
+        let cpu = enforce_cpu_limit(
+            requirements::cpu(inputs, requirements),
+            self.cpu,
+            self.cpu,
+            &self.config,
+            ResourceLimitSource::Host,
+        )?;
+        let memory = enforce_memory_limit(
+            requirements::memory(inputs, requirements)? as u64,
+            self.memory,
+            &self.config,
+            ResourceLimitSource::Host,
+        )?;
 
         Ok(TaskExecutionConstraints {
             sources: Vec::new(),

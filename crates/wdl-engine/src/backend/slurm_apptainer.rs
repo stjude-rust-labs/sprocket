@@ -18,78 +18,48 @@ use std::process::Stdio;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::Context as _;
 use anyhow::Result;
-use anyhow::anyhow;
 use anyhow::bail;
 use bytesize::ByteSize;
-use crankshaft::events::Event as CrankshaftEvent;
-use crankshaft::events::TaskId;
 use crankshaft::events::TaskResourceUsage;
-use crankshaft::events::send_event;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use itertools::Itertools;
-use nonempty::NonEmpty;
-use tokio::fs;
-use tokio::fs::File;
 use tokio::process::Command;
-use tokio::select;
-use tokio::sync::Semaphore;
-use tokio::sync::oneshot;
-use tokio::time::MissedTickBehavior;
-use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use tracing::error;
 use tracing::trace;
 use tracing::warn;
 
-use super::ApptainerRuntime;
 use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
-use super::apptainer::merge_hosts;
-use super::apptainer::record_hosts;
-use super::apptainer::record_job_id;
-use super::apptainer::report_termination_reason;
+use super::hpc::BatchScheduler;
+use super::hpc::DEFAULT_MAX_CONCURRENCY;
+use super::hpc::DEFAULT_MONITOR_INTERVAL;
+use super::hpc::HpcApptainerBackend;
+use super::hpc::JobCompletion;
+use super::hpc::JobStateKind;
+use super::hpc::MonitorState;
+use super::hpc::TerminatedJob;
+use super::hpc::append_additional_args;
+use super::hpc::format_job_name;
 use super::output_with_timeout;
 use crate::ContainerImageOverrides;
-use crate::EvaluationPath;
-use crate::Events;
-use crate::ONE_GIBIBYTE;
 use crate::Object;
-use crate::PrimitiveValue;
 use crate::TaskInputs;
 use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
+use crate::config::ApptainerConfig;
+use crate::config::BackendConfig;
 use crate::config::Config;
 use crate::config::SlurmApptainerBackendConfig;
-use crate::config::TaskResourceLimitBehavior;
-use crate::slow::warn_if_slow;
 use crate::v1::requirements;
-
-/// The name of the file where the Apptainer command invocation will be written.
-const APPTAINER_COMMAND_FILE_NAME: &str = "apptainer_command";
 
 /// The name of the file which stores the full command used to enqueue the task.
 const SBATCH_COMMAND_FILE_NAME: &str = "sbatch_command";
-
-/// The default monitor interval, in seconds.
-const DEFAULT_MONITOR_INTERVAL: u64 = 30;
-
-/// The default maximum concurrency for `sbatch` and `scancel` operations.
-const DEFAULT_MAX_CONCURRENCY: u32 = 10;
-
-/// Writes a `sbatch_command` file with the given `sbatch` command.
-async fn write_sbatch_command_file(dir: &Path, command: &Command) -> Result<()> {
-    let path = dir.join(SBATCH_COMMAND_FILE_NAME);
-    fs::write(&path, format!("{command:?}\n", command = command.as_std()))
-        .await
-        .with_context(|| format!("failed to write file `{path}`", path = path.display()))?;
-    Ok(())
-}
 
 /// Represents a Slurm job state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -196,6 +166,22 @@ impl fmt::Display for JobState {
     }
 }
 
+impl JobStateKind for JobState {
+    const SCHEDULER_NAME: &'static str = "Slurm";
+
+    fn pending() -> Self {
+        Self::Pending
+    }
+
+    fn is_running(self) -> bool {
+        self == Self::Running
+    }
+
+    fn is_terminated(self) -> bool {
+        self.terminated()
+    }
+}
+
 impl FromStr for JobState {
     type Err = anyhow::Error;
 
@@ -262,6 +248,14 @@ impl JobExitCode {
         let status = ExitStatus::from_raw(self.code() as u32);
 
         status
+    }
+
+    /// Converts the job exit code into the completion of the job.
+    fn into_completion(self) -> JobCompletion {
+        JobCompletion {
+            code: self.code(),
+            status: self.into_exit_status(),
+        }
     }
 
     /// Corrects the exit code `sacct` reported for a terminated job.
@@ -640,81 +634,8 @@ fn parse_slurm_duration(value: &str) -> Option<u64> {
     (ms.is_finite() && ms >= 0.0).then_some(ms as u64)
 }
 
-/// Represents information about a Slurm job for the monitor.
-#[derive(Debug)]
-struct Job {
-    /// The Crankshaft identifier for the job.
-    crankshaft_id: u64,
-    /// The unique name of the task attempt the job runs.
-    name: String,
-    /// The last known state of the job.
-    state: JobState,
-    /// The events associated with the job.
-    events: Events,
-    /// The node list Slurm last reported for the job, so an unchanged value is
-    /// not parsed (or warned about) again.
-    node_list: String,
-    /// Every execution host reported for the job, in first-seen order; empty
-    /// until reported.
-    ///
-    /// A requeued job keeps its job ID, so the hosts it ran on before a
-    /// requeue are kept, as one of them may be at fault.
-    hosts: Vec<String>,
-    /// The channel to notify of the completion of the job; provides the job's
-    /// exit code.
-    completed: oneshot::Sender<Result<JobExitCode>>,
-}
-
-/// State used by the Slurm task monitor.
-#[derive(Debug)]
-struct MonitorState {
-    /// The map of jobs being monitored.
-    ///
-    /// The key is the Slurm job identifier.
-    jobs: HashMap<u64, Job>,
-}
-
-impl MonitorState {
-    /// Constructs a new monitor state.
-    fn new() -> Self {
-        Self {
-            jobs: HashMap::new(),
-        }
-    }
-
-    /// Adds a new job to the monitor state.
-    fn add_job(
-        &mut self,
-        job_id: u64,
-        crankshaft_id: TaskId,
-        name: &str,
-        events: &Events,
-        completed: oneshot::Sender<Result<JobExitCode>>,
-    ) {
-        let prev = self.jobs.insert(
-            job_id,
-            Job {
-                crankshaft_id,
-                name: name.to_string(),
-                state: JobState::Pending,
-                events: events.clone(),
-                node_list: String::new(),
-                hosts: Vec::new(),
-                completed,
-            },
-        );
-
-        if prev.is_some() {
-            warn!(
-                "encountered duplicate Slurm job id `{job_id}`: tasks may not be monitored \
-                 correctly"
-            );
-        }
-    }
-
+impl MonitorState<JobState> {
     /// Update the jobs based on the current output of `sacct`.
-    ///
-    /// This is also responsible for sending "task started" events.
     fn update_jobs(&mut self, output: &str) {
         let mut step_usage = HashMap::<u64, TaskResourceUsage>::new();
         let mut batch_exit_codes = HashMap::<u64, JobExitCode>::new();
@@ -759,162 +680,107 @@ impl MonitorState {
                 Ok(record) => record,
                 Err(e) => {
                     // Fail the job, if it is being monitored, and continue
-                    if let Some(job) = self.jobs.remove(&job_id) {
-                        let _ = job.completed.send(Err(e));
-                    }
+                    self.fail_job(job_id, e);
                     continue;
                 }
             };
 
-            let Some(job) = self.jobs.get_mut(&job_id) else {
+            if !self.contains_job(job_id) {
                 continue;
-            };
-
-            // Report the execution hosts when Slurm first reports them, and
-            // again when a requeue adds a host; this must precede the removal
-            // of a terminated job below. Only a changed node list is parsed, so
-            // an unrecognized one is warned about once
-            if record.node_list != job.node_list {
-                job.node_list = record.node_list.to_string();
-                if let Some(hosts) = parse_slurm_node_list(record.node_list)
-                    && merge_hosts(&mut job.hosts, hosts)
-                {
-                    record_hosts(&job.events, &job.name, job.hosts.clone());
-                }
             }
 
-            if record.state != job.state {
-                // If the job state is now running, send the started event
-                if record.state == JobState::Running {
-                    send_event!(
-                        job.events.crankshaft(),
-                        CrankshaftEvent::TaskStarted {
-                            id: job.crankshaft_id
-                        },
-                    );
+            // Report the execution hosts; this must precede the transition of
+            // a terminated job below
+            self.observe_hosts(job_id, record.node_list, parse_slurm_node_list);
+
+            self.transition(job_id, record.state, || {
+                let exit_code = record
+                    .exit_code
+                    .expect("terminated job should have exit code")
+                    .for_terminated_job(record.state, batch_exit_codes.get(&job_id).copied());
+
+                debug!(
+                    "Slurm job `{job_id}` has exited with {exit_code}: average virtual memory \
+                     size `{avg_mem}`, maximum virtual memory size `{max_mem}`, total CPU used \
+                     `{total_cpu}`, system CPU time `{system_cpu}`, user CPU time `{user_cpu}`",
+                    job_id = record.job_id,
+                    avg_mem = record.avg_vm_size,
+                    max_mem = record.max_vm_size,
+                    total_cpu = record.total_cpu,
+                    system_cpu = record.system_cpu,
+                    user_cpu = record.user_cpu,
+                );
+
+                // Report Slurm utilization when the attempt succeeds, fails,
+                // or is canceled.
+                let mut usage = record.utilization();
+                if let Some(step_usage) = step_usage.remove(&job_id) {
+                    merge_slurm_usage(&mut usage, step_usage);
                 }
 
-                if record.state.terminated() {
-                    // If the job was not already in a running state, send the
-                    // started event now
-                    if job.state != JobState::Running {
-                        send_event!(
-                            job.events.crankshaft(),
-                            CrankshaftEvent::TaskStarted {
-                                id: job.crankshaft_id
-                            },
-                        );
-                    }
+                // A job that Slurm ended (such as `OUT_OF_MEMORY` or
+                // `TIMEOUT`) reports its state as the reason. `FAILED` means
+                // only that the command exited with a non-zero code, which the
+                // exit status already reports.
+                let termination_reason =
+                    (!matches!(record.state, JobState::Completed | JobState::Failed))
+                        .then(|| record.state.slurm_name().to_string());
 
-                    let exit_code = record
-                        .exit_code
-                        .expect("terminated job should have exit code")
-                        .for_terminated_job(record.state, batch_exit_codes.get(&job_id).copied());
-
-                    debug!(
-                        "Slurm job `{job_id}` has exited with {exit_code}: average virtual memory \
-                         size `{avg_mem}`, maximum virtual memory size `{max_mem}`, total CPU \
-                         used `{total_cpu}`, system CPU time `{system_cpu}`, user CPU time \
-                         `{user_cpu}`",
-                        job_id = record.job_id,
-                        avg_mem = record.avg_vm_size,
-                        max_mem = record.max_vm_size,
-                        total_cpu = record.total_cpu,
-                        system_cpu = record.system_cpu,
-                        user_cpu = record.user_cpu,
-                    );
-
-                    let job = self.jobs.remove(&job_id).unwrap();
-
-                    // Report Slurm utilization when the attempt succeeds,
-                    // fails, or is canceled.
-                    let mut usage = record.utilization();
-                    if let Some(step_usage) = step_usage.remove(&job_id) {
-                        merge_slurm_usage(&mut usage, step_usage);
-                    }
-                    if !usage.is_empty() {
-                        send_event!(
-                            job.events.crankshaft(),
-                            CrankshaftEvent::TaskResourceUsage {
-                                id: job.crankshaft_id,
-                                usage,
-                            },
-                        );
-                    }
-
-                    // A job that Slurm ended (such as `OUT_OF_MEMORY` or
-                    // `TIMEOUT`) reports its state as the reason. `FAILED`
-                    // means only that the command exited with a non-zero
-                    // code, which the exit status already reports.
-                    if !matches!(record.state, JobState::Completed | JobState::Failed) {
-                        report_termination_reason(
-                            &job.events,
-                            &job.name,
-                            record.state.slurm_name(),
-                        );
-                    }
-
-                    let _ = job.completed.send(Ok(exit_code));
-                    continue;
-                } else {
-                    debug!(
-                        "Slurm job `{id}` is now in the `{state}` state",
-                        id = record.job_id,
-                        state = record.state
-                    );
+                TerminatedJob {
+                    completion: exit_code.into_completion(),
+                    usage,
+                    termination_reason,
                 }
-
-                job.state = record.state;
-            }
+            });
         }
     }
 }
 
-/// Represents a submitted Slurm job.
-#[derive(Debug)]
-struct SubmittedJob {
-    /// The identifier for the Slurm job.
-    id: u64,
-    /// The receiver for when the job completes.
-    completed: oneshot::Receiver<Result<JobExitCode>>,
-}
+/// Reads the current jobs using `sacct`.
+///
+/// Returns the stdout of `sacct`.
+async fn read_jobs(jobs: &str) -> Result<Vec<u8>> {
+    let mut command = Command::new("sacct");
+    let command = command
+        .arg("-P") // parseable
+        .arg("-n") // no header
+        .arg("--format") // column format (pipe-delimited with -P)
+        .arg(JobRecord::fields())
+        .arg("-j")
+        .arg(jobs)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-/// The monitor is responsible for periodically querying Slurm for job state and
-/// sending task events.
-#[derive(Debug, Clone)]
-struct Monitor {
-    /// The state of the monitor.
-    state: Arc<Mutex<MonitorState>>,
-    /// A sender for notifying that the last cloned reference to this monitor
-    /// has been dropped.
-    _drop: Arc<oneshot::Sender<()>>,
-}
+    trace!(
+        "spawning `sacct` to monitor tasks: `{command:?}`",
+        command = command.as_std()
+    );
 
-impl Monitor {
-    /// Constructs a new Slurm monitor using the given update interval.
-    fn new(interval: Duration) -> Self {
-        let (tx, rx) = oneshot::channel();
-        let state = Arc::new(Mutex::new(MonitorState::new()));
-        tokio::spawn(Self::monitor(state.clone(), interval, rx));
-
-        Self {
-            state,
-            _drop: Arc::new(tx),
-        }
+    let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT).await?;
+    if !output.status.success() {
+        bail!(
+            "`sacct` failed: {status}: {stderr}",
+            status = output.status,
+            stderr = str::from_utf8(&output.stderr)
+                .unwrap_or("<output not UTF-8>")
+                .trim()
+        );
     }
 
-    /// Submits a new Slurm job with the monitor by spawning `sbatch`.
-    ///
-    /// Upon success, returns information about the submitted job.
-    async fn submit_job(
-        &self,
+    Ok(output.stdout)
+}
+
+/// The Slurm batch scheduler.
+struct SlurmScheduler;
+
+impl SlurmScheduler {
+    /// Builds the `sbatch` command used to submit a task.
+    async fn build_sbatch_command(
         config: &SlurmApptainerBackendConfig,
         request: &ExecuteTaskRequest<'_>,
-        crankshaft_id: TaskId,
         command_path: &Path,
-    ) -> Result<SubmittedJob> {
-        let task_name = request.name.to_string();
-
+    ) -> Result<Command> {
         let mut command = Command::new("sbatch");
 
         // If a Slurm partition has been configured, specify it. Otherwise, the
@@ -934,27 +800,10 @@ impl Monitor {
         }
 
         // Add any user-configured extra arguments.
-        command.args(&config.sbatch.args);
-
-        // Evaluate the conditional args
-        // First one that evaluates to `true` wins
-        for conditional in &config.sbatch.conditional {
-            if conditional.condition.evaluate(request).await? {
-                command.args(&conditional.args);
-                break;
-            }
-        }
+        append_additional_args(&mut command, &config.sbatch, request).await?;
 
         // Format a name for the Slurm job
-        let job_name = format!(
-            "{prefix}{sep}{task_name}",
-            prefix = config.job_name_prefix.as_deref().unwrap_or(""),
-            sep = if config.job_name_prefix.is_some() {
-                "-"
-            } else {
-                ""
-            }
-        );
+        let job_name = format_job_name(config.job_name_prefix.as_deref(), request.name);
 
         // The path for the Slurm-level stdout and stderr. This primarily
         // contains the job report, as we redirect Apptainer and WDL
@@ -998,35 +847,60 @@ impl Monitor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        // Write the full `sbatch` command to the attempt directory
-        write_sbatch_command_file(request.attempt_dir, &command).await?;
+        Ok(command)
+    }
+}
 
-        trace!(
-            "spawning `sbatch` to queue task: `{command:?}`",
-            command = command.as_std()
-        );
+impl BatchScheduler for SlurmScheduler {
+    type Config = SlurmApptainerBackendConfig;
+    type State = JobState;
 
-        // `sbatch` is not given a timeout as killing it may leave a submitted
-        // job running that is not being monitored; instead, warn if it is slow
-        let child = command.spawn().context("failed to spawn `sbatch`")?;
-        let output = warn_if_slow(child.wait_with_output(), || {
-            format!("submitting task `{task_name}` with `sbatch`")
-        })
-        .await
-        .context("failed to wait for `sbatch` to exit")?;
-        if !output.status.success() {
-            bail!(
-                "failed to submit Slurm job with `sbatch` ({status})\n{stderr}",
-                status = output.status,
-                stderr = str::from_utf8(&output.stderr)
-                    .unwrap_or("<output not UTF-8>")
-                    .trim()
-            );
-        }
+    const BACKEND_NAME: &'static str = "slurm_apptainer";
+    const CANCEL_PROGRAM: &'static str = "scancel";
+    const DISPLAY_NAME: &'static str = "Slurm";
+    const SUBMIT_COMMAND_FILE: &'static str = SBATCH_COMMAND_FILE_NAME;
+    const SUBMIT_PROGRAM: &'static str = "sbatch";
 
-        let stdout =
-            str::from_utf8(&output.stdout).map_err(|_| anyhow!("`sbatch` output was not UTF-8"))?;
+    fn extract_config(backend: &BackendConfig) -> Result<&Self::Config> {
+        backend
+            .as_slurm_apptainer()
+            .context("configured backend is not Slurm Apptainer")
+    }
 
+    fn monitor_interval(config: &Self::Config) -> u64 {
+        config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL)
+    }
+
+    fn max_concurrency(config: &Self::Config) -> u32 {
+        config.max_concurrency.unwrap_or(DEFAULT_MAX_CONCURRENCY)
+    }
+
+    fn apptainer_config(config: &Self::Config) -> &ApptainerConfig {
+        &config.apptainer
+    }
+
+    fn task_resource_limits(
+        config: &Self::Config,
+        requirements: &Object,
+        hints: &Object,
+    ) -> Option<(Option<u64>, Option<ByteSize>)> {
+        // TODO ACF 2025-10-16: refactor so that we're not duplicating logic
+        // here (for the in-WDL `task` values) and in the `sbatch` command (for
+        // the actual resource request)
+        config
+            .slurm_partition_for_task(requirements, hints)
+            .map(|partition| (partition.max_cpu_per_task, partition.max_memory_per_task))
+    }
+
+    fn build_submit_command<'a>(
+        config: &'a Self::Config,
+        request: &'a ExecuteTaskRequest<'a>,
+        command_path: &'a Path,
+    ) -> BoxFuture<'a, Result<Command>> {
+        Self::build_sbatch_command(config, request, command_path).boxed()
+    }
+
+    fn parse_job_id(stdout: &str) -> Result<u64> {
         let mut job_id = None;
         for line in stdout.lines() {
             if let Some(id) = line.trim().strip_prefix("Submitted batch job ") {
@@ -1037,199 +911,56 @@ impl Monitor {
             }
         }
 
-        let job_id = job_id.context("`sbatch` did not output a job identifier")?;
-
-        // Write out the job id to the attempt directory
-        debug!("task `{task_name}` was queued as Slurm job `{job_id}`");
-        record_job_id(
-            request.context.events(),
-            request.attempt_dir,
-            &task_name,
-            job_id,
-        )
-        .await;
-
-        let (tx, rx) = oneshot::channel();
-        let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(
-            job_id,
-            crankshaft_id,
-            &task_name,
-            request.context.events(),
-            tx,
-        );
-        drop(state);
-
-        Ok(SubmittedJob {
-            id: job_id,
-            completed: rx,
-        })
+        job_id.context("`sbatch` did not output a job identifier")
     }
 
-    /// Runs the monitoring loop
-    async fn monitor(
-        state: Arc<Mutex<MonitorState>>,
-        interval: Duration,
-        mut drop: oneshot::Receiver<()>,
-    ) {
-        debug!(
-            "Slurm task monitor is starting with polling interval of {interval} seconds",
-            interval = interval.as_secs()
-        );
+    fn build_kill_command(job_id: u64) -> Command {
+        let mut command = Command::new("scancel");
+        command
+            .arg(job_id.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
 
-        // The timer for reading Slurm job state
-        let mut timer = tokio::time::interval(interval);
-        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-
-        loop {
-            select! {
-                _ = &mut drop => break,
-                _ = timer.tick() => {
-                    let jobs = {
-                        // If there are no jobs to monitor, do nothing
-                        let state = state.lock().expect("failed to lock state");
-                        if state.jobs.is_empty() {
-                            continue;
-                        }
-
-                        state.jobs.keys().join(",")
-                    };
-
-                    match Self::read_jobs(&jobs).await.and_then(|output| String::from_utf8(output).context("`sacct` output was not UTF-8")) {
-                        Ok(output) => {
-                            let mut state = state.lock().expect("failed to lock state");
-                            state.update_jobs(&output);
-                        }
-                        Err(e) => {
-                            error!("failed to read Slurm job state: {e:#}");
-                        }
-                    }
+    fn poll_jobs<'a>(
+        state: &'a Mutex<MonitorState<Self::State>>,
+        job_ids: Vec<u64>,
+    ) -> BoxFuture<'a, ()> {
+        async move {
+            let jobs = job_ids.iter().join(",");
+            match read_jobs(&jobs).await.and_then(|output| {
+                String::from_utf8(output).context("`sacct` output was not UTF-8")
+            }) {
+                Ok(output) => {
+                    let mut state = state.lock().expect("failed to lock state");
+                    state.update_jobs(&output);
+                }
+                Err(e) => {
+                    error!("failed to read Slurm job state: {e:#}");
                 }
             }
         }
-
-        debug!("Slurm task monitor has shut down");
-    }
-
-    /// Reads the current jobs using `sacct`.
-    ///
-    /// Returns the stdout of `sacct`.
-    async fn read_jobs(jobs: &str) -> Result<Vec<u8>> {
-        let mut command = Command::new("sacct");
-        let command = command
-            .arg("-P") // parseable
-            .arg("-n") // no header
-            .arg("--format") // column format (pipe-delimited with -P)
-            .arg(JobRecord::fields())
-            .arg("-j")
-            .arg(jobs)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        trace!(
-            "spawning `sacct` to monitor tasks: `{command:?}`",
-            command = command.as_std()
-        );
-
-        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT).await?;
-        if !output.status.success() {
-            bail!(
-                "`sacct` failed: {status}: {stderr}",
-                status = output.status,
-                stderr = str::from_utf8(&output.stderr)
-                    .unwrap_or("<output not UTF-8>")
-                    .trim()
-            );
-        }
-
-        Ok(output.stdout)
+        .boxed()
     }
 }
 
 /// The experimental Slurm + Apptainer backend.
 ///
 /// See the module-level documentation for details.
-pub struct SlurmApptainerBackend {
-    /// The shared engine configuration.
-    config: Arc<Config>,
-    /// The underlying Apptainer runtime to use.
-    apptainer: ApptainerRuntime,
-    /// The Slurm task monitor.
-    monitor: Monitor,
-    /// The permits for `sbatch` and `scancel` operations.
-    permits: Semaphore,
-}
+pub struct SlurmApptainerBackend(HpcApptainerBackend<SlurmScheduler>);
 
 impl SlurmApptainerBackend {
     /// Create a new backend.
     pub async fn new(config: Arc<Config>) -> Result<Self> {
-        // Ensure the configured backend is Slurm Apptainer
-        let backend_config = config.backend()?;
-
-        let backend_config = backend_config
-            .as_slurm_apptainer()
-            .context("configured backend is not Slurm Apptainer")?;
-
-        let monitor = Monitor::new(Duration::from_secs(
-            backend_config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL),
-        ));
-
-        let permits = Semaphore::new(
-            backend_config
-                .max_concurrency
-                .unwrap_or(DEFAULT_MAX_CONCURRENCY) as usize,
-        );
-
-        let apptainer =
-            ApptainerRuntime::new(backend_config.apptainer.image_cache_dir(&config.output_dir))
-                .await?;
-
-        Ok(Self {
-            config,
-            apptainer,
-            monitor,
-            permits,
-        })
-    }
-
-    /// Kills the given Slurm job.
-    async fn kill_job(&self, job_id: u64) -> Result<()> {
-        let mut command = Command::new("scancel");
-        let command = command
-            .arg(job_id.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .context("failed to acquire permit for canceling job")?;
-
-        trace!(
-            "spawning `scancel` to cancel task: `{command:?}`",
-            command = command.as_std()
-        );
-
-        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT)
-            .await
-            .with_context(|| format!("failed to run `scancel` for Slurm job `{job_id}`"))?;
-        if !output.status.success() {
-            bail!(
-                "`scancel` failed for Slurm job `{job_id}`: {status}",
-                status = output.status
-            );
-        }
-
-        Ok(())
+        Ok(Self(HpcApptainerBackend::new(config).await?))
     }
 }
 
 impl TaskExecutionBackend for SlurmApptainerBackend {
     fn name(&self) -> &'static str {
-        "slurm_apptainer"
+        self.0.name()
     }
 
     fn constraints(
@@ -1239,306 +970,26 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
         image_overrides: &ContainerImageOverrides,
         hints: &Object,
     ) -> Result<TaskExecutionConstraints> {
-        let mut required_cpu = requirements::cpu(inputs, requirements);
-        let mut required_memory = ByteSize::b(requirements::memory(inputs, requirements)? as u64);
-
-        let backend_config = self.config.backend()?;
-        let backend_config = backend_config
-            .as_slurm_apptainer()
-            .expect("configured backend is not Slurm Apptainer");
-
-        // Determine whether CPU or memory limits are set for this partition,
-        // and clamp or deny them as appropriate if the limits are
-        // exceeded
-        //
-        // TODO ACF 2025-10-16: refactor so that we're not duplicating logic
-        // here (for the in-WDL `task` values) and below in `spawn` (for
-        // the actual resource request)
-        if let Some(partition) = backend_config.slurm_partition_for_task(requirements, hints) {
-            if let Some(max_cpu) = partition.max_cpu_per_task
-                && required_cpu > max_cpu as f64
-            {
-                let env_specific = if self.config.suppress_env_specific_output {
-                    String::new()
-                } else {
-                    format!(", but the execution backend has a maximum of {max_cpu}",)
-                };
-                match self.config.task.cpu_limit_behavior {
-                    TaskResourceLimitBehavior::TryWithMax => {
-                        warn!(
-                            "task requires at least {required_cpu} CPU{s}{env_specific}",
-                            s = if required_cpu == 1.0 { "" } else { "s" },
-                        );
-                        // clamp the reported constraint to what's available
-                        required_cpu = max_cpu as f64;
-                    }
-                    TaskResourceLimitBehavior::Deny => {
-                        bail!(
-                            "task requires at least {required_cpu} CPU{s}{env_specific}",
-                            s = if required_cpu == 1.0 { "" } else { "s" },
-                        );
-                    }
-                }
-            }
-            if let Some(max_memory) = partition.max_memory_per_task
-                && required_memory > max_memory
-            {
-                let env_specific = if self.config.suppress_env_specific_output {
-                    String::new()
-                } else {
-                    format!(
-                        ", but the execution backend has a maximum of {max_memory} GiB",
-                        max_memory = max_memory.as_u64() as f64 / ONE_GIBIBYTE
-                    )
-                };
-                match self.config.task.memory_limit_behavior {
-                    TaskResourceLimitBehavior::TryWithMax => {
-                        warn!(
-                            "task requires at least {required_memory} GiB of memory{env_specific}",
-                            required_memory = required_memory.as_u64() as f64 / ONE_GIBIBYTE
-                        );
-                        // clamp the reported constraint to what's available
-                        required_memory = max_memory;
-                    }
-                    TaskResourceLimitBehavior::Deny => {
-                        bail!(
-                            "task requires at least {required_memory} GiB of memory{env_specific}",
-                            required_memory = required_memory.as_u64() as f64 / ONE_GIBIBYTE
-                        );
-                    }
-                }
-            }
-        }
-
-        let sources = requirements::container(
-            inputs,
-            requirements,
-            image_overrides,
-            &self.config.task.container,
-        )?;
-
-        Ok(super::TaskExecutionConstraints {
-            sources,
-            // TODO ACF 2025-10-13: populate more meaningful values for these
-            // based on the given Slurm partition.
-            //
-            // sinfo -p <partition> -s --json | jq .sinfo[0].cpus
-            // sinfo -p <partition> -s --json | jq .sinfo[0].memory
-            cpu: required_cpu,
-            memory: required_memory.as_u64(),
-            // TODO ACF 2025-10-16: these are almost certainly wrong
-            gpu: Default::default(),
-            fpga: Default::default(),
-            disks: Default::default(),
-        })
+        self.0
+            .constraints(inputs, requirements, image_overrides, hints)
     }
 
     fn execute<'a>(
         &'a self,
         request: &'a ExecuteTaskRequest<'a>,
     ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
-        async move {
-            let backend_config = self.config.backend()?;
-            let backend_config = backend_config
-                .as_slurm_apptainer()
-                .expect("configured backend is not Slurm Apptainer");
-
-            let crankshaft_id = crankshaft::events::next_task_id();
-            let name = request.name.to_string();
-
-            // Create a task-specific cancellation token that is independent of the overall
-            // cancellation context
-            let task_token = CancellationToken::new();
-            send_event!(
-                request.context.events().crankshaft(),
-                CrankshaftEvent::TaskCreated {
-                    id: crankshaft_id,
-                    name: name.clone(),
-                    tes_id: None,
-                    token: task_token.clone(),
-                },
-            );
-
-            let run = async {
-                // Create the working directory.
-                let work_dir = request.work_dir();
-                fs::create_dir_all(&work_dir).await.with_context(|| {
-                    format!(
-                        "failed to create working directory `{path}`",
-                        path = work_dir.display()
-                    )
-                })?;
-
-                // Create an empty file for the task's stdout.
-                let stdout_path = request.stdout_path();
-                let _ = File::create(&stdout_path).await.with_context(|| {
-                    format!(
-                        "failed to create stdout file `{path}`",
-                        path = stdout_path.display()
-                    )
-                })?;
-
-                // Create an empty file for the task's stderr.
-                let stderr_path = request.stderr_path();
-                let _ = File::create(&stderr_path).await.with_context(|| {
-                    format!(
-                        "failed to create stderr file `{path}`",
-                        path = stderr_path.display()
-                    )
-                })?;
-
-                // Write the evaluated WDL command section to a host file.
-                let command_path = request.command_path();
-                fs::write(&command_path, request.command)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "failed to write command contents to `{path}`",
-                            path = command_path.display()
-                        )
-                    })?;
-
-                let Some((apptainer_script, image)) = self
-                    .apptainer
-                    .generate_script(
-                        &backend_config.apptainer,
-                        &self.config.task.shell,
-                        request,
-                        crankshaft_id,
-                    )
-                    .await?
-                else {
-                    send_event!(
-                        request.context.events().crankshaft(),
-                        CrankshaftEvent::TaskCanceled {
-                            id: crankshaft_id,
-                        },
-                    );
-
-                    return Ok(None);
-                };
-
-                let apptainer_command_path = request.attempt_dir.join(APPTAINER_COMMAND_FILE_NAME);
-                fs::write(&apptainer_command_path, apptainer_script)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "failed to write Apptainer command file `{}`",
-                            apptainer_command_path.display()
-                        )
-                    })?;
-
-                // Ensure the command files are executable
-                #[cfg(unix)]
-                {
-                    use std::fs::Permissions;
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&command_path, Permissions::from_mode(0o770)).await?;
-                    fs::set_permissions(&apptainer_command_path, Permissions::from_mode(0o770)).await?;
-                }
-
-                let permit = self
-                    .permits
-                    .acquire()
-                    .await
-                    .context("failed to acquire permit for submitting job")?;
-
-                let job = self.monitor.submit_job(backend_config, request, crankshaft_id, &apptainer_command_path).await?;
-                drop(permit);
-
-                let job_id = job.id;
-
-                let cancelled = async {
-                    send_event!(
-                        request.context.events().crankshaft(),
-                        CrankshaftEvent::TaskCanceled { id: crankshaft_id },
-                    );
-
-                    self.kill_job(job_id).await
-                };
-
-                let token = request.context.cancellation().second();
-
-                // Wait for completion or cancellation
-                let exit_code = tokio::select! {
-                    _ = task_token.cancelled() => {
-                        if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}`: {e:#}");
-                        }
-
-                        return Ok(None);
-                    }
-                    _ = token.cancelled() => {
-                        if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}`: {e:#}");
-                        }
-
-                        return Ok(None);
-                    }
-                    result = job.completed => match result.context("failed to wait for task to complete")? {
-                        Ok(exit_code) => {
-                            let exit_status = exit_code.into_exit_status();
-
-                            send_event!(
-                                request.context.events().crankshaft(),
-                                CrankshaftEvent::TaskCompleted {
-                                    id: crankshaft_id,
-                                    exit_statuses: NonEmpty::new(exit_status),
-                                }
-                            );
-
-                            exit_code.code()
-                        },
-                        Err(e) => {
-                            return Err(e);
-                        }
-                    }
-                };
-
-            Ok(Some(TaskExecutionResult {
-                execution_name_override: None,
-                image: Some(image),
-                exit_code: exit_code as i32,
-                work_dir: EvaluationPath::from_local_path(work_dir),
-                stdout: PrimitiveValue::new_file(
-                    stdout_path
-                        .into_os_string()
-                        .into_string()
-                        .expect("path should be UTF-8"),
-                )
-                .into(),
-                stderr: PrimitiveValue::new_file(
-                    stderr_path
-                        .into_os_string()
-                        .into_string()
-                        .expect("path should be UTF-8"),
-                )
-                .into(),
-                preemptions: 0,
-            }))
-        };
-
-            let result = run.await;
-            if let Err(e) = &result {
-                send_event!(
-                    request.context.events().crankshaft(),
-                    CrankshaftEvent::TaskFailed {
-                        id: crankshaft_id,
-                        message: e.to_string(),
-                    },
-                );
-            }
-
-            result
-        }
-            .boxed()
+        self.0.execute(request)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crankshaft::events::Event as CrankshaftEvent;
+    use tokio::sync::oneshot;
+
     use super::*;
     use crate::EngineEvent;
+    use crate::Events;
 
     /// Drains the engine events, returning the reported `TaskHosts` events.
     fn reported_hosts(
@@ -1591,7 +1042,7 @@ mod tests {
     fn job_monitor_ignores_malformed_rows_for_unknown_jobs() {
         let mut monitor = MonitorState::new();
         monitor.update_jobs("99|RUNNING");
-        assert!(monitor.jobs.is_empty());
+        assert!(monitor.is_empty());
     }
 
     #[test]
@@ -1873,8 +1324,13 @@ mod tests {
 
         monitor.update_jobs("42|TIMEOUT|0:0|||||||\n42.batch|CANCELLED|0:15|||||||");
 
-        let code = completion.try_recv().unwrap().unwrap();
-        assert_eq!((code.exit_code, code.signal), (0, 15));
-        assert_eq!(code.code(), 143);
+        let completion = completion.try_recv().unwrap().unwrap();
+        assert_eq!(completion.code, 143);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            assert_eq!(completion.status.code(), None);
+            assert_eq!(completion.status.signal(), Some(15));
+        }
     }
 }
