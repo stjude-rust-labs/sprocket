@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added `textDocument/codeAction` quick fixes to suppress a lint rule with an `#@ except`
+  directive, either locally or for the whole document
+  ([#XXXX](https://github.com/stjude-rust-labs/sprocket/pull/XXXX)).
+
 ## 0.25.3 - 2026-12-09
 
 ### Added

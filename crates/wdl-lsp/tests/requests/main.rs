@@ -1,6 +1,7 @@
 //! Integration tests for the LSP requests.
 
 mod call_hierarchy;
+mod code_action;
 mod code_lens;
 #[path = "../common.rs"]
 mod common;

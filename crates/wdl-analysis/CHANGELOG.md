@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added `Analyzer::code_actions` for `#@ except` lint quick fixes
+  ([#XXXX](https://github.com/stjude-rust-labs/sprocket/pull/XXXX)).
+
 ## 0.29.0 - 2026-12-09
 
 ### Added

@@ -25,6 +25,7 @@ use line_index::WideLineCol;
 use lsp_types::CallHierarchyIncomingCall;
 use lsp_types::CallHierarchyItem;
 use lsp_types::CallHierarchyOutgoingCall;
+use lsp_types::CodeActionOrCommand;
 use lsp_types::CodeLens;
 use lsp_types::CompletionResponse;
 use lsp_types::DocumentLink;
@@ -45,6 +46,7 @@ use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use url::Url;
 
+use crate::RuleMap;
 use crate::config::Config;
 use crate::document::Document;
 use crate::graph::DocumentGraphNode;
@@ -53,6 +55,7 @@ use crate::queue::AddRequest;
 use crate::queue::AnalysisQueue;
 use crate::queue::AnalyzeRequest;
 use crate::queue::CallHierarchyRequest;
+use crate::queue::CodeActionsRequest;
 use crate::queue::CodeLensRequest;
 use crate::queue::CompletionRequest;
 use crate::queue::DeleteRequest;
@@ -1077,6 +1080,38 @@ where
             anyhow!(
                 "failed to receive find all references response from analysis queue because the \
                  client channel has closed"
+            )
+        })
+    }
+
+    /// Get suppression actions for current diagnostics matching `lint_rules`.
+    pub async fn code_actions(
+        &self,
+        context: Context,
+        document: Url,
+        diagnostics: Vec<lsp_types::Diagnostic>,
+        lint_rules: &'static RuleMap,
+    ) -> Result<Option<Vec<CodeActionOrCommand>>> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Request::CodeActions(CodeActionsRequest {
+                document,
+                diagnostics,
+                lint_rules,
+                completed: tx,
+                context,
+            }))
+            .map_err(|_| {
+                anyhow!(
+                    "failed to send code actions request to the queue because the channel has \
+                     closed"
+                )
+            })?;
+
+        rx.await.map_err(|_| {
+            anyhow!(
+                "failed to receive code actions response from analysis queue because the channel \
+                 has closed"
             )
         })
     }
