@@ -28,6 +28,7 @@ use commands::CommandResult;
 use commands::Commands;
 pub use config::ColorMode;
 pub use config::Config;
+pub use config::FallbackVersion;
 pub use config::MaxConcurrentRuns;
 pub use config::ServerConfig;
 use git_testament::git_testament;

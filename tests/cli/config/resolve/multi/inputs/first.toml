@@ -1,7 +1,7 @@
 [run]
 backend = "first"
 
-[run.backends.first]
+[backends.first]
 type = "docker"
 
 [format]

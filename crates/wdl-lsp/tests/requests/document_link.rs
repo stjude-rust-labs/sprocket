@@ -61,29 +61,77 @@ async fn should_collect_document_links() {
         panic!("should produce results");
     };
 
-    verify_links(vec![
-        (Range {
-            start: Position { line: 2, character: 8 },
-            end: Position { line: 2, character: 124 },
-        }, "https://raw.githubusercontent.com/stjudecloud/workflows/d45a4c2a6d954b404db818f023b5a0453ac86fd0/tools/librarian.wdl"),
-        (Range {
-            start: Position { line: 3, character: 8 },
-            end: Position { line: 3, character: 15 },
-        }, ctx.doc_uri("foo.wdl").as_str()),
-        (Range {
-            start: Position { line: 4, character: 8 },
-            end: Position { line: 4, character: 17 },
-        }, ctx.doc_uri("foo.wdl").as_str()),
-        (Range {
-            start: Position { line: 5, character: 27 },
-            end: Position { line: 5, character: 34 },
-        }, ctx.doc_uri("foo.wdl").as_str()),
-        (Range {
-            start: Position { line: 6, character: 7 },
-            end: Position { line: 6, character: 13 },
-        },
-         // Canonicalized path is needed for macOS and Windows
-         Url::from_file_path(ctx.doc_path("module/index.wdl").canonicalize().unwrap()).unwrap().as_str())
-    ],
-    &results);
+    verify_links(
+        vec![
+            (
+                Range {
+                    start: Position {
+                        line: 2,
+                        character: 8,
+                    },
+                    end: Position {
+                        line: 2,
+                        character: 124,
+                    },
+                },
+                "https://raw.githubusercontent.com/stjudecloud/workflows/d45a4c2a6d954b404db818f023b5a0453ac86fd0/tools/librarian.wdl",
+            ),
+            (
+                Range {
+                    start: Position {
+                        line: 3,
+                        character: 8,
+                    },
+                    end: Position {
+                        line: 3,
+                        character: 15,
+                    },
+                },
+                ctx.doc_uri("foo.wdl").as_str(),
+            ),
+            (
+                Range {
+                    start: Position {
+                        line: 4,
+                        character: 8,
+                    },
+                    end: Position {
+                        line: 4,
+                        character: 17,
+                    },
+                },
+                ctx.doc_uri("foo.wdl").as_str(),
+            ),
+            (
+                Range {
+                    start: Position {
+                        line: 5,
+                        character: 27,
+                    },
+                    end: Position {
+                        line: 5,
+                        character: 34,
+                    },
+                },
+                ctx.doc_uri("foo.wdl").as_str(),
+            ),
+            (
+                Range {
+                    start: Position {
+                        line: 6,
+                        character: 7,
+                    },
+                    end: Position {
+                        line: 6,
+                        character: 13,
+                    },
+                },
+                // Canonicalized path is needed for macOS and Windows
+                Url::from_file_path(ctx.doc_path("module/index.wdl").canonicalize().unwrap())
+                    .unwrap()
+                    .as_str(),
+            ),
+        ],
+        &results,
+    );
 }

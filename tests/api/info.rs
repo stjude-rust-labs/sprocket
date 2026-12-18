@@ -6,7 +6,6 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
-use sprocket::Config;
 use sprocket::ServerConfig;
 use sprocket::server::AppState;
 use sprocket::server::ServerFailureMode;
@@ -20,10 +19,8 @@ use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
-use wdl::diagnostics::Mode;
 use wdl::engine::CancellationContext;
-use wdl::engine::ContainerImageOverrides;
-
+use wdl::engine::EvaluationConfig;
 /// Create a test server whose `AppState` reports the given failure mode.
 ///
 /// The returned router is exercised by `oneshot` requests; the temp dir is
@@ -34,34 +31,31 @@ async fn create_test_server(
     failure_mode: ServerFailureMode,
 ) -> (axum::Router, TempDir, String) {
     let temp = TempDir::new().unwrap();
+    let output_dir = temp.path().display().to_string();
 
-    let mut server_config = ServerConfig {
-        engine: wdl::engine::Config {
+    let mut server_config = ServerConfig::default();
+    server_config.validate().unwrap();
+    let eval_config = EvaluationConfig {
+        engine: wdl::engine::EngineConfig {
             output_dir: temp.path().into(),
             ..Default::default()
         },
         ..Default::default()
     };
-    server_config.validate().unwrap();
-    let output_dir = server_config.engine.output_dir.display().to_string();
+    eval_config.validate().await.unwrap();
 
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
 
-    let (_, run_manager_tx) = RunManagerSvc::spawn(
-        1000,
-        Config {
-            server: server_config,
-            ..Default::default()
-        },
-        Mode::default(),
-        true,
-        db.clone(),
-        ContainerImageOverrides::default(),
-        CancellationContext::default(),
-    )
-    .await
-    .expect("failed to spawn run manager service");
+    let (_, run_manager_tx) = RunManagerSvc::spawn()
+        .channel_buffer_size(1000)
+        .server_config(server_config)
+        .eval_config(eval_config)
+        .db(db.clone())
+        .shutdown(CancellationContext::default())
+        .call()
+        .await
+        .expect("failed to spawn run manager service");
 
     // Wait for the manager to be ready.
     let (tx, rx) = oneshot::channel();

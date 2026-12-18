@@ -13,7 +13,7 @@ use crate::Coercible;
 use crate::Object;
 use crate::TaskInputs;
 use crate::config::CallCachingMode;
-use crate::config::Config;
+use crate::config::EvaluationConfig;
 use crate::v1::task::find_key_value;
 use crate::v1::task::parse_storage_value;
 use crate::v1::validators::SettingSource;
@@ -78,12 +78,12 @@ pub(crate) fn preemptible(inputs: &TaskInputs, hints: &Object) -> Result<i64> {
 }
 
 /// Gets the `cacheable` hint from a hints map with config fallback.
-pub(crate) fn cacheable(inputs: &TaskInputs, hints: &Object, config: &Config) -> bool {
+pub(crate) fn cacheable(inputs: &TaskInputs, hints: &Object, config: &EvaluationConfig) -> bool {
     find_key_value(&[TASK_HINT_CACHEABLE], |key| {
         inputs.hint(key).or_else(|| hints.get(key))
     })
     .and_then(|(_, v)| v.as_boolean())
-    .unwrap_or(match config.task.cache {
+    .unwrap_or(match config.engine.task.cache {
         CallCachingMode::Off | CallCachingMode::Explicit => false,
         CallCachingMode::On => true,
     })

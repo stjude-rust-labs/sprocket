@@ -7,8 +7,6 @@ use axum::http::Request;
 use axum::http::StatusCode;
 use chrono::Utc;
 use http_body_util::BodyExt;
-use sprocket::Config;
-use sprocket::ServerConfig;
 use sprocket::server::AppState;
 use sprocket::server::ServerFailureMode;
 use sprocket::server::create_router;
@@ -21,6 +19,7 @@ use sprocket::system::v1::db::RunStatus;
 use sprocket::system::v1::db::SprocketCommand;
 use sprocket::system::v1::db::SqliteDatabase;
 use sprocket::system::v1::db::TaskStatus;
+use sprocket::system::v1::exec::local_configs;
 use sprocket::system::v1::exec::svc::RunManagerCmd;
 use sprocket::system::v1::exec::svc::RunManagerSvc;
 use tempfile::TempDir;
@@ -28,41 +27,28 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
-use wdl::diagnostics::Mode;
 use wdl::engine::CancellationContext;
-use wdl::engine::ContainerImageOverrides;
+use wdl::engine::config::FailureMode;
 
 /// Create a test server with a real database and filesystem.
 async fn create_test_server(pool: sqlx::SqlitePool) -> (axum::Router, Arc<dyn Database>, TempDir) {
     let temp = TempDir::new().unwrap();
 
-    let mut server_config = ServerConfig {
-        engine: wdl::engine::Config {
-            output_dir: temp.path().into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    server_config.validate().unwrap();
-    let output_dir = server_config.engine.output_dir.display().to_string();
+    let (server_config, eval_config) = local_configs(temp.path(), FailureMode::default()).await;
+    let output_dir = eval_config.engine.output_dir.display().to_string();
 
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
 
-    let (_, run_manager_tx) = RunManagerSvc::spawn(
-        1000,
-        Config {
-            server: server_config,
-            ..Default::default()
-        },
-        Mode::default(),
-        true,
-        db.clone(),
-        ContainerImageOverrides::default(),
-        CancellationContext::default(),
-    )
-    .await
-    .expect("failed to create run manager service");
+    let (_, run_manager_tx) = RunManagerSvc::spawn()
+        .channel_buffer_size(1000)
+        .server_config(server_config)
+        .eval_config(eval_config)
+        .db(db.clone())
+        .shutdown(CancellationContext::default())
+        .call()
+        .await
+        .expect("failed to spawn run manager service");
 
     // Wait for the manager to be ready.
     let (tx, rx) = oneshot::channel();
@@ -923,7 +909,6 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     // Run summary, including the execution environment and transfer proxy.
     assert_eq!(json["run"]["uuid"], run_id.to_string().as_str());
     assert_eq!(json["run"]["name"], "metrics-run");
-    assert_eq!(json["run"]["backend"]["name"], "hpc");
     assert_eq!(json["run"]["backend"]["type"], "lsf_apptainer");
     assert_eq!(
         json["run"]["backend"]["info"]["max_concurrency"],

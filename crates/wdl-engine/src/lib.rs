@@ -42,7 +42,9 @@ mod tree;
 mod units;
 mod value;
 
-pub use config::Config;
+pub use config::BackendConfig;
+pub use config::EngineConfig;
+pub use config::EvaluationConfig;
 pub use engine::*;
 pub use eval::*;
 pub use inputs::*;

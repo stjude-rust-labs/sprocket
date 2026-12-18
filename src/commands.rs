@@ -14,7 +14,6 @@ use dialoguer::Confirm;
 use nonempty::NonEmpty;
 use similar::DiffableStr;
 use tracing::warn;
-use wdl::engine::Config as EngineConfig;
 
 pub mod analyzer;
 pub mod check;
@@ -32,15 +31,9 @@ pub mod server;
 pub mod test;
 pub mod validate;
 
-/// Determines whether the engine is configured to run tasks with Docker.
-///
-/// A misnamed backend is reported as not using Docker; the configuration is
-/// validated before evaluation starts, which is where that is diagnosed.
-pub fn uses_docker_backend(engine: &EngineConfig) -> bool {
-    engine
-        .backend()
-        .map(|config| config.as_docker().is_some())
-        .unwrap_or(false)
+/// Determines whether the configured backend runs tasks with Docker.
+pub fn uses_docker_backend(backend: &wdl::engine::BackendConfig) -> bool {
+    backend.as_docker().is_some()
 }
 
 /// Warns that terminating Sprocket leaves Docker containers, and the files

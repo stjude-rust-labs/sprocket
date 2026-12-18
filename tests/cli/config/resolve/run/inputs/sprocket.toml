@@ -1,94 +1,94 @@
 [run]
 backend = "first"
 
-[run.backends.first]
+[backends.first]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[run.backends.first.auth]
+[backends.first.auth]
 type = "basic"
 username = "foo"
 password = "secret!"
 
-[run.backends.second]
+[backends.second]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[run.backends.second.auth]
+[backends.second.auth]
 type = "bearer"
 token = "secret!"
 
-[run.backends.third]
+[backends.third]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[run.backends.third.auth]
+[backends.third.auth]
 type = "oauth"
 client_id = "foo"
 client_secret = "secret!"
 authorization = "http://example.com/"
 token = "http://example.com/"
 
-[run.storage.azure.auth]
+[engines.run.storage.azure.auth]
 account_name = "foo"
 access_key = "secret!"
 
-[run.storage.s3.auth]
+[engines.run.storage.s3.auth]
 access_key_id = "foo"
 secret_access_key = "secret!"
 
-[run.storage.google.auth]
+[engines.run.storage.google.auth]
 access_key = "foo"
 secret = "secret!"
 
-[server.engine.backends.first]
+[backends.first_server]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[server.engine.backends.first.auth]
+[backends.first_server.auth]
 type = "basic"
 username = "foo"
 password = "secret!"
 
-[server.engine.backends.second]
+[backends.second_server]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[server.engine.backends.third]
+[backends.third_server]
 type = "tes"
 service = "https://example.com/"
 inputs = "http://example.com/inputs/"
 outputs = "http://example.com/outputs/"
 
-[server.engine.backends.third.auth]
+[backends.third_server.auth]
 type = "oauth"
 client_id = "foo"
 client_secret = "secret!"
 authorization = "http://example.com/"
 token = "http://example.com/"
 
-[server.engine.backends.second.auth]
+[backends.second_server.auth]
 type = "bearer"
 token = "secret!"
 
-[server.engine.storage.azure.auth]
+[engines.server.storage.azure.auth]
 account_name = "foo"
 access_key = "secret!"
 
-[server.engine.storage.s3.auth]
+[engines.server.storage.s3.auth]
 access_key_id = "foo"
 secret_access_key = "secret!"
 
-[server.engine.storage.google.auth]
+[engines.server.storage.google.auth]
 access_key = "foo"
 secret = "secret!"
