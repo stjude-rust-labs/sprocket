@@ -462,7 +462,11 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 result => result,
             };
 
-            self.none_would_cause_error |= none_would_cause_error;
+            self.none_would_cause_error = if self.placeholders == 0 {
+                false
+            } else {
+                self.none_would_cause_error | none_would_cause_error
+            };
             result
         }
         .boxed()
@@ -1701,6 +1705,7 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         let (target, index) = expr.operands();
         let target_value = self.evaluate_expr(&target).await?;
         if self.evaluates_to_none(&target_value) {
+            self.evaluate_expr(&index).await?;
             return Ok(target_value);
         }
 
@@ -2670,6 +2675,7 @@ pub(crate) mod tests {
         let mut env = TestEnv::default();
         env.insert_name("opt", Value::new_none(Type::None));
         env.insert_name("sopt", Value::new_none(Type::None));
+        env.insert_name("aopt", Value::new_none(Type::None));
         env.insert_name(
             "a",
             Array::new(
@@ -2741,6 +2747,8 @@ pub(crate) mod tests {
                     r#""~{select_first([opt])} ~{a[10]}""#,
                     "array index 10 is out of range",
                 ),
+                (r#""~{aopt[a[10]]}""#, "array index 10 is out of range"),
+                (r#""~{aopt[1 / 0]}""#, "attempt to divide by zero"),
                 (r#""~{"~{opt}x" + 1 / 0}""#, "attempt to divide by zero"),
             ] {
                 let diagnostic = match eval_v1_expr(&env, version, source).await {
