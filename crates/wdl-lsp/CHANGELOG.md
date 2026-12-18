@@ -30,6 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 * Requests doing symbol lookup (e.g., `textDocument/definition`, `textDocument/rename`, etc.) will
   no longer consider unrelated identifiers (e.g., `requirements` section keys)
   ([#1443](https://github.com/stjude-rust-labs/sprocket/pull/1443)).
+* `textDocument/rename` requests will now recognize form-3 import members (e.g., `member` in
+  `import { member } from "foo.wdl"`)
+  ([#1568](https://github.com/stjude-rust-labs/sprocket/pull/1568)).
 
 ## 0.25.3 - 2026-12-09
 
