@@ -194,6 +194,9 @@ severity = "note"
 [check.rules.StructOverMap]
 severity = "note"
 
+[check.rules.StructLiteralOverObject]
+severity = "note"
+
 [analyzer]
 lint = false
 

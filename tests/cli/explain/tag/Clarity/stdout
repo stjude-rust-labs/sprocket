@@ -10,4 +10,5 @@ Rules with the tag `Clarity`:
   - MutableContainerTag
   - NamingConvention
   - RedundantContainerArray
+  - StructLiteralOverObject
   - StructOverMap

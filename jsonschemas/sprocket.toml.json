@@ -396,6 +396,9 @@
             },
             "StructOverMap": {
               "severity": "note"
+            },
+            "StructLiteralOverObject": {
+              "severity": "note"
             }
           }
         }
@@ -800,6 +803,13 @@
         "StructOverMap": {
           "description": "The `StructOverMap` rule.",
           "$ref": "#/$defs/StructOverMapConfig",
+          "default": {
+            "severity": "note"
+          }
+        },
+        "StructLiteralOverObject": {
+          "description": "The `StructLiteralOverObject` rule.",
+          "$ref": "#/$defs/StructLiteralOverObjectConfig",
           "default": {
             "severity": "note"
           }
@@ -1613,6 +1623,18 @@
     },
     "StructOverMapConfig": {
       "description": "Configuration for the `StructOverMap` lint rule.",
+      "type": "object",
+      "properties": {
+        "severity": {
+          "description": "The severity of the rule's diagnostics: `off`, `note` or `warning`.",
+          "$ref": "#/$defs/RuleSeverity",
+          "default": "note"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StructLiteralOverObjectConfig": {
+      "description": "Configuration for the `StructLiteralOverObject` lint rule.",
       "type": "object",
       "properties": {
         "severity": {

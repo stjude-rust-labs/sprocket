@@ -589,5 +589,8 @@ define_rules_config! {
         "StructOverMap" => struct_over_map: StructOverMapConfig {
             severity = RuleSeverity::Note;
         }
+        "StructLiteralOverObject" => struct_literal_over_object: StructLiteralOverObjectConfig {
+            severity = RuleSeverity::Note;
+        }
     }
 }

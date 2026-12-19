@@ -1,0 +1,24 @@
+note[StructLiteralOverObject]: `object` literal bound to a declaration of type `Person`
+   ┌─ tests/lints/struct-literal-over-object/source.wdl:12:29
+   │
+12 │         Person from_input = object {
+   │                             ^^^^^^
+   │
+   = help: replace the `object` literal with a `Person` literal
+
+note[StructLiteralOverObject]: `object` literal bound to a declaration of type `Person`
+   ┌─ tests/lints/struct-literal-over-object/source.wdl:18:27
+   │
+18 │     Person private_decl = object {
+   │                           ^^^^^^
+   │
+   = help: replace the `object` literal with a `Person` literal
+
+note[StructLiteralOverObject]: `object` literal bound to a declaration of type `Person`
+   ┌─ tests/lints/struct-literal-over-object/source.wdl:26:30
+   │
+26 │         Person from_output = object {
+   │                              ^^^^^^
+   │
+   = help: replace the `object` literal with a `Person` literal
+

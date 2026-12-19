@@ -183,6 +183,7 @@ fn all_rules(config: &Config) -> Vec<Box<dyn Rule + Send + Sync>> {
         Box::new(rules::InlineInstall::new(config)),
         Box::new(rules::ShellSplittingRule::new(config)),
         Box::new(rules::ParameterizedResourcesRule::new(config)),
+        Box::new(rules::StructLiteralOverObject::new(config)),
         Box::new(rules::StructOverMap::new(config)),
     ];
 
