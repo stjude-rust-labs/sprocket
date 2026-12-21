@@ -117,7 +117,7 @@ smallvec = "1.15.1"
 spdx = "0.13.4"
 sprocket-test-types = { version = "0.4.0", path = "crates/sprocket-test-types" }
 sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "migrate"] }
-ssh-key = "0.7.0"
+ssh-key = "0.7.1"
 strsim = "0.11.1"
 struct-patch = "0.14.0"
 strum = { version = "0.28", features = ["derive"] }
