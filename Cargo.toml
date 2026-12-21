@@ -31,7 +31,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 ammonia = "4.2.4"
 anyhow = "1.0.100"
-approx = "0.5.1"
+approx = "0.7.0"
 arrayvec = { version = "0.7.6", features = ["serde"] }
 async-lsp = "0.2.4"
 async-trait = "0.1.92"
@@ -70,7 +70,7 @@ ignore = "0.4.25"
 indexmap = "2.13.0"
 indicatif = "0.18.3"
 itertools = "0.15.0"
-jsonschema = "0.63.0"
+jsonschema = "0.64.0"
 libc = "0.2"
 libtest-mimic = "^0.8.1"
 line-index = "0.1.2"
@@ -149,7 +149,7 @@ wdl = { version = "0.23.12", path = "crates/wdl", features = ["engine", "lint", 
 wdl-modules = { version = "0.5.0", path = "crates/wdl-modules", features = ["git-resolver"] }
 which = "8.0.0"
 whoami = "2.1.0"
-windows-sys = "0.61"
+windows-sys = "0.101"
 zip = { version = "9.0.5", default-features = false, features = [] }
 
 [workspace.lints.rust]
