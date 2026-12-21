@@ -14,13 +14,12 @@ documentation = "https://docs.rs/wdl-engine"
 anyhow = { workspace = true }
 arrayvec = { workspace = true }
 bimap = { workspace = true }
-blake3 = { workspace = true }
+blake3 = { workspace = true, features = ["rayon"] }
 bytesize = { workspace = true }
 chrono = { workspace = true }
 cloud-copy = { workspace = true }
 codespan-reporting = { workspace = true }
 crankshaft = { workspace = true }
-dirs = { workspace = true }
 futures = { workspace = true }
 globset = { workspace = true }
 indexmap = { workspace = true }
@@ -67,7 +66,6 @@ pretty_assertions = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-test = { workspace = true }
 walkdir = { workspace = true }
-which = { workspace = true }
 
 [lints]
 workspace = true

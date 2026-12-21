@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* `sprocket format` now removes `input:` from call statements in WDL 1.2+ when
+  `upgrade_deprecations = true` ([#1517](https://github.com/stjude-rust-labs/sprocket/pull/1517)).
+
 ### Changed
 
 * `FormatElement` now has a `document_version` field which will allow version aware formatting

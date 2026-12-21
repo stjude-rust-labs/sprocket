@@ -314,6 +314,10 @@ pub struct Task {
     pub status: TaskStatus,
     /// Exit status from task completion.
     pub exit_status: Option<i32>,
+    /// The signal that terminated the task, if it was terminated by one.
+    pub exit_signal: Option<i32>,
+    /// The reason the scheduler gave for ending the task, if any.
+    pub termination_reason: Option<String>,
     /// Error message if task failed.
     pub error: Option<String>,
     /// The stable WDL call path shared by every attempt of the same call.
@@ -351,6 +355,12 @@ pub struct Task {
     /// The job ID for LSF and Slurm, or the task ID for TES. `None` for other
     /// backends and for attempts that were never submitted.
     pub external_id: Option<String>,
+    /// The hosts the LSF or Slurm scheduler ran this attempt on, as a JSON
+    /// array of hostnames.
+    ///
+    /// `None` for other backends, for attempts that never started, and for
+    /// attempts recorded before hosts were tracked.
+    pub hosts: Option<String>,
     /// Timestamp when task was created.
     pub created_at: DateTime<Utc>,
     /// Timestamp when task started executing.
