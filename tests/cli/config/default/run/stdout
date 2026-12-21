@@ -18,8 +18,9 @@ reorder_sections = false
 # Whether to eagerly upgrade deprecated WDL constructs.
 #
 # Currently this includes changing curly brace command sections (`{}`)
-# into heredoc command sections (`<<<>>>`) and changing dollar-style
-# placeholders (`${}`) into tilde-style placeholders (`~{}`).
+# into heredoc command sections (`<<<>>>`), changing dollar-style
+# placeholders (`${}`) into tilde-style placeholders (`~{}`), and
+# removing the `input:` keyword from call statements in WDL v1.2+.
 upgrade_deprecations = false
 # The newline style.
 newline_style = "auto"
