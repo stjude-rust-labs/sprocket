@@ -229,6 +229,8 @@ pub struct CodeActionsRequest<Context> {
     pub diagnostics: Vec<lsp_types::Diagnostic>,
     /// The lint rules that support suppression actions.
     pub lint_rules: &'static RuleMap,
+    /// Whether or not the client supports versioned document changes.
+    pub document_changes: bool,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<Vec<CodeActionOrCommand>>>,
     /// The context to provide to the progress callback.
@@ -772,6 +774,7 @@ where
                     document,
                     diagnostics,
                     lint_rules,
+                    document_changes,
                     completed,
                     context,
                 }) => {
@@ -783,7 +786,13 @@ where
                     }
 
                     let graph = self.graph.read();
-                    match handlers::code_actions(&graph, &document, &diagnostics, lint_rules) {
+                    match handlers::code_actions(
+                        &graph,
+                        &document,
+                        &diagnostics,
+                        lint_rules,
+                        document_changes,
+                    ) {
                         Ok(result) => {
                             debug!(
                                 "code actions request completed in {elapsed:?}",

@@ -8,15 +8,20 @@
 //! See: [LSP Specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocument_codeAction)
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 
 use anyhow::Result;
+use indexmap::IndexMap;
+use indexmap::map::Entry;
 use line_index::LineIndex;
 use lsp_types::CodeAction;
 use lsp_types::CodeActionKind;
 use lsp_types::CodeActionOrCommand;
 use lsp_types::Diagnostic;
+use lsp_types::DocumentChanges;
 use lsp_types::NumberOrString;
+use lsp_types::OneOf;
+use lsp_types::OptionalVersionedTextDocumentIdentifier;
+use lsp_types::TextDocumentEdit;
 use lsp_types::TextEdit;
 use lsp_types::WorkspaceEdit;
 use rowan::TextRange;
@@ -36,32 +41,54 @@ use crate::handlers::common::range_from_span;
 /// Gets the code actions for the given diagnostics in a document.
 ///
 /// Only offers actions for lint diagnostics still present in the document.
+///
+/// If the client supports `document_changes`, the edits carry the version of
+/// the document that was analyzed so the client can reject outdated ones.
 pub fn code_actions(
     graph: &DocumentGraph,
     document_uri: &Url,
     diagnostics: &[Diagnostic],
     lint_rules: &RuleMap,
+    document_changes: bool,
 ) -> Result<Vec<CodeActionOrCommand>> {
-    let (_, root, lines, document) = ensure_analyzed(graph, document_uri)?;
+    let (index, root, lines, document) = ensure_analyzed(graph, document_uri)?;
+    let document_version = graph.get(index).parse_state().version();
     // Client diagnostics can be stale. Match them against the current lint
     // results and use only the analyzer's spans for syntax tree lookups.
-    let requested: HashMap<_, _> = diagnostics
-        .iter()
-        .filter_map(|d| {
-            let NumberOrString::String(rule) = d.code.as_ref()? else {
-                return None;
-            };
-            Some(((rule.as_str(), d.range), d))
-        })
-        .collect();
+    let mut requested: HashMap<_, Vec<_>> = HashMap::new();
+    for diagnostic in diagnostics {
+        if let Some(NumberOrString::String(rule)) = &diagnostic.code {
+            requested
+                .entry((rule.as_str(), diagnostic.range))
+                .or_default()
+                .push(diagnostic);
+        }
+    }
 
     let text = root.to_string();
     let version = root
         .children()
         .find(|n| n.kind() == SyntaxKind::VersionStatementNode);
 
-    let mut seen = HashSet::new();
-    let mut actions = Vec::new();
+    let workspace_edit = |edit: TextEdit| {
+        if !document_changes {
+            return WorkspaceEdit::new(HashMap::from([(document_uri.clone(), vec![edit])]));
+        }
+
+        WorkspaceEdit {
+            document_changes: Some(DocumentChanges::Edits(vec![TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier {
+                    uri: document_uri.clone(),
+                    version: document_version,
+                },
+                edits: vec![OneOf::Left(edit)],
+            }])),
+            ..Default::default()
+        }
+    };
+
+    // Diagnostics that share a rule and target are fixed by the same action.
+    let mut actions = IndexMap::new();
     for current in document.diagnostics() {
         let (Some(rule), Some(label)) = (current.rule(), current.labels().next()) else {
             continue;
@@ -74,7 +101,7 @@ pub fn code_actions(
         if text.get(span.start()..span.end()).is_none() {
             continue;
         }
-        let Some(&diagnostic) = requested.get(&(rule, range_from_span(span, &lines)?)) else {
+        let Some(matched) = requested.remove(&(rule, range_from_span(span, &lines)?)) else {
             continue;
         };
 
@@ -98,9 +125,15 @@ pub fn code_actions(
             .filter(|_| exceptable(SyntaxKind::VersionStatementNode));
 
         for target in [local.as_ref(), global].into_iter().flatten() {
-            if !seen.insert((rule, target.text_range())) {
-                continue;
-            }
+            let matched = matched.iter().copied().cloned();
+            let entry = match actions.entry((rule, target.text_range())) {
+                Entry::Occupied(mut entry) => {
+                    let action: &mut CodeAction = entry.get_mut();
+                    action.diagnostics.get_or_insert_default().extend(matched);
+                    continue;
+                }
+                Entry::Vacant(entry) => entry,
+            };
 
             let Some(edit) = except_edit(&text, &lines, target, rule)? else {
                 continue;
@@ -110,21 +143,20 @@ pub fn code_actions(
                 SyntaxKind::VersionStatementNode => "document",
                 kind => kind.describe(),
             };
-            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+            entry.insert(CodeAction {
                 title: format!("Suppress `{rule}` for this {scope}"),
                 kind: Some(CodeActionKind::QUICKFIX),
-                diagnostics: Some(vec![diagnostic.clone()]),
-                edit: Some(WorkspaceEdit {
-                    changes: Some(HashMap::from([(document_uri.clone(), vec![edit])])),
-                    document_changes: None,
-                    change_annotations: None,
-                }),
+                diagnostics: Some(matched.collect()),
+                edit: Some(workspace_edit(edit)),
                 ..Default::default()
-            }));
+            });
         }
     }
 
-    Ok(actions)
+    Ok(actions
+        .into_values()
+        .map(CodeActionOrCommand::CodeAction)
+        .collect())
 }
 
 /// Gets the indentation of a node if it is the first thing on its line.
@@ -136,6 +168,14 @@ fn indentation<'a>(text: &'a str, node: &SyntaxNode) -> Option<&'a str> {
         .chars()
         .all(|c| c == ' ' || c == '\t')
         .then_some(prefix)
+}
+
+/// Gets the line ending used by the first line of the text.
+fn line_ending(text: &str) -> &'static str {
+    match text.split_once('\n') {
+        Some((line, _)) if line.ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
 }
 
 /// Builds the edit that excepts `rule` for the `target` node.
@@ -159,7 +199,10 @@ fn except_edit(
 
         (
             target.text_range().start(),
-            format!("#@ except: {rule}\n{indent}"),
+            format!(
+                "#@ except: {rule}{newline}{indent}",
+                newline = line_ending(text)
+            ),
         )
     };
 

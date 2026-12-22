@@ -1087,12 +1087,16 @@ where
     }
 
     /// Get suppression actions for current diagnostics matching `lint_rules`.
+    ///
+    /// The edits are tied to the analyzed version of the document if the client
+    /// supports `document_changes`.
     pub async fn code_actions(
         &self,
         context: Context,
         document: Url,
         diagnostics: Vec<lsp_types::Diagnostic>,
         lint_rules: &'static RuleMap,
+        document_changes: bool,
     ) -> Result<Option<Vec<CodeActionOrCommand>>> {
         let (tx, rx) = oneshot::channel();
         self.sender
@@ -1100,6 +1104,7 @@ where
                 document,
                 diagnostics,
                 lint_rules,
+                document_changes,
                 completed: tx,
                 context,
             }))

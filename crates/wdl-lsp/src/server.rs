@@ -130,6 +130,9 @@ struct ClientSupport {
     /// Whether or not the client supports `textDocument/prepareRename`
     /// requests.
     pub prepare_rename: bool,
+    /// Whether or not the client supports versioned document changes in
+    /// workspace edits.
+    pub document_changes: bool,
 }
 
 impl ClientSupport {
@@ -171,6 +174,12 @@ impl ClientSupport {
                 .as_ref()
                 .and_then(|c| c.rename.as_ref())
                 .and_then(|c| c.prepare_support)
+                .unwrap_or(false),
+            document_changes: capabilities
+                .workspace
+                .as_ref()
+                .and_then(|c| c.workspace_edit.as_ref())
+                .and_then(|c| c.document_changes)
                 .unwrap_or(false),
         }
     }
@@ -989,7 +998,8 @@ impl<S: 'static> Server<S> {
                 Message::Request(request) => match request {
                     Request::CodeAction { params, tx } => {
                         let state = state.read().await;
-                        Self::code_action(params, tx, &state).await
+                        let client_support = client_support.get().expect("should be initialized");
+                        Self::code_action(params, tx, &state, client_support).await
                     }
                     Request::CodeLens { params, tx } => {
                         let state = state.read().await;
@@ -1286,6 +1296,7 @@ impl<S: 'static> Server<S> {
         params: CodeActionParams,
         tx: RequestResponseSender<Option<CodeActionResponse>>,
         state: &ServerState<S>,
+        client_support: &ClientSupport,
     ) {
         if !state.config.options.lint.enabled
             || params.context.diagnostics.is_empty()
@@ -1303,6 +1314,7 @@ impl<S: 'static> Server<S> {
                 params.text_document.uri,
                 params.context.diagnostics,
                 &wdl_lint::RULE_MAP,
+                client_support.document_changes,
             )
             .await
             .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
