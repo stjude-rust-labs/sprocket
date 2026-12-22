@@ -5,6 +5,7 @@ use wdl_grammar::lexer::v1::EscapeToken;
 use wdl_grammar::lexer::v1::Logos;
 
 use super::Minus;
+use super::ObjectKeyword;
 use crate::AstNode;
 use crate::AstToken;
 use crate::Ident;
@@ -2863,6 +2864,11 @@ pub struct LiteralObject<N: TreeNode = SyntaxNode>(N);
 
 #[cfg_attr(feature = "unstable-python", sprocket_py_macros::ast_methods)]
 impl<N: TreeNode> LiteralObject<N> {
+    /// Gets the `object` keyword of the literal object.
+    pub fn keyword(&self) -> ObjectKeyword<N::Token> {
+        self.token().expect("object literal should have a keyword")
+    }
+
     /// Gets the items of the literal object.
     pub fn items(&self) -> impl Iterator<Item = LiteralObjectItem<N>> + use<'_, N> {
         self.children()

@@ -874,6 +874,7 @@ class LiteralNull(AstNode):
 @typing.final
 class LiteralObject(AstNode):
     def items(self) -> list[LiteralObjectItem]: ...
+    def keyword(self) -> ObjectKeyword: ...
 
 @typing.final
 class LiteralObjectItem(AstNode):
