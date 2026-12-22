@@ -28,6 +28,7 @@ use crate::analysis::Source;
 use crate::config::Config;
 use crate::config::FallbackVersion;
 use crate::config::ServerConfig;
+use crate::system::v1::db::Cursor;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::DatabaseError;
 use crate::system::v1::db::LogSource;
@@ -260,11 +261,11 @@ impl RunManagerSvc {
                 RunManagerCmd::List {
                     status,
                     limit,
-                    offset,
+                    after,
                     rx,
                 } => {
-                    trace!(?status, ?limit, ?offset, "received `List` command");
-                    let result = list_runs(&self.db, status, limit, offset).await;
+                    trace!(?status, ?limit, ?after, "received `List` command");
+                    let result = list_runs(&self.db, status, limit, after).await;
                     let _ = rx.send(result);
                 }
                 RunManagerCmd::Cancel { id, rx } => {
@@ -282,26 +283,26 @@ impl RunManagerSvc {
                     let result = get_session_for_run(&self.db, id).await;
                     let _ = rx.send(result);
                 }
-                RunManagerCmd::ListSessions { limit, offset, rx } => {
-                    trace!(?limit, ?offset, "received `ListSessions` command");
-                    let result = list_sessions(&self.db, limit, offset).await;
+                RunManagerCmd::ListSessions { limit, after, rx } => {
+                    trace!(?limit, ?after, "received `ListSessions` command");
+                    let result = list_sessions(&self.db, limit, after).await;
                     let _ = rx.send(result);
                 }
                 RunManagerCmd::ListTasks {
                     run_id,
                     status,
                     limit,
-                    offset,
+                    after,
                     rx,
                 } => {
                     trace!(
                         ?run_id,
                         ?status,
                         ?limit,
-                        ?offset,
+                        ?after,
                         "received `ListTasks` command"
                     );
-                    let result = list_tasks(&self.db, run_id, status, limit, offset).await;
+                    let result = list_tasks(&self.db, run_id, status, limit, after).await;
                     let _ = rx.send(result);
                 }
                 RunManagerCmd::CountRunTasksByStatus { run_id, rx } => {
@@ -318,17 +319,17 @@ impl RunManagerSvc {
                     name,
                     stream,
                     limit,
-                    offset,
+                    after,
                     rx,
                 } => {
                     trace!(
                         ?name,
                         ?stream,
                         ?limit,
-                        ?offset,
+                        ?after,
                         "received `GetTaskLogs` command"
                     );
-                    let result = get_task_logs(&self.db, name, stream, limit, offset).await;
+                    let result = get_task_logs(&self.db, name, stream, limit, after).await;
                     let _ = rx.send(result);
                 }
                 RunManagerCmd::Drain { rx } => {
@@ -587,12 +588,13 @@ async fn list_runs(
     db: &Arc<dyn Database>,
     status: Option<RunStatus>,
     limit: Option<i64>,
-    offset: Option<i64>,
+    after: Option<Cursor>,
 ) -> Result<ListRunsResponse, DatabaseError> {
-    let page = db.read_runs(status, limit, offset).await?;
+    let page = db.read_runs(status, limit, after.as_ref()).await?;
     Ok(ListRunsResponse {
         runs: page.records,
         total: page.total,
+        next: page.next,
     })
 }
 
@@ -726,12 +728,13 @@ async fn get_run_outputs(
 async fn list_sessions(
     db: &Arc<dyn Database>,
     limit: Option<i64>,
-    offset: Option<i64>,
+    after: Option<Cursor>,
 ) -> Result<ListSessionsResponse, DatabaseError> {
-    let page = db.read_sessions(limit, offset).await?;
+    let page = db.read_sessions(limit, after.as_ref()).await?;
     Ok(ListSessionsResponse {
         sessions: page.records,
         total: page.total,
+        next: page.next,
     })
 }
 
@@ -765,12 +768,13 @@ async fn list_tasks(
     run_id: Option<Uuid>,
     status: Option<TaskStatus>,
     limit: Option<i64>,
-    offset: Option<i64>,
+    after: Option<Cursor>,
 ) -> Result<ListTasksResponse, DatabaseError> {
-    let page = db.read_tasks(run_id, status, limit, offset).await?;
+    let page = db.read_tasks(run_id, status, limit, after.as_ref()).await?;
     Ok(ListTasksResponse {
         tasks: page.records,
         total: page.total,
+        next: page.next,
     })
 }
 
@@ -795,12 +799,15 @@ async fn get_task_logs(
     name: String,
     stream: Option<LogSource>,
     limit: Option<i64>,
-    offset: Option<i64>,
+    after: Option<Cursor>,
 ) -> Result<ListTaskLogsResponse, DatabaseError> {
-    let page = db.read_task_logs(&name, stream, limit, offset).await?;
+    let page = db
+        .read_task_logs(&name, stream, limit, after.as_ref())
+        .await?;
     Ok(ListTaskLogsResponse {
         logs: page.records,
         total: page.total,
+        next: page.next,
     })
 }
 

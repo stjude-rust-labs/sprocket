@@ -404,6 +404,7 @@ enum RunResult {
 
 #[derive(Debug)]
 struct TestIdentifier {
+    doc_id: Arc<String>,
     doc_name: Arc<str>,
     target: Arc<str>,
     test_name: Arc<str>,
@@ -596,10 +597,19 @@ enum IterationResult {
     Fail(anyhow::Error),
 }
 
-type TestResults = Vec<Result<IterationResult>>;
+struct TestResults {
+    run_root: Arc<Path>,
+    iterations: Vec<Result<IterationResult>>,
+}
+
 type TargetResults = IndexMap<Arc<str>, TestResults>;
-type DocumentResults = IndexMap<Arc<str>, TargetResults>;
-type FullResults = IndexMap<Arc<str>, DocumentResults>;
+
+struct DocumentResults {
+    name: Arc<str>,
+    targets: IndexMap<Arc<str>, TargetResults>,
+}
+
+type FullResults = IndexMap<Arc<String>, DocumentResults>;
 
 /// An individual test iteration.
 #[derive(Debug)]
@@ -837,6 +847,7 @@ impl Runner {
         tasks: &mut Vec<TestTask>,
     ) -> Result<()> {
         let wdl_document = analysis.document();
+        let doc_id = wdl_document.id().clone();
         let doc_name: Arc<str> = Path::new(&*wdl_document.path())
             .with_extension("")
             .file_name()
@@ -861,9 +872,16 @@ impl Runner {
                 let is_workflow = callable.is_workflow();
 
                 let test_name: Arc<str> = test.name.0.value.into();
-                let run_root: Arc<Path> = self.root.join(&*target).join(&*test_name).into();
+                let run_root: Arc<Path> = self.root.join(Uuid::new_v4().to_string()).into();
+                create_run_dir(&run_root)?;
 
-                target_results.insert(test_name.clone(), Vec::new());
+                target_results.insert(
+                    test_name.clone(),
+                    TestResults {
+                        run_root: run_root.clone(),
+                        iterations: Vec::new(),
+                    },
+                );
                 let assertions = Arc::new(test.assertions);
                 for (test_num, run_inputs) in test.inputs.cartesian_product().enumerate() {
                     let test_num = test_num + 1; // start count at 1
@@ -913,6 +931,7 @@ impl Runner {
 
                     tasks.push(TestTask {
                         id: TestIdentifier {
+                            doc_id: doc_id.clone(),
                             doc_name: doc_name.clone(),
                             target: target.clone(),
                             test_name: test_name.clone(),
@@ -927,7 +946,13 @@ impl Runner {
             }
             document_results.insert(target.clone(), target_results);
         }
-        all_results.insert(doc_name, document_results);
+        all_results.insert(
+            doc_id,
+            DocumentResults {
+                name: doc_name,
+                targets: document_results,
+            },
+        );
 
         Ok(())
     }
@@ -946,8 +971,9 @@ impl Runner {
 
         let test_iteration = result.context("joining futures")?;
         let test_results = all_results
-            .get_mut(&*test_iteration.id.doc_name)
+            .get_mut(&test_iteration.id.doc_id)
             .expect("document should exist")
+            .targets
             .get_mut(&*test_iteration.id.target)
             .expect("target should exist")
             .get_mut(&*test_iteration.id.test_name)
@@ -962,7 +988,7 @@ impl Runner {
                 self.output,
             )
             .await;
-        test_results.push(evaluation);
+        test_results.iterations.push(evaluation);
 
         Ok(())
     }
@@ -1036,7 +1062,6 @@ impl Runner {
 
 async fn summarize_results(
     results: FullResults,
-    root: &Path,
     clean: bool,
     errors: &mut Vec<Arc<anyhow::Error>>,
     output: CommandOutput,
@@ -1045,15 +1070,15 @@ async fn summarize_results(
     output.blank();
 
     let mut any_results = false;
-    for (document_name, target_results) in results {
-        for (target_name, results) in target_results {
-            let target_dir = root.join(&*target_name);
+    for document in results.into_values() {
+        let document_name = document.name;
+        for (target_name, results) in document.targets {
             for (test_name, test_results) in results {
                 let mut success_counter = 0usize;
                 let mut fail_counter = 0usize;
                 let mut err_counter = 0usize;
 
-                for result in test_results {
+                for result in test_results.iterations {
                     any_results = true;
                     match result {
                         Ok(IterationResult::Success) => {
@@ -1069,9 +1094,8 @@ async fn summarize_results(
                         }
                     }
                 }
-                if clean && err_counter == 0 && fail_counter == 0 {
-                    let test_dir = target_dir.join(&*test_name);
-                    let _ = remove_dir_all(&test_dir).await;
+                if clean && success_counter > 0 && err_counter == 0 && fail_counter == 0 {
+                    let _ = remove_dir_all(&test_results.run_root).await;
                 }
                 let id = format!("{document_name}::{target_name}::{test_name}");
                 if err_counter > 0 {
@@ -1102,13 +1126,16 @@ async fn summarize_results(
                     );
                 }
             }
-            // If the target directory is empty, remove it; otherwise leave it.
-            let _ = remove_dir(root.join(&*target_name));
         }
     }
     if !any_results {
         output.skipped("test execution because no runnable tests were found")
     }
+}
+
+fn create_run_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path)
+        .with_context(|| format!("creating test run directory `{}`", path.display()))
 }
 
 fn resolve_test_paths(
@@ -1465,6 +1492,7 @@ pub async fn test(
     let engine = Engine::new(engine_config)
         .await
         .context("failed to create WDL evaluation engine")?;
+    create_run_dir(&run_dir)?;
     let cancellation = CancellationContext::new(FailureMode::Fast);
     let runner = Runner {
         root: run_dir,
@@ -1534,7 +1562,6 @@ pub async fn test(
                         if !cancellation.user_canceled() {
                             summarize_results(
                                 results,
-                                &runner.root,
                                 !args.no_clean,
                                 &mut errors,
                                 output,
@@ -1568,6 +1595,81 @@ pub async fn test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn summary_cleanup_uses_allocated_directories() -> Result<()> {
+        for (clean, iterations, retained, error_count) in [
+            (true, vec![Ok(IterationResult::Success)], false, 0),
+            (false, vec![Ok(IterationResult::Success)], true, 0),
+            (
+                true,
+                vec![Ok(IterationResult::Fail(anyhow!("failed")))],
+                true,
+                1,
+            ),
+            (true, vec![Err(anyhow!("errored"))], true, 1),
+            (
+                true,
+                vec![
+                    Ok(IterationResult::Success),
+                    Ok(IterationResult::Fail(anyhow!("failed"))),
+                ],
+                true,
+                1,
+            ),
+            (
+                true,
+                vec![Ok(IterationResult::Success), Err(anyhow!("errored"))],
+                true,
+                1,
+            ),
+            (true, vec![], true, 0),
+        ] {
+            let workspace = tempfile::tempdir()?;
+            let run_root = workspace.path().join("allocated");
+            create_run_dir(&run_root)?;
+            let artifact = run_root.join("artifact");
+            std::fs::write(&artifact, "retained")?;
+            let sentinel = workspace.path().join("sentinel");
+            std::fs::write(&sentinel, "unchanged")?;
+            let results = IndexMap::from([(
+                Arc::new("document".into()),
+                DocumentResults {
+                    name: "main".into(),
+                    targets: IndexMap::from([(
+                        "main".into(),
+                        IndexMap::from([(
+                            "basic".into(),
+                            TestResults {
+                                run_root: run_root.clone().into(),
+                                iterations,
+                            },
+                        )]),
+                    )]),
+                },
+            )]);
+            let mut errors = Vec::new();
+            summarize_results(results, clean, &mut errors, CommandOutput::new(false)).await;
+            assert_eq!(run_root.exists(), retained);
+            assert_eq!(artifact.exists(), retained);
+            assert_eq!(errors.len(), error_count);
+            assert_eq!(std::fs::read_to_string(&sentinel)?, "unchanged");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn run_directory_creation_preserves_existing_files() -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let run_dir = workspace.path().join("parent/run");
+        create_run_dir(&run_dir)?;
+        let sentinel = run_dir.join("sentinel");
+        std::fs::write(&sentinel, "unchanged")?;
+        create_run_dir(&run_dir)?;
+        assert_eq!(std::fs::read_to_string(&sentinel)?, "unchanged");
+        assert!(create_run_dir(&sentinel).is_err());
+        Ok(())
+    }
 
     fn args_with_overrides(
         fixtures_dir: Option<PathBuf>,

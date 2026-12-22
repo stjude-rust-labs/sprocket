@@ -25,6 +25,7 @@ use line_index::WideLineCol;
 use lsp_types::CallHierarchyIncomingCall;
 use lsp_types::CallHierarchyItem;
 use lsp_types::CallHierarchyOutgoingCall;
+use lsp_types::CodeActionOrCommand;
 use lsp_types::CodeLens;
 use lsp_types::CompletionResponse;
 use lsp_types::DocumentLink;
@@ -39,12 +40,14 @@ use lsp_types::SemanticTokensResult;
 use lsp_types::SignatureHelp;
 use lsp_types::SymbolInformation;
 use lsp_types::WorkspaceEdit;
+use lsp_types::request::GotoTypeDefinitionResponse;
 use path_clean::PathClean;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use url::Url;
 
+use crate::RuleMap;
 use crate::config::Config;
 use crate::document::Document;
 use crate::graph::DocumentGraphNode;
@@ -53,10 +56,12 @@ use crate::queue::AddRequest;
 use crate::queue::AnalysisQueue;
 use crate::queue::AnalyzeRequest;
 use crate::queue::CallHierarchyRequest;
+use crate::queue::CodeActionsRequest;
 use crate::queue::CodeLensRequest;
 use crate::queue::CompletionRequest;
 use crate::queue::DeleteRequest;
 use crate::queue::DocumentLinkRequest;
+pub use crate::queue::DocumentRename;
 use crate::queue::DocumentSymbolRequest;
 use crate::queue::FindAllReferencesRequest;
 use crate::queue::FoldingRangeRequest;
@@ -69,11 +74,13 @@ use crate::queue::NotifyChangeRequest;
 use crate::queue::NotifyIncrementalChangeRequest;
 use crate::queue::OutgoingCallsRequest;
 use crate::queue::PrepareRenameRequest;
+use crate::queue::RenameDocumentRequest;
 use crate::queue::RenameRequest;
 use crate::queue::Request;
 use crate::queue::SemanticTokenRequest;
 use crate::queue::SignatureHelpRequest;
 use crate::queue::SwapValidatorRequest;
+use crate::queue::TypeDefinitionRequest;
 use crate::queue::UnrootDocumentsRequest;
 use crate::queue::WorkspaceSymbolRequest;
 use crate::rayon::RayonHandle;
@@ -662,9 +669,14 @@ where
     ///
     /// Returns an error if the document could not be added.
     pub async fn add_document(&self, uri: Url) -> Result<()> {
-        let mut documents = IndexSet::new();
-        documents.insert(uri);
+        self.add_documents(IndexSet::from_iter([uri])).await
+    }
 
+    /// Adds a set of documents to the analyzer. Documents can be a local file
+    /// or a URL.
+    ///
+    /// Returns an error if the document could not be added.
+    pub async fn add_documents(&self, documents: IndexSet<Url>) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.sender
             .send(Request::Add(AddRequest {
@@ -1074,6 +1086,43 @@ where
         })
     }
 
+    /// Get suppression actions for current diagnostics matching `lint_rules`.
+    ///
+    /// The edits are tied to the analyzed version of the document if the client
+    /// supports `document_changes`.
+    pub async fn code_actions(
+        &self,
+        context: Context,
+        document: Url,
+        diagnostics: Vec<lsp_types::Diagnostic>,
+        lint_rules: &'static RuleMap,
+        document_changes: bool,
+    ) -> Result<Option<Vec<CodeActionOrCommand>>> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Request::CodeActions(CodeActionsRequest {
+                document,
+                diagnostics,
+                lint_rules,
+                document_changes,
+                completed: tx,
+                context,
+            }))
+            .map_err(|_| {
+                anyhow!(
+                    "failed to send code actions request to the queue because the channel has \
+                     closed"
+                )
+            })?;
+
+        rx.await.map_err(|_| {
+            anyhow!(
+                "failed to receive code actions response from analysis queue because the channel \
+                 has closed"
+            )
+        })
+    }
+
     /// Get all code lenses in a document.
     pub async fn code_lens(
         &self,
@@ -1255,6 +1304,36 @@ where
         })
     }
 
+    /// Performs a document rename
+    ///
+    /// If necessary, this renames the document path in all import statements
+    pub async fn rename_documents(
+        &self,
+        context: Context,
+        documents: Vec<DocumentRename>,
+    ) -> Result<Option<WorkspaceEdit>> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Request::RenameDocument(RenameDocumentRequest {
+                documents,
+                completed: tx,
+                context,
+            }))
+            .map_err(|_| {
+                anyhow!(
+                    "failed to send rename document request to analysis queue because the channel \
+                     has closed"
+                )
+            })?;
+
+        rx.await.map_err(|_| {
+            anyhow!(
+                "failed to receive rename document response from analysis queue because the \
+                 channel has closed"
+            )
+        })
+    }
+
     /// Gets document symbols for a document.
     pub async fn document_symbol(&self, document: Url) -> Result<Option<DocumentSymbolResponse>> {
         let (tx, rx) = oneshot::channel();
@@ -1401,6 +1480,7 @@ where
     /// Gets signature help for a function call at a given position.
     pub async fn signature_help(
         &self,
+        context: Context,
         document: Url,
         position: SourcePosition,
         encoding: SourcePositionEncoding,
@@ -1412,6 +1492,7 @@ where
                 position,
                 encoding,
                 completed: tx,
+                context,
             }))
             .map_err(|_| {
                 anyhow!(
@@ -1454,6 +1535,38 @@ where
             anyhow!(
                 "failed to receive inlay hints response from analysis queue because the channel \
                  has closed"
+            )
+        })
+    }
+
+    /// Performs a "goto type definition" for a symbol at the current position.
+    pub async fn type_definition(
+        &self,
+        context: Context,
+        document: Url,
+        position: SourcePosition,
+        encoding: SourcePositionEncoding,
+    ) -> Result<Option<GotoTypeDefinitionResponse>> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Request::TypeDefinition(TypeDefinitionRequest {
+                context,
+                document,
+                position,
+                completed: tx,
+                encoding,
+            }))
+            .map_err(|_| {
+                anyhow!(
+                    "failed to send type definition request to analysis queue because the channel \
+                     has closed"
+                )
+            })?;
+
+        rx.await.map_err(|_| {
+            anyhow!(
+                "failed to receive type definition response from analysis queue because the \
+                 channel has closed"
             )
         })
     }

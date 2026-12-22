@@ -1,6 +1,7 @@
 //! SQLite database tests.
 
 use chrono::Utc;
+use sprocket::system::v1::db::Cursor;
 use sprocket::system::v1::db::Database;
 use sprocket::system::v1::db::RunStatus;
 use sprocket::system::v1::db::SprocketCommand;
@@ -997,19 +998,33 @@ async fn list_sessions_pagination(pool: SqlitePool) {
     }
 
     let all_sessions = db.list_sessions(None, None).await.unwrap();
-    assert_eq!(all_sessions.len(), 10);
+    assert_eq!(all_sessions.records.len(), 10);
+    assert!(all_sessions.next.is_none());
 
-    let first_page = db.list_sessions(Some(5), Some(0)).await.unwrap();
-    assert_eq!(first_page.len(), 5);
+    // Walk the pages and check they match the full list, in order.
+    let mut paged = Vec::new();
+    let mut after = None;
+    loop {
+        let page = db.list_sessions(Some(3), after.as_ref()).await.unwrap();
+        assert!(page.records.len() <= 3);
+        paged.extend(page.records.into_iter().map(|s| s.uuid));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let expected: Vec<_> = all_sessions.records.iter().map(|s| s.uuid).collect();
+    assert_eq!(paged, expected);
+    assert_eq!(paged.len(), 10);
 
-    let second_page = db.list_sessions(Some(5), Some(5)).await.unwrap();
-    assert_eq!(second_page.len(), 5);
-
-    let small_page = db.list_sessions(Some(3), Some(0)).await.unwrap();
-    assert_eq!(small_page.len(), 3);
-
-    let offset_page = db.list_sessions(Some(10), Some(8)).await.unwrap();
-    assert_eq!(offset_page.len(), 2);
+    // A page that ends exactly at the last record has no next cursor.
+    let first = db.list_sessions(Some(5), None).await.unwrap();
+    let second = db
+        .list_sessions(Some(5), first.next.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(second.records.len(), 5);
+    assert!(second.next.is_none());
 }
 
 #[sqlx::test]
@@ -1037,19 +1052,24 @@ async fn list_runs_pagination(pool: SqlitePool) {
     }
 
     let all_runs = db.list_runs(None, None, None).await.unwrap();
-    assert_eq!(all_runs.len(), 10);
+    assert_eq!(all_runs.records.len(), 10);
+    assert!(all_runs.next.is_none());
 
-    let first_page = db.list_runs(None, Some(5), Some(0)).await.unwrap();
-    assert_eq!(first_page.len(), 5);
-
-    let second_page = db.list_runs(None, Some(5), Some(5)).await.unwrap();
-    assert_eq!(second_page.len(), 5);
-
-    let small_page = db.list_runs(None, Some(3), Some(0)).await.unwrap();
-    assert_eq!(small_page.len(), 3);
-
-    let offset_page = db.list_runs(None, Some(10), Some(8)).await.unwrap();
-    assert_eq!(offset_page.len(), 2);
+    // Walk the pages and check they match the full list, in order.
+    let mut paged = Vec::new();
+    let mut after = None;
+    loop {
+        let page = db.list_runs(None, Some(3), after.as_ref()).await.unwrap();
+        assert!(page.records.len() <= 3);
+        paged.extend(page.records.into_iter().map(|r| r.uuid));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let expected: Vec<_> = all_runs.records.iter().map(|r| r.uuid).collect();
+    assert_eq!(paged, expected);
+    assert_eq!(paged.len(), 10);
 }
 
 #[sqlx::test]
@@ -1127,41 +1147,46 @@ async fn list_runs_filtered_by_status(pool: SqlitePool) {
     .unwrap();
     db.cancel_run(cancelled_id, Utc::now()).await.unwrap();
 
-    let all_runs = db.list_runs(None, None, None).await.unwrap();
+    let all_runs = db.list_runs(None, None, None).await.unwrap().records;
     assert_eq!(all_runs.len(), 5);
 
     let queued = db
         .list_runs(Some(RunStatus::Queued), None, None)
         .await
-        .unwrap();
+        .unwrap()
+        .records;
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].uuid, queued_id);
 
     let running = db
         .list_runs(Some(RunStatus::Running), None, None)
         .await
-        .unwrap();
+        .unwrap()
+        .records;
     assert_eq!(running.len(), 1);
     assert_eq!(running[0].uuid, running_id);
 
     let completed = db
         .list_runs(Some(RunStatus::Completed), None, None)
         .await
-        .unwrap();
+        .unwrap()
+        .records;
     assert_eq!(completed.len(), 1);
     assert_eq!(completed[0].uuid, completed_id);
 
     let failed = db
         .list_runs(Some(RunStatus::Failed), None, None)
         .await
-        .unwrap();
+        .unwrap()
+        .records;
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].uuid, failed_id);
 
     let cancelled = db
         .list_runs(Some(RunStatus::Canceled), None, None)
         .await
-        .unwrap();
+        .unwrap()
+        .records;
     assert_eq!(cancelled.len(), 1);
     assert_eq!(cancelled[0].uuid, cancelled_id);
 }
@@ -1337,15 +1362,17 @@ async fn pagination_with_zero_limit(pool: SqlitePool) {
         .unwrap();
     }
 
-    let workflows = db.list_runs(None, Some(0), Some(0)).await.unwrap();
-    assert_eq!(workflows.len(), 0);
+    let workflows = db.list_runs(None, Some(0), None).await.unwrap();
+    assert_eq!(workflows.records.len(), 0);
+    assert!(workflows.next.is_none());
 
-    let sessions = db.list_sessions(Some(0), Some(0)).await.unwrap();
-    assert_eq!(sessions.len(), 0);
+    let sessions = db.list_sessions(Some(0), None).await.unwrap();
+    assert_eq!(sessions.records.len(), 0);
+    assert!(sessions.next.is_none());
 }
 
 #[sqlx::test]
-async fn pagination_with_large_offset(pool: SqlitePool) {
+async fn pagination_after_oldest_record(pool: SqlitePool) {
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
 
     let session_id = Uuid::new_v4();
@@ -1367,9 +1394,17 @@ async fn pagination_with_large_offset(pool: SqlitePool) {
         .unwrap();
     }
 
-    let workflows = db.list_runs(None, Some(10), Some(100)).await.unwrap();
-    assert_eq!(workflows.len(), 0);
+    // A cursor older than every record returns an empty page.
+    let after = Cursor {
+        created_at: "0000-01-01 00:00:00".to_string(),
+        id: 0,
+    };
 
-    let sessions = db.list_sessions(Some(10), Some(100)).await.unwrap();
-    assert_eq!(sessions.len(), 0);
+    let workflows = db.list_runs(None, Some(10), Some(&after)).await.unwrap();
+    assert_eq!(workflows.records.len(), 0);
+    assert!(workflows.next.is_none());
+
+    let sessions = db.list_sessions(Some(10), Some(&after)).await.unwrap();
+    assert_eq!(sessions.records.len(), 0);
+    assert!(sessions.next.is_none());
 }

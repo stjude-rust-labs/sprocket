@@ -1,0 +1,21 @@
+same:
+  - name: basic
+    assertions:
+      outputs:
+        value:
+          - IntEquals: 0
+  - name: BASIC
+    assertions:
+      outputs:
+        value:
+          - IntEquals: 0
+  - name: CON
+    assertions:
+      outputs:
+        value:
+          - IntEquals: 0
+  - name: NUL
+    assertions:
+      outputs:
+        value:
+          - IntEquals: 0

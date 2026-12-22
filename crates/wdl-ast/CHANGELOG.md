@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added a `Document::supported_version()` method
+  ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+* Added a `LiteralObject::keyword()` method
+  ([#1557](https://github.com/stjude-rust-labs/sprocket/pull/1557)).
+
+## 0.28.0 - 2026-12-09
+
+### Added
+
 * Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` field from
   [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
   [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
@@ -23,6 +32,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `retry_on_validation_failure` requirement from
   [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
   ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Changed
+
+* Changed `v1::SymbolicModulePath` from an `AstNode` to an `AstToken` backed by
+  `SyntaxKind::SymbolicModulePath`: `v1::ImportSource::ModulePath` now holds
+  `SymbolicModulePath<N::Token>`, `SymbolicModulePath::components()` yields `&str`,
+  `SymbolicModulePath::text()` returns `&str` via `AstToken`, and `SymbolicModulePath` moved from
+  `Node` to `Token` ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
 
 ### Fixed
 

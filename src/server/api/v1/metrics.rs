@@ -62,7 +62,26 @@ pub struct TaskAttemptMetrics {
     /// The status of the attempt.
     pub status: TaskStatus,
     /// The exit status of the attempt, if it completed execution.
+    ///
+    /// For an attempt terminated by a signal, this is 128 plus the signal
+    /// number.
     pub exit_status: Option<i32>,
+    /// The signal that terminated the attempt, when the backend reports one.
+    ///
+    /// Reported by the Slurm backend, and inferred by the LSF backend from an
+    /// exit code from 129 to 254 (the command may instead have exited with
+    /// that code itself). Other backends report an attempt terminated by a
+    /// signal with only an exit code of 128 plus the signal number, and leave
+    /// this `null`.
+    pub exit_signal: Option<i32>,
+    /// The reason the scheduler gave for ending the attempt, if any.
+    ///
+    /// Reported by the LSF backend (the code of its exit reason, such as
+    /// `TERM_MEMLIMIT`) and the Slurm backend (its job state, such as
+    /// `OUT_OF_MEMORY` or `TIMEOUT`). `null` when the attempt completed
+    /// normally, its command exited with a non-zero code, or the backend gives
+    /// no reason.
+    pub termination_reason: Option<String>,
     /// Wall time of the attempt in milliseconds, from execution start to
     /// completion.
     ///
@@ -111,6 +130,11 @@ pub struct TaskAttemptMetrics {
     /// `null` when no source reports usage.
     #[schema(value_type = Option<Object>)]
     pub utilization: Option<serde_json::Value>,
+    /// The hosts the LSF or Slurm scheduler ran this attempt on.
+    ///
+    /// `null` for other backends, attempts that never started, and attempts
+    /// recorded before hosts were tracked.
+    pub hosts: Option<Vec<String>>,
     /// A reference to the attempt's logs.
     pub logs: String,
 }
@@ -258,6 +282,8 @@ pub fn build_run_metrics(
             attempt: task.attempt,
             status: task.status,
             exit_status: task.exit_status,
+            exit_signal: task.exit_signal,
+            termination_reason: task.termination_reason,
             wall_time_ms,
             queued_ms: duration_ms(Some(task.created_at), task.started_at),
             pending_ms: duration_ms(task.submitted_at, task.started_at),
@@ -265,6 +291,7 @@ pub fn build_run_metrics(
             constraints: task.constraints,
             retry_cause: task.retry_cause,
             utilization: task.utilization,
+            hosts: task.hosts,
         };
 
         match calls.iter_mut().find(|c| c.call_id == call_id) {
@@ -311,20 +338,21 @@ pub async fn get_run_metrics(
 
     // Collect every task of the run, paging through the results.
     let mut tasks: Vec<Task> = Vec::new();
+    let mut after = None;
     loop {
         let response = send_command(&state.run_manager_tx, |rx| RunManagerCmd::ListTasks {
             run_id: Some(id),
             status: None,
             limit: Some(METRICS_PAGE_SIZE),
-            offset: Some(tasks.len() as i64),
+            after: after.take(),
             rx,
         })
         .await?;
 
-        let total = response.total;
         tasks.extend(response.tasks.into_iter().map(Task::from));
-        if tasks.len() as i64 >= total || total == 0 {
-            break;
+        match response.next {
+            Some(next) => after = Some(next),
+            None => break,
         }
     }
 

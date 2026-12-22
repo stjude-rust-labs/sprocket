@@ -184,7 +184,8 @@ async fn poll_for_task_running(
         let tasks = db
             .list_tasks(Some(run_id), None, None, None)
             .await
-            .map_err(|e| format!("database error: {}", e))?;
+            .map_err(|e| format!("database error: {}", e))?
+            .records;
         if tasks
             .iter()
             .any(|t| t.name.starts_with(prefix) && t.status == TaskStatus::Running)
@@ -825,7 +826,8 @@ task final_task {
     let tasks = db
         .list_tasks(Some(run_uuid), None, None, None)
         .await
-        .unwrap();
+        .unwrap()
+        .records;
 
     // Only WDL tasks are recorded: work a backend runs on its own behalf, such
     // as the Docker backend's `chown` of a work directory, is not a task the
@@ -1373,7 +1375,13 @@ async fn submit_run_with_invalid_index_path(pool: sqlx::SqlitePool) {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(db.list_runs(None, None, None).await.unwrap().is_empty());
+    assert!(
+        db.list_runs(None, None, None)
+            .await
+            .unwrap()
+            .records
+            .is_empty()
+    );
 }
 
 #[sqlx::test]
@@ -1499,10 +1507,47 @@ async fn list_runs_with_filtering(pool: sqlx::SqlitePool) {
 
     assert_eq!(list_response["total"], 3);
     assert_eq!(list_response["runs"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        list_response["next_token"].as_str().unwrap(),
-        "2",
-        "`next_token` should be the offset of the next item"
+    let first_page: Vec<_> = list_response["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| run["uuid"].clone())
+        .collect();
+    let next_token = list_response["next_token"]
+        .as_str()
+        .expect("`next_token` should be set when more runs remain")
+        .to_string();
+
+    // Follow the `next_token` to the last page
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "{}?limit=2&next_token={next_token}",
+                    paths::LIST_RUNS
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let list_response: serde_json::Value = serde_json::from_slice(&body).unwrap();
+
+    assert_eq!(list_response["total"], 3);
+    let runs = list_response["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert!(
+        !first_page.contains(&runs[0]["uuid"]),
+        "the second page should not repeat runs from the first page"
+    );
+    assert!(
+        list_response["next_token"].is_null(),
+        "`next_token` should be `null` on the last page"
     );
 
     // List with status filter (completed)
@@ -2651,7 +2696,11 @@ workflow transfer_test {
     );
 
     // No task may be left claiming to be working once the run is over.
-    let tasks = db.list_tasks(Some(run_id), None, None, None).await.unwrap();
+    let tasks = db
+        .list_tasks(Some(run_id), None, None, None)
+        .await
+        .unwrap()
+        .records;
     for task in tasks {
         assert!(
             matches!(

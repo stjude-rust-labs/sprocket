@@ -51,7 +51,7 @@ pub fn document_link(
                 (uri, text.span())
             }
             ImportSource::ModulePath(path) => {
-                let Some(uri) = graph.get_resolved_symbolic_import(index, &path.text()) else {
+                let Some(uri) = graph.get_resolved_symbolic_import(index, path.text()) else {
                     continue;
                 };
 

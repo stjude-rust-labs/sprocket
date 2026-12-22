@@ -874,6 +874,7 @@ class LiteralNull(AstNode):
 @typing.final
 class LiteralObject(AstNode):
     def items(self) -> list[LiteralObjectItem]: ...
+    def keyword(self) -> ObjectKeyword: ...
 
 @typing.final
 class LiteralObjectItem(AstNode):
@@ -1373,9 +1374,8 @@ class SubtractionExpr(AstNode):
     def operands(self) -> tuple[Expr, Expr]: ...
 
 @typing.final
-class SymbolicModulePath(AstNode):
-    def components(self) -> list[Ident]: ...
-    def text(self) -> str: ...
+class SymbolicModulePath(AstToken):
+    def components(self) -> list[str]: ...
 
 @typing.final
 class TaskDefinition(AstNode):

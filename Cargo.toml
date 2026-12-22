@@ -20,7 +20,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.34.1"
+version = "0.35.0"
 license = "MIT OR Apache-2.0"
 edition = "2024"
 authors = ["The Sprocket project contributors"]
@@ -31,7 +31,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 ammonia = "4.2.4"
 anyhow = "1.0.100"
-approx = "0.5.1"
+approx = "0.7.0"
 arrayvec = { version = "0.7.6", features = ["serde"] }
 async-lsp = "0.2.4"
 async-trait = "0.1.92"
@@ -70,7 +70,7 @@ ignore = "0.4.25"
 indexmap = "2.13.0"
 indicatif = "0.18.3"
 itertools = "0.15.0"
-jsonschema = "0.60.2"
+jsonschema = "0.64.0"
 libc = "0.2"
 libtest-mimic = "^0.8.1"
 line-index = "0.1.2"
@@ -115,13 +115,13 @@ shlex = "2.0.1"
 similar = "3.1.1"
 smallvec = "1.15.1"
 spdx = "0.13.4"
-sprocket-test-types = { version = "0.3.2", path = "crates/sprocket-test-types" }
+sprocket-test-types = { version = "0.4.0", path = "crates/sprocket-test-types" }
 sqlx = { version = "0.9.0", features = ["runtime-tokio", "sqlite", "chrono", "uuid", "migrate"] }
-ssh-key = "0.6.7"
+ssh-key = "0.7.1"
 strsim = "0.11.1"
 struct-patch = "0.14.0"
 strum = { version = "0.28", features = ["derive"] }
-sysinfo = "0.39.0"
+sysinfo = "0.40.5"
 tempfile = "3.24.0"
 tes = { version = "0.11.0", features = ["oauth"] }
 test-log = { version = "0.2.21", default-features = false, features = ["color", "trace"] }
@@ -145,11 +145,11 @@ utoipa = { version = "6.0.0", features = ["axum_extras", "chrono", "uuid"] }
 utoipa-swagger-ui = { version = "10.0.2", features = ["axum", "vendored"] }
 uuid = { version = "1.20.0", features = ["serde", "v4"] }
 walkdir = "2.5.0"
-wdl = { version = "0.23.11", path = "crates/wdl", features = ["engine", "lint", "lsp", "doc", "diagnostics"] }
-wdl-modules = { version = "0.4.2", path = "crates/wdl-modules", features = ["git-resolver"] }
+wdl = { version = "0.23.12", path = "crates/wdl", features = ["engine", "lint", "lsp", "doc", "diagnostics"] }
+wdl-modules = { version = "0.5.0", path = "crates/wdl-modules", features = ["git-resolver"] }
 which = "8.0.0"
 whoami = "2.1.0"
-windows-sys = "0.61"
+windows-sys = "0.101"
 zip = { version = "9.0.5", default-features = false, features = [] }
 
 [workspace.lints.rust]
@@ -200,6 +200,7 @@ windows-sys = { workspace = true, features = [
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 blake3.workspace = true
 bon.workspace = true
 bytesize.workspace = true

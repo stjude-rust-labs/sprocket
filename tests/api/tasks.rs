@@ -120,7 +120,7 @@ async fn seed_completed_task(db: &Arc<dyn Database>) -> Uuid {
     db.update_task_started("task-one", Utc::now())
         .await
         .unwrap();
-    db.update_task_completed("task-one", Some(0), Utc::now())
+    db.update_task_completed("task-one", Some(0), None, Utc::now())
         .await
         .unwrap();
     db.insert_task_log("task-one", LogSource::Stdout, b"hello")
@@ -158,7 +158,7 @@ async fn run_task_counts_groups_by_status(pool: sqlx::SqlitePool) {
     }
     assert!(db.update_task_started("t3", Utc::now()).await.unwrap());
     assert!(
-        db.update_task_completed("t4", Some(0), Utc::now())
+        db.update_task_completed("t4", Some(0), None, Utc::now())
             .await
             .unwrap()
     );
@@ -302,7 +302,7 @@ async fn list_run_tasks_rejects_non_positive_limit(pool: sqlx::SqlitePool) {
 
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
-async fn list_run_tasks_rejects_negative_next_token(pool: sqlx::SqlitePool) {
+async fn list_run_tasks_rejects_offset_next_token(pool: sqlx::SqlitePool) {
     let (app, db, _temp) = create_test_server(pool).await;
 
     let session_id = Uuid::new_v4();
@@ -318,7 +318,7 @@ async fn list_run_tasks_rejects_negative_next_token(pool: sqlx::SqlitePool) {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("`next_token` must be non-negative"),
+            .contains("invalid `next_token`"),
         "unexpected message: {}",
         body["message"]
     );
@@ -362,8 +362,22 @@ async fn list_run_tasks_accepts_valid_pagination(pool: sqlx::SqlitePool) {
     let (status, _) = list_run_tasks(&app, run_id, "").await;
     assert_eq!(status, StatusCode::OK);
 
-    // Positive `limit` and zero `next_token` are accepted.
-    let (status, _) = list_run_tasks(&app, run_id, "limit=10&next_token=0").await;
+    // Positive `limit` and a `next_token` from a previous page are accepted.
+    for name in ["t1", "t2"] {
+        db.create_task(NewTask::from_backend_event(
+            name,
+            run_id,
+            TaskStatus::Pending,
+        ))
+        .await
+        .unwrap();
+    }
+    let (status, page) = list_run_tasks(&app, run_id, "limit=1").await;
+    assert_eq!(status, StatusCode::OK);
+    let token = page["next_token"]
+        .as_str()
+        .expect("`next_token` should be set when more tasks remain");
+    let (status, _) = list_run_tasks(&app, run_id, &format!("limit=10&next_token={token}")).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -447,7 +461,7 @@ async fn list_run_tasks_filters_by_status(pool: sqlx::SqlitePool) {
     }
     assert!(db.update_task_started("s3", Utc::now()).await.unwrap());
     assert!(
-        db.update_task_completed("s4", Some(0), Utc::now())
+        db.update_task_completed("s4", Some(0), None, Utc::now())
             .await
             .unwrap()
     );
@@ -528,22 +542,28 @@ async fn list_run_tasks_paginates(pool: sqlx::SqlitePool) {
             .collect()
     }
 
-    // Page 1: limit=2, no token. Expect 2 items and `next_token == "2"`.
+    // Page 1: limit=2, no token. Expect 2 items and a `next_token`.
     let (status, page1) = list_run_tasks(&app, run_id, "limit=2").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page1["total"], 5);
     assert_eq!(page1["tasks"].as_array().unwrap().len(), 2);
-    assert_eq!(page1["next_token"].as_str(), Some("2"));
+    let token1 = page1["next_token"]
+        .as_str()
+        .expect("page 1 should have a `next_token`");
 
-    // Page 2: limit=2, next_token=2. Expect 2 items and `next_token == "4"`.
-    let (status, page2) = list_run_tasks(&app, run_id, "limit=2&next_token=2").await;
+    // Page 2: follow the token. Expect 2 items and a `next_token`.
+    let (status, page2) =
+        list_run_tasks(&app, run_id, &format!("limit=2&next_token={token1}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page2["total"], 5);
     assert_eq!(page2["tasks"].as_array().unwrap().len(), 2);
-    assert_eq!(page2["next_token"].as_str(), Some("4"));
+    let token2 = page2["next_token"]
+        .as_str()
+        .expect("page 2 should have a `next_token`");
 
-    // Page 3: limit=2, next_token=4. Expect 1 item and no `next_token`.
-    let (status, page3) = list_run_tasks(&app, run_id, "limit=2&next_token=4").await;
+    // Page 3: follow the token. Expect 1 item and no `next_token`.
+    let (status, page3) =
+        list_run_tasks(&app, run_id, &format!("limit=2&next_token={token2}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page3["total"], 5);
     assert_eq!(page3["tasks"].as_array().unwrap().len(), 1);
@@ -701,7 +721,10 @@ async fn task_endpoints_return_seeded_task_and_logs(pool: sqlx::SqlitePool) {
     let json = response_json(response).await;
     assert_eq!(json["total"], 2);
     assert_eq!(json["logs"].as_array().unwrap().len(), 1);
-    assert_eq!(json["next_token"], "1");
+    let logs_token = json["next_token"]
+        .as_str()
+        .expect("`next_token` should be set when more logs remain")
+        .to_string();
 
     let response = app
         .clone()
@@ -730,7 +753,10 @@ async fn task_endpoints_return_seeded_task_and_logs(pool: sqlx::SqlitePool) {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("{}?next_token=1", paths::get_task_logs("task-one")))
+                .uri(format!(
+                    "{}?next_token={logs_token}",
+                    paths::get_task_logs("task-one")
+                ))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -826,9 +852,14 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
         .unwrap();
     db.update_task_pending("wf-a-x1", Utc::now()).await.unwrap();
     db.update_task_started("wf-a-x1", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x1", Some(137), Utc::now())
+    db.update_task_completed("wf-a-x1", Some(137), Some(9), Utc::now())
         .await
         .unwrap();
+    assert!(
+        db.update_task_termination_reason("wf-a-x1", "OUT_OF_MEMORY")
+            .await
+            .unwrap()
+    );
     db.update_task_retry_cause("wf-a-x1", r#"{"kind":"unacceptable_exit_code","code":137}"#)
         .await
         .unwrap();
@@ -844,7 +875,7 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     .await
     .unwrap();
     db.update_task_started("wf-a-x2", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x2", Some(0), Utc::now())
+    db.update_task_completed("wf-a-x2", Some(0), None, Utc::now())
         .await
         .unwrap();
     db.update_task_utilization(
@@ -929,6 +960,8 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     assert_eq!(attempts[0]["attempt"], 0);
     assert_eq!(attempts[0]["status"], "completed");
     assert_eq!(attempts[0]["exit_status"], 137);
+    assert_eq!(attempts[0]["exit_signal"], 9);
+    assert_eq!(attempts[0]["termination_reason"], "OUT_OF_MEMORY");
     assert_eq!(attempts[0]["constraints"]["cpu"], 2.0);
     assert_eq!(attempts[0]["constraints"]["memory"], 1024);
     assert_eq!(attempts[0]["retry_cause"]["kind"], "unacceptable_exit_code");
@@ -957,6 +990,8 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     assert_eq!(attempts[1]["name"], "wf-a-x2");
     assert_eq!(attempts[1]["attempt"], 1);
     assert_eq!(attempts[1]["status"], "completed");
+    assert!(attempts[1]["exit_signal"].is_null());
+    assert!(attempts[1]["termination_reason"].is_null());
     assert!(attempts[1]["retry_cause"].is_null());
     assert_eq!(attempts[1]["utilization"]["max_memory"], 241172480);
     assert_eq!(attempts[1]["utilization"]["cpu_time_ms"], 324000);
@@ -1007,7 +1042,7 @@ async fn run_metrics_reports_transfer_totals_for_failed_run(pool: sqlx::SqlitePo
     .await
     .unwrap();
     db.update_task_started("wf-a-x1", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x1", Some(1), Utc::now())
+    db.update_task_completed("wf-a-x1", Some(1), None, Utc::now())
         .await
         .unwrap();
 
