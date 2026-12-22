@@ -6,7 +6,6 @@ use wdl_ast::TreeToken;
 use wdl_ast::v1::CallStatement;
 use wdl_ast::v1::Expr;
 use wdl_ast::v1::LiteralExpr;
-use wdl_ast::v1::ObjectKeyword;
 use wdl_ast::v1::Placeholder;
 use wdl_ast::v1::PlaceholderOption;
 use wdl_ast::v1::TaskDefinition;
@@ -37,14 +36,12 @@ fn deprecated_object_use(span: Span) -> Diagnostic {
 
 /// Creates a diagnostic for an `object` literal bound to a struct declaration.
 fn deprecated_object_literal(name: &str, span: Span) -> Diagnostic {
-    Diagnostic::note(format!(
-        "use of a deprecated `object` literal for type `{name}`"
-    ))
-    .with_rule(DeprecatedObjectRule::ID)
-    .with_highlight(span)
-    .with_fix(format!(
-        "replace the `object` literal with a `{name}` literal"
-    ))
+    Diagnostic::note(format!("`object` literal coerced into struct `{name}`"))
+        .with_rule(DeprecatedObjectRule::ID)
+        .with_highlight(span)
+        .with_fix(format!(
+            "replace the `object` literal with a `{name}` literal"
+        ))
 }
 
 /// Creates a diagnostic for the use of the deprecated `default` placeholder
@@ -200,10 +197,7 @@ impl Visitor for Deprecated {
 
                 // Highlight only the `object` keyword rather than the whole
                 // literal, which may span many lines.
-                let span = object
-                    .token::<ObjectKeyword>()
-                    .map(|t| t.span())
-                    .unwrap_or_else(|| object.span());
+                let span = object.keyword().span();
 
                 diagnostics.exceptable_add(
                     deprecated_object_literal(ty.name().text(), span).with_severity(severity),
