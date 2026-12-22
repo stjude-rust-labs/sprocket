@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -513,7 +514,10 @@ fn apply_sparse_checkout<'p>(
     // the whole tree, which libgit2 expresses as no path filter at all.
     if !paths.contains(&&SparsePath::Root) {
         for path in paths {
-            checkout.path(path.as_str());
+            checkout.path(path.as_str()).map_err(|e| GitError::Io {
+                path: PathBuf::from(path.as_str()),
+                source: io::Error::new(io::ErrorKind::InvalidFilename, e),
+            })?;
         }
     }
     repo.checkout_tree(tree.as_object(), Some(&mut checkout))
