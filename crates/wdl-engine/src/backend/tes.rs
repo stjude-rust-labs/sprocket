@@ -188,9 +188,9 @@ fn task_outputs(outputs_url: &Url) -> TaskOutputs {
 ///
 /// Returns `None` if the prompt was not pinned.
 fn show_oauth_prompt(url: &str, code: &str, pin: bool) -> Option<Span> {
-    let prompt =
-        format!("TES backend authorization is required: visit {url} and enter code `{code}`");
-    indicatif_eprintln!("{prompt}");
+    indicatif_eprintln!(
+        "TES backend authorization is required: visit {url} and enter code `{code}`"
+    );
 
     if !pin || tracing_indicatif::writer::get_indicatif_stderr_writer().is_none() {
         return None;
@@ -208,17 +208,13 @@ fn show_oauth_prompt(url: &str, code: &str, pin: bool) -> Option<Span> {
         &ProgressStyle::with_template("[{elapsed_precise}] {spinner} {msg}")
             .expect("template should be valid"),
     );
-    span.pb_set_message(&oauth_waiting_message(url, code));
+    // The code comes before the URL so that the line doesn't read as a
+    // duplicate of the printed prompt
+    span.pb_set_message(&format!(
+        "waiting for TES authorization: enter code `{code}` at {url}"
+    ));
     span.pb_start();
     Some(span)
-}
-
-/// Formats the message of the pinned TES OAuth "waiting" status line.
-///
-/// The code comes before the URL so that the line doesn't read as a duplicate
-/// of the printed prompt.
-fn oauth_waiting_message(url: &str, code: &str) -> String {
-    format!("waiting for TES authorization: enter code `{code}` at {url}")
 }
 
 /// Represents the Task Execution Service (TES) backend.
@@ -773,14 +769,6 @@ mod tests {
 
     /// The user code used by the OAuth prompt tests.
     const PROMPT_CODE: &str = "ABCD-EFGH";
-
-    #[test]
-    fn oauth_waiting_message_leads_with_code() {
-        assert_eq!(
-            oauth_waiting_message(PROMPT_URL, PROMPT_CODE),
-            "waiting for TES authorization: enter code `ABCD-EFGH` at https://example.com/activate"
-        );
-    }
 
     #[test]
     fn oauth_prompt_not_pinned_without_progress_bars() {
