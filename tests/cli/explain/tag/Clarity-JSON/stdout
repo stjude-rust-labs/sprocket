@@ -1,1 +1,1 @@
-{"name":"Clarity","applicable_lints":["ContainerUri","DeclarationName","DenyGlobStar","DocCommentTabs","EmptyDocComment","HereDocCommands","ImportPlacement","MetaSections","MutableContainerTag","NamingConvention","RedundantContainerArray","StructLiteralOverObject","StructOverMap"]}
+{"name":"Clarity","applicable_lints":["ContainerUri","DeclarationName","DenyGlobStar","DocCommentTabs","EmptyDocComment","HereDocCommands","ImportPlacement","MetaSections","MutableContainerTag","NamingConvention","RedundantContainerArray","StructOverMap"]}

@@ -116,7 +116,6 @@ Available rules:
   - RuntimeSection
   - ShellCheck
   - ShellSplitting
-  - StructLiteralOverObject
   - StructOverMap
   - UnknownRuntimeKeys
   - UnnecessaryFunctionCall

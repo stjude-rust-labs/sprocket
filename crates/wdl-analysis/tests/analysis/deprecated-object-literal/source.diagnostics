@@ -1,0 +1,23 @@
+warning[DeprecatedObject]: use of a deprecated `object` literal for type `Person`
+   ┌─ tests/analysis/deprecated-object-literal/source.wdl:17:29
+   │
+17 │         Person from_input = object {
+   │                             ^^^^^^
+   │
+   = fix: replace the `object` literal with a `Person` literal
+
+warning[DeprecatedObject]: use of a deprecated `object` literal for type `Person`
+   ┌─ tests/analysis/deprecated-object-literal/source.wdl:23:27
+   │
+23 │     Person private_decl = object {
+   │                           ^^^^^^
+   │
+   = fix: replace the `object` literal with a `Person` literal
+
+warning[DeprecatedObject]: use of a deprecated `object` literal for type `Person`
+   ┌─ tests/analysis/deprecated-object-literal/source.wdl:38:30
+   │
+38 │         Person from_output = object {
+   │                              ^^^^^^
+   │
+   = fix: replace the `object` literal with a `Person` literal
