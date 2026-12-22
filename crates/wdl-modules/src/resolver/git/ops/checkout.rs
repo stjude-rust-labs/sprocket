@@ -509,20 +509,23 @@ fn apply_sparse_checkout<'p>(
         .force()
         .recreate_missing(true)
         .disable_pathspec_match(true);
+    let checkout_error = |source| GitError::Checkout {
+        path: repo
+            .workdir()
+            .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf),
+        source,
+    };
     // A literal path matches the entry and everything beneath it. `.` means
     // the whole tree, which libgit2 expresses as no path filter at all.
     if !paths.contains(&&SparsePath::Root) {
         for path in paths {
-            checkout.path(path.as_str());
+            // A path that is dropped would widen the checkout past the
+            // validated paths, so a path libgit2 rejects is an error.
+            checkout.path(path.as_str()).map_err(checkout_error)?;
         }
     }
     repo.checkout_tree(tree.as_object(), Some(&mut checkout))
-        .map_err(|source| GitError::Checkout {
-            path: repo
-                .workdir()
-                .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf),
-            source,
-        })?;
+        .map_err(checkout_error)?;
 
     Ok(())
 }
