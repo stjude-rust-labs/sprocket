@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added the `StructLiteralOverObject` lint rule to flag `object` literals bound to struct
+  declarations ([#1557](https://github.com/stjude-rust-labs/sprocket/pull/1557)).
+
 ### Changed
 
 * `BashSetSyntax` now highlights only the `command` keyword when a `command` section is missing a
