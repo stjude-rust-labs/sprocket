@@ -89,3 +89,47 @@ task excepted2 {
         Map[String, Int] outputs = {}
     }
 }
+
+struct Person {
+    String name
+    Int age
+}
+
+task map_literal_coercion {
+    input {
+        # A `Map` literal coerced into a struct.
+        Person from_input = {
+            "name": "Jimmy",
+            "age": "55",
+        }
+    }
+
+    Person private_decl = {
+        "name": "Alice",
+        "age": "30",
+    }
+
+    # Already a struct literal, so there is nothing to flag.
+    Person struct_literal = Person {
+        name: "Bob",
+        age: 40,
+    }
+
+    # Not a literal at all.
+    Person copied = struct_literal
+
+    command <<<>>>
+
+    output {
+        Person from_output = {
+            "name": "Carol",
+            "age": "35",
+        }
+
+        #@ except: StructOverMap
+        Person but_this_is_okay = {
+            "name": "Dave",
+            "age": "45",
+        }
+    }
+}
