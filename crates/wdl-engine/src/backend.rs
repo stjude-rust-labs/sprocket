@@ -11,6 +11,7 @@ use anyhow::Result;
 use anyhow::bail;
 use futures::future::BoxFuture;
 use indexmap::IndexMap;
+use tokio_util::sync::CancellationToken;
 
 use crate::CancellationContext;
 use crate::ContentKind;
@@ -412,6 +413,17 @@ pub(crate) trait TaskExecutionBackend: Send + Sync {
     /// Backends that run tasks remotely should return `false`.
     fn needs_local_inputs(&self) -> bool {
         true
+    }
+    /// Best-effort pull of an image before any task requests are made.
+    ///
+    /// The return value is a future that resolves when the prefetch is
+    /// complete.
+    fn prefetch_image<'a>(
+        &'a self,
+        _image: &'a ImageSource,
+        _cancellation: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Ok(()) })
     }
 
     /// Execute a task with the execution backend.
