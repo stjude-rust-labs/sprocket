@@ -69,6 +69,22 @@ pub(super) fn raw_tree(repo: &Repository, entries: &[(&str, &[u8], git2::Oid)]) 
         .unwrap()
 }
 
+/// Writes a commit object for `tree` and returns its ID.
+///
+/// The commit is written as a raw object so the tree is never parsed. Its
+/// content is fixed, so the same tree gives the same commit ID in any
+/// repository.
+pub(super) fn raw_commit(repo: &Repository, tree: git2::Oid) -> git2::Oid {
+    let commit = format!(
+        "tree {tree}\nauthor test <test@example.com> 0 +0000\ncommitter test <test@example.com> 0 \
+         +0000\n\nhostile\n"
+    );
+    repo.odb()
+        .unwrap()
+        .write(git2::ObjectType::Commit, commit.as_bytes())
+        .unwrap()
+}
+
 /// Initializes an upstream repository whose `HEAD` commit has the tree
 /// returned by `build`, returning the repository and the commit SHA.
 ///
@@ -79,15 +95,7 @@ pub(super) fn raw_upstream(
     let upstream = tempdir().unwrap();
     let repo = Repository::init(upstream.path()).unwrap();
     let tree = build(&repo);
-    let commit = format!(
-        "tree {tree}\nauthor test <test@example.com> 0 +0000\ncommitter test <test@example.com> 0 \
-         +0000\n\nhostile\n"
-    );
-    let oid = repo
-        .odb()
-        .unwrap()
-        .write(git2::ObjectType::Commit, commit.as_bytes())
-        .unwrap();
+    let oid = raw_commit(&repo, tree);
     repo.reference("refs/heads/main", oid, true, "hostile")
         .unwrap();
     repo.set_head("refs/heads/main").unwrap();

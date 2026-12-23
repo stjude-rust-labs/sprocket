@@ -509,20 +509,23 @@ fn apply_sparse_checkout<'p>(
         .force()
         .recreate_missing(true)
         .disable_pathspec_match(true);
+    let checkout_error = |source| GitError::Checkout {
+        path: repo
+            .workdir()
+            .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf),
+        source,
+    };
     // A literal path matches the entry and everything beneath it. `.` means
     // the whole tree, which libgit2 expresses as no path filter at all.
     if !paths.contains(&&SparsePath::Root) {
         for path in paths {
-            checkout.path(path.as_str());
+            // A path that is dropped would widen the checkout past the
+            // validated paths, so a path libgit2 rejects is an error.
+            checkout.path(path.as_str()).map_err(checkout_error)?;
         }
     }
     repo.checkout_tree(tree.as_object(), Some(&mut checkout))
-        .map_err(|source| GitError::Checkout {
-            path: repo
-                .workdir()
-                .map_or_else(|| Path::new(".").to_path_buf(), Path::to_path_buf),
-            source,
-        })?;
+        .map_err(checkout_error)?;
 
     Ok(())
 }
@@ -1280,6 +1283,7 @@ mod tests {
     use crate::resolver::git::ops::test_support::build_upstream;
     use crate::resolver::git::ops::test_support::mode;
     use crate::resolver::git::ops::test_support::raw_blob;
+    use crate::resolver::git::ops::test_support::raw_commit;
     use crate::resolver::git::ops::test_support::raw_tree;
     use crate::resolver::git::ops::test_support::raw_upstream;
 
@@ -2426,20 +2430,47 @@ mod tests {
         entries: impl FnOnce(&Repository) -> Vec<(&'static str, Vec<u8>, git2::Oid)>,
     ) -> (tempfile::TempDir, String) {
         raw_upstream(|repo| {
-            let manifest = raw_blob(repo, br#"{"name":"mod"}"#);
-            let other = raw_tree(repo, &[(mode::BLOB, b"module.json", manifest)]);
-            let mut module = vec![(mode::BLOB, b"module.json".to_vec(), manifest)];
-            module.extend(entries(repo));
-            let module: Vec<_> = module
-                .iter()
-                .map(|(mode, name, oid)| (*mode, name.as_slice(), *oid))
-                .collect();
-            let module = raw_tree(repo, &module);
-            raw_tree(
-                repo,
-                &[(mode::TREE, b"mod", module), (mode::TREE, b"other", other)],
-            )
+            let entries = entries(repo);
+            hostile_tree(repo, entries)
         })
+    }
+
+    /// Writes the root tree of [`hostile_upstream`] with the given extra
+    /// `mod` entries and returns its ID.
+    fn hostile_tree(
+        repo: &Repository,
+        entries: Vec<(&'static str, Vec<u8>, git2::Oid)>,
+    ) -> git2::Oid {
+        let manifest = raw_blob(repo, br#"{"name":"mod"}"#);
+        let other = raw_tree(repo, &[(mode::BLOB, b"module.json", manifest)]);
+        let mut module = vec![(mode::BLOB, b"module.json".to_vec(), manifest)];
+        module.extend(entries);
+        let module: Vec<_> = module
+            .iter()
+            .map(|(mode, name, oid)| (*mode, name.as_slice(), *oid))
+            .collect();
+        let module = raw_tree(repo, &module);
+        raw_tree(
+            repo,
+            &[(mode::TREE, b"mod", module), (mode::TREE, b"other", other)],
+        )
+    }
+
+    /// Asserts that `error` is libgit2 refusing to fetch a tree with
+    /// duplicate entry names.
+    ///
+    /// libgit2 2.0 rejects these trees when it reads them, before our own
+    /// checks run. Names that only collide after case folding still reach
+    /// our checks.
+    #[track_caller]
+    fn assert_duplicate_entries_rejected(error: &GitError) {
+        match error {
+            GitError::FetchCommit { source, .. } => assert!(
+                source.message().contains("duplicate entries"),
+                "{error}: {source}"
+            ),
+            _ => panic!("expected libgit2 to reject duplicate entries, got: {error}"),
+        }
     }
 
     /// Materializes `paths` from `upstream` into a new leaf, returning the
@@ -2561,6 +2592,8 @@ mod tests {
 
     #[test]
     fn clone_rejects_colliding_names() {
+        // libgit2 rejects exact duplicates itself; names that only collide
+        // after case folding or trailing-dot trimming reach our own checks.
         for (first, second) in [("h", "h"), ("h", "H"), ("h", "h.")] {
             let (upstream, sha) = hostile_upstream(|repo| {
                 let blob = raw_blob(repo, b"x");
@@ -2580,49 +2613,74 @@ mod tests {
                 &["mod"],
                 MaterializeMode::Reuse,
             );
-            assert_unsafe_entry(&error, &format!("mod/{second}"));
+            if first == second {
+                assert_duplicate_entries_rejected(&error);
+            } else {
+                assert_unsafe_entry(&error, &format!("mod/{second}"));
+            }
             assert!(!leaf.exists());
         }
     }
 
     /// A symlink and a tree with the same name make libgit2 write the tree's
     /// entries through the link, outside the leaf.
+    ///
+    /// libgit2 2.0 rejects an exact duplicate itself. A name that matches the
+    /// link only after case folding collides on case-insensitive filesystems
+    /// and must still be rejected by our own checks.
     #[cfg(unix)]
     #[test]
     fn clone_does_not_write_through_a_duplicate_name_symlink() {
-        let outside = tempdir().unwrap();
-        let (upstream, sha) = hostile_upstream(|repo| {
-            let link = raw_blob(repo, outside.path().as_os_str().as_encoded_bytes());
-            let file = raw_blob(repo, b"planted");
-            let dir = raw_tree(repo, &[(mode::BLOB, b"file", file)]);
-            let inner = raw_tree(
-                repo,
-                &[
-                    (mode::TREE, b"dir", dir),
-                    (mode::BLOB, b"file", file),
-                    (mode::LINK, b"link", link),
-                ],
+        for tree_name in ["h", "H"] {
+            let outside = tempdir().unwrap();
+            let (upstream, sha) = hostile_upstream(|repo| {
+                let link = raw_blob(repo, outside.path().as_os_str().as_encoded_bytes());
+                let file = raw_blob(repo, b"planted");
+                let dir = raw_tree(repo, &[(mode::BLOB, b"file", file)]);
+                let inner = raw_tree(
+                    repo,
+                    &[
+                        (mode::TREE, b"dir", dir),
+                        (mode::BLOB, b"file", file),
+                        (mode::LINK, b"link", link),
+                    ],
+                );
+                let sprocket = raw_tree(
+                    repo,
+                    &[
+                        (mode::LINK, b"h", link),
+                        (mode::TREE, tree_name.as_bytes(), inner),
+                    ],
+                );
+                vec![(mode::TREE, b".sprocket".to_vec(), sprocket)]
+            });
+            let dest = tempdir().unwrap();
+            let leaf = dest.path().join("leaf");
+            let result = ensure_materialized(
+                CacheLocation {
+                    root: dest.path(),
+                    leaf: &leaf,
+                },
+                &Url::from_directory_path(upstream.path()).unwrap(),
+                &sha,
+                ["mod"],
+                open_fetch_policy(),
+                TreeLimits::default(),
+                MaterializeMode::Reuse,
             );
-            let sprocket = raw_tree(repo, &[(mode::LINK, b"h", link), (mode::TREE, b"h", inner)]);
-            vec![(mode::TREE, b".sprocket".to_vec(), sprocket)]
-        });
-        let dest = tempdir().unwrap();
-        let leaf = dest.path().join("leaf");
-        let result = ensure_materialized(
-            CacheLocation {
-                root: dest.path(),
-                leaf: &leaf,
-            },
-            &Url::from_directory_path(upstream.path()).unwrap(),
-            &sha,
-            ["mod"],
-            open_fetch_policy(),
-            TreeLimits::default(),
-            MaterializeMode::Reuse,
-        );
-        assert_eq!(dir_names(outside.path()), Vec::<String>::new());
-        assert_unsafe_entry(&result.unwrap_err(), "mod/.sprocket/h");
-        assert!(!leaf.exists());
+            assert_eq!(
+                dir_names(outside.path()),
+                Vec::<String>::new(),
+                "{tree_name}"
+            );
+            let error = result.unwrap_err();
+            if tree_name == "h" {
+                assert_duplicate_entries_rejected(&error);
+            } else {
+                assert_unsafe_entry(&error, &format!("mod/.sprocket/{tree_name}"));
+            }
+            assert!(!leaf.exists(), "{tree_name}");
+        }
     }
 
     #[test]
@@ -2637,7 +2695,8 @@ mod tests {
         }
 
         let dest = tempdir().unwrap();
-        let cases: Vec<(&str, BuildTree, &str, &str)> = vec![
+        // `None` means libgit2 rejects the tree itself, before our checks.
+        let cases: Vec<(&str, BuildTree, &str, Option<&str>)> = vec![
             (
                 "symlink component",
                 Box::new(|repo| {
@@ -2645,7 +2704,7 @@ mod tests {
                     raw_tree(repo, &[(mode::LINK, b"a", blob)])
                 }),
                 "a/mod",
-                "a",
+                Some("a"),
             ),
             (
                 "duplicate component",
@@ -2655,7 +2714,7 @@ mod tests {
                     raw_tree(repo, &[(mode::LINK, b"a", blob), (mode::TREE, b"a", a)])
                 }),
                 "a/mod",
-                "a",
+                None,
             ),
             (
                 "case-folded component",
@@ -2666,7 +2725,7 @@ mod tests {
                     raw_tree(repo, &[(mode::TREE, b"a", a)])
                 }),
                 "a/mod",
-                "a/MOD/link",
+                Some("a/MOD/link"),
             ),
             (
                 "case-folded sibling",
@@ -2680,7 +2739,7 @@ mod tests {
                     raw_tree(repo, &[(mode::TREE, b"a", a)])
                 }),
                 "a/mod",
-                "a/mod",
+                Some("a/mod"),
             ),
             (
                 "slash in ancestor",
@@ -2693,7 +2752,7 @@ mod tests {
                     raw_tree(repo, &[(mode::TREE, b"a", a)])
                 }),
                 "a/mod",
-                "a/mod/y",
+                Some("a/mod/y"),
             ),
         ];
         for (label, build, path, expected) in cases {
@@ -2707,7 +2766,10 @@ mod tests {
                 &[path],
                 MaterializeMode::Reuse,
             );
-            assert_unsafe_entry(&error, expected);
+            match expected {
+                Some(expected) => assert_unsafe_entry(&error, expected),
+                None => assert_duplicate_entries_rejected(&error),
+            }
             assert!(!leaf.exists(), "{label}");
         }
     }
@@ -2758,28 +2820,35 @@ mod tests {
     /// Builds a leaf as an older version would have left it after checking
     /// out a duplicate-name tree: `mod/h` is a symlink to `outside`, which
     /// holds a file the tree also lists as `mod/h/x`.
+    ///
+    /// libgit2 2.0 refuses to fetch a tree with duplicate names, so the leaf
+    /// is written directly, with the hostile objects in its own Git database
+    /// and `other` already materialized.
     #[cfg(unix)]
     fn planted_leaf(outside: &Path) -> (tempfile::TempDir, String, tempfile::TempDir, PathBuf) {
-        let (upstream, sha) = hostile_upstream(|repo| {
+        let build = |repo: &Repository| {
             let link = raw_blob(repo, outside.as_os_str().as_encoded_bytes());
             let file = raw_blob(repo, b"hostile");
             let inner = raw_tree(repo, &[(mode::BLOB, b"x", file)]);
-            vec![
-                (mode::LINK, b"h".to_vec(), link),
-                (mode::TREE, b"h".to_vec(), inner),
-            ]
-        });
+            hostile_tree(
+                repo,
+                vec![
+                    (mode::LINK, b"h".to_vec(), link),
+                    (mode::TREE, b"h".to_vec(), inner),
+                ],
+            )
+        };
+        let (upstream, sha) = raw_upstream(build);
         let dest = tempdir().unwrap();
+        // Marks the empty directory as a cache root, as a clone would.
+        drop(lock_cache_root_shared(dest.path()).unwrap());
         let leaf = dest.path().join("leaf");
-        let outcome = materialize(
-            dest.path(),
-            &leaf,
-            &Url::from_directory_path(upstream.path()).unwrap(),
-            &sha,
-            &["other"],
-            MaterializeMode::Reuse,
-        );
-        assert_eq!(outcome, Materialized::Cloned);
+        let repo = Repository::init(&leaf).unwrap();
+        let commit = raw_commit(&repo, build(&repo));
+        assert_eq!(commit.to_string(), sha);
+        repo.set_head_detached(commit).unwrap();
+        fs::create_dir_all(leaf.join("other")).unwrap();
+        fs::write(leaf.join("other/module.json"), br#"{"name":"mod"}"#).unwrap();
         fs::create_dir_all(leaf.join("mod")).unwrap();
         fs::write(leaf.join("mod/module.json"), br#"{"name":"mod"}"#).unwrap();
         std::os::unix::fs::symlink(outside, leaf.join("mod/h")).unwrap();
@@ -2792,11 +2861,29 @@ mod tests {
         (upstream, sha, dest, leaf)
     }
 
+    /// Asserts that `error` is libgit2 refusing to read a tree with duplicate
+    /// entry names that is already in a leaf's Git database.
+    #[cfg(unix)]
+    #[track_caller]
+    fn assert_duplicate_entries_unreadable(error: &GitError) {
+        match error {
+            GitError::Object { source } => assert!(
+                source.message().contains("duplicate entries"),
+                "{error}: {source}"
+            ),
+            _ => panic!("expected libgit2 to reject duplicate entries, got: {error}"),
+        }
+    }
+
     /// Without validation, syncing `mod` hashes `mod/h/x` through the planted
     /// link and deletes the mismatched file outside the leaf.
+    ///
+    /// libgit2 2.0 refuses to read the duplicate-name tree, so the leaf fails
+    /// with an object error rather than an unsafe tree entry. Only unsafe tree
+    /// entries evict a leaf, so it is kept, but the link is never followed.
     #[cfg(unix)]
     #[test]
-    fn reusing_a_planted_leaf_evicts_it_without_following_the_link() {
+    fn reusing_a_planted_leaf_fails_without_following_the_link() {
         for mode in [MaterializeMode::Reconcile, MaterializeMode::Reuse] {
             let outside = tempdir().unwrap();
             let (upstream, sha, dest, leaf) = planted_leaf(outside.path());
@@ -2814,9 +2901,8 @@ mod tests {
             );
             assert_eq!(fs::read(outside.path().join("x")).unwrap(), b"keep");
             assert_eq!(dir_names(outside.path()), vec!["x"]);
-            assert_unsafe_entry(&result.unwrap_err(), "mod/h");
-            assert!(!leaf.exists(), "{mode:?}: the unsafe leaf was kept");
-            assert!(!sparse_meta_path(&leaf).exists());
+            assert_duplicate_entries_unreadable(&result.unwrap_err());
+            assert!(leaf.exists(), "{mode:?}: the leaf was evicted");
         }
     }
 
@@ -2828,12 +2914,12 @@ mod tests {
         let cached = CacheLeaf::open(&leaf).unwrap();
         let reconciled = cached.reconcile(&SparsePath::new("mod"));
         assert_eq!(fs::read(outside.path().join("x")).unwrap(), b"keep");
-        assert_unsafe_entry(&reconciled.unwrap_err(), "mod/h");
+        assert_duplicate_entries_unreadable(&reconciled.unwrap_err());
 
         save_sparse_meta(&leaf, &BTreeSet::from([SparsePath::new("other")])).unwrap();
         let extended = extend(&leaf, &["mod"], TreeLimits::default());
         assert_eq!(fs::read(outside.path().join("x")).unwrap(), b"keep");
-        assert_unsafe_entry(&extended.unwrap_err(), "mod/h");
+        assert_duplicate_entries_unreadable(&extended.unwrap_err());
         assert_eq!(dir_names(outside.path()), vec!["x"]);
     }
 
