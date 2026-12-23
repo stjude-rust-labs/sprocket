@@ -6,6 +6,7 @@ from .grammar import Diagnostic
 class Mode:
     FULL: Mode
     ONE_LINE: Mode
+    JSON: Mode
 
     @staticmethod
     def default() -> Mode: ...
