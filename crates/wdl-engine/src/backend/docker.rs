@@ -52,7 +52,7 @@ use crate::backend::manager::ManagedTask;
 use crate::backend::manager::TaskManager;
 use crate::backend::usage;
 use crate::backend::usage::UsageEvents;
-use crate::config::Config;
+use crate::config::EvaluationConfig;
 use crate::config::TaskResourceLimitBehavior;
 use crate::v1::DEFAULT_DISK_MOUNT_POINT;
 use crate::v1::hints;
@@ -134,7 +134,7 @@ fn explain_missing_bind_source(e: anyhow::Error) -> anyhow::Error {
 /// Represents a task that runs with a Docker container.
 struct DockerTask<'a> {
     /// The engine configuration.
-    config: &'a Config,
+    config: &'a EvaluationConfig,
     /// The task execution request.
     request: &'a ExecuteTaskRequest<'a>,
     /// The underlying Crankshaft backend.
@@ -158,7 +158,7 @@ impl ManagedTask for DockerTask<'_> {
         let container_usage = self.backend.resources().use_service()
             && self
                 .config
-                .backend()?
+                .backend
                 .as_docker()
                 .expect("backend should be Docker")
                 .cgroup_usage
@@ -304,6 +304,8 @@ impl ManagedTask for DockerTask<'_> {
             );
         }
 
+        let shell = &self.config.engine.task.shell;
+
         let task = Task::builder()
             .name(self.request.name)
             .executions(NonEmpty::new(
@@ -314,14 +316,10 @@ impl ManagedTask for DockerTask<'_> {
                     .program(if container_usage {
                         usage::WRAPPER_SHELL
                     } else {
-                        &self.config.task.shell
+                        shell
                     })
                     .args(if container_usage {
-                        usage::command_args(
-                            &self.config.task.shell,
-                            GUEST_COMMAND_PATH,
-                            "/mnt/task/usage/recording",
-                        )
+                        usage::command_args(shell, GUEST_COMMAND_PATH, "/mnt/task/usage/recording")
                     } else {
                         vec![GUEST_COMMAND_PATH.to_string()]
                     })
@@ -543,7 +541,7 @@ fn collect_applicable_sources(sources: &[ImageSource]) -> anyhow::Result<Vec<Str
 /// Represents the Docker backend.
 pub struct DockerBackend {
     /// The engine configuration.
-    config: Arc<Config>,
+    config: Arc<EvaluationConfig>,
     /// The underlying Crankshaft backend.
     inner: Arc<docker::Backend>,
     /// The maximum CPUs for any of one node.
@@ -562,7 +560,7 @@ impl DockerBackend {
     /// configuration.
     ///
     /// The provided configuration is expected to have already been validated.
-    pub async fn new(config: Arc<Config>) -> Result<Self> {
+    pub async fn new(config: Arc<EvaluationConfig>) -> Result<Self> {
         info!("initializing Docker backend");
 
         let names = Arc::new(Mutex::new(GeneratorIterator::new(
@@ -570,8 +568,8 @@ impl DockerBackend {
             INITIAL_EXPECTED_NAMES,
         )));
 
-        let backend_config = config.backend()?;
-        let backend_config = backend_config
+        let backend_config = config
+            .backend
             .as_docker()
             .context("configured backend is not Docker")?;
 
@@ -632,16 +630,17 @@ impl TaskExecutionBackend for DockerBackend {
         image_overrides: &ContainerImageOverrides,
         hints: &Object,
     ) -> Result<TaskExecutionConstraints> {
+        let engine_config = &self.config.engine;
         let sources = requirements::container(
             inputs,
             requirements,
             image_overrides,
-            &self.config.task.container,
+            &engine_config.task.container,
         )?;
 
         let mut cpu = requirements::cpu(inputs, requirements);
         if self.max_cpu < cpu {
-            let env_specific = if self.config.suppress_env_specific_output {
+            let env_specific = if engine_config.suppress_env_specific_output {
                 String::new()
             } else {
                 format!(
@@ -649,7 +648,7 @@ impl TaskExecutionBackend for DockerBackend {
                     max_cpu = self.max_cpu,
                 )
             };
-            match self.config.task.cpu_limit_behavior {
+            match engine_config.task.cpu_limit_behavior {
                 TaskResourceLimitBehavior::TryWithMax => {
                     warn!(
                         "task requires at least {cpu} CPU{s}{env_specific}",
@@ -669,7 +668,7 @@ impl TaskExecutionBackend for DockerBackend {
 
         let mut memory = requirements::memory(inputs, requirements)? as u64;
         if self.max_memory < memory as u64 {
-            let env_specific = if self.config.suppress_env_specific_output {
+            let env_specific = if engine_config.suppress_env_specific_output {
                 String::new()
             } else {
                 format!(
@@ -677,7 +676,7 @@ impl TaskExecutionBackend for DockerBackend {
                     max_memory = self.max_memory as f64 / ONE_GIBIBYTE,
                 )
             };
-            match self.config.task.memory_limit_behavior {
+            match engine_config.task.memory_limit_behavior {
                 TaskResourceLimitBehavior::TryWithMax => {
                     warn!(
                         "task requires at least {memory} GiB of memory{env_specific}",
@@ -869,6 +868,7 @@ mod tests {
         use indexmap::IndexMap;
 
         use crate::CancellationContext;
+        use crate::EngineConfig;
         use crate::Events;
         use crate::backend::tests::EvalContext;
         use crate::config::FailureMode;
@@ -879,9 +879,17 @@ mod tests {
         fs::create_dir_all(&attempt_dir).unwrap();
         fs::create_dir_all(&temp_dir).unwrap();
 
-        let mut config = Config::default();
         // `alpine` has no `bash`
-        config.task.shell = "/bin/sh".to_string();
+        let config = EvaluationConfig {
+            engine: EngineConfig {
+                task: crate::config::TaskConfig {
+                    shell: "/bin/sh".to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         let backend = DockerBackend::new(Arc::new(config))
             .await

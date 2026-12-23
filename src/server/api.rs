@@ -31,7 +31,7 @@ pub struct AppState {
     failure_mode: ServerFailureMode,
     /// The server's output directory, rendered as a string.
     ///
-    /// Populated from `config.server.output_dir` after shell expansion.
+    /// Populated from `config.engines.<name>.output_dir` after shell expansion.
     /// Surfaced via the [`info`](crate::server::api::v1::info) endpoint so
     /// clients (e.g. `dev server inspect`) can display absolute output paths.
     output_dir: String,

@@ -124,11 +124,11 @@ async fn submission_commands() -> Result<()> {
         temp_dir: &root.join("temp"),
         preemptions: 0,
     };
-    let config = Config::builder()
+    let config = EvaluationConfig::builder()
         .with_file_source("tests/configs/lsf-apptainer.toml")
         .try_build()?
         .config;
-    let backend = config.backend()?;
+    let backend = config.backend;
     check_commands(
         root,
         &runtime,

@@ -127,7 +127,7 @@ impl Evaluator {
 
         let digests = DigestCalculator::new(
             http_client.clone(),
-            engine.config().digest_cache_capacity as usize,
+            engine.config().engine.digest_cache_capacity as usize,
         );
 
         Self(
@@ -141,11 +141,11 @@ impl Evaluator {
                     INITIAL_EXPECTED_NAMES,
                 )),
                 choice_cache: Mutex::new(LruCache::new(
-                    NonZeroUsize::new(engine.config().choice_cache_capacity as usize)
+                    NonZeroUsize::new(engine.config().engine.choice_cache_capacity as usize)
                         .expect("expected a non-zero choice cache capacity"),
                 )),
                 regex_cache: Mutex::new(LruCache::new(
-                    NonZeroUsize::new(engine.config().regex_cache_capacity as usize)
+                    NonZeroUsize::new(engine.config().engine.regex_cache_capacity as usize)
                         .expect("expected a non-zero regex cache capacity"),
                 )),
                 digests,

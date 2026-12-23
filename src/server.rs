@@ -22,6 +22,7 @@ use tracing::warn;
 use utoipa::OpenApi as _;
 use utoipa_swagger_ui::SwaggerUi;
 use wdl::diagnostics::Mode;
+use wdl::engine::EvaluationConfig;
 
 use crate::analysis::Source;
 use crate::config::Config;
@@ -109,6 +110,7 @@ struct ServerApp {
 /// Returns an error if we fail to initialize the database.
 async fn create_server_app(
     config: Config,
+    eval_config: EvaluationConfig,
     report_mode: Mode,
     output: CommandOutput,
 ) -> anyhow::Result<ServerApp> {
@@ -117,30 +119,35 @@ async fn create_server_app(
     let db_path = config
         .server
         .database
-        .resolve_url(&config.server.engine.output_dir);
+        .resolve_url(&eval_config.engine.output_dir);
 
     let db = open_database(&db_path).await?;
-    let failure_mode = ServerFailureMode::from(config.server.engine.failure_mode);
+    let failure_mode = ServerFailureMode::from(eval_config.engine.failure_mode);
     // Resolve the output directory to an absolute path so clients (e.g. `dev
     // server inspect`) can join it with a run-relative path to produce a
     // usable, copy-pasteable filesystem path, regardless of the server
     // process's working directory or whether the configured path was
     // relative (e.g. `./out`).
-    let output_dir = std::path::absolute(&config.server.engine.output_dir)
-        .unwrap_or_else(|_| config.server.engine.output_dir.clone())
+    let output_dir = std::path::absolute(&eval_config.engine.output_dir)
+        .unwrap_or_else(|_| eval_config.engine.output_dir.clone())
         .display()
         .to_string();
-    let shutdown = ShutdownController::new(config.server.engine.failure_mode);
-    let (run_manager, run_manager_tx) = RunManagerSvc::spawn(
-        DEFAULT_CHANNEL_BUFFER_SIZE,
-        config.clone(),
-        report_mode,
-        output.colorize(),
-        db.clone(),
-        lock_file.as_container_overrides().unwrap_or_default(),
-        shutdown.context().clone(),
-    )
-    .await?;
+    let shutdown = ShutdownController::new(eval_config.engine.failure_mode);
+    let (run_manager, run_manager_tx) = RunManagerSvc::spawn()
+        .channel_buffer_size(DEFAULT_CHANNEL_BUFFER_SIZE)
+        .server_config(config.server.clone())
+        .eval_config(eval_config)
+        .modules_config(config.modules)
+        .fallback_version(config.common.wdl.fallback_version)
+        .feature_flags(config.common.wdl.feature_flags)
+        .no_ignore(config.common.no_ignore)
+        .report_mode(report_mode)
+        .colorize(output.colorize())
+        .db(db.clone())
+        .maybe_image_overrides(lock_file.as_container_overrides())
+        .shutdown(shutdown.context().clone())
+        .call()
+        .await?;
 
     let state = AppState::builder()
         .run_manager_tx(run_manager_tx.clone())
@@ -174,6 +181,7 @@ async fn create_server_app(
 /// Returns an error if the server fails to start.
 pub async fn run_with_listener(
     config: Config,
+    eval_config: EvaluationConfig,
     report_mode: Mode,
     output: CommandOutput,
     tcp_listener: TcpListener,
@@ -181,7 +189,15 @@ pub async fn run_with_listener(
     let signals = forward_signals().context("failed to install shutdown signal handlers")?;
     // Boxed: the server future is large and would overflow the main thread's
     // stack on Windows.
-    Box::pin(serve(config, report_mode, output, tcp_listener, signals)).await
+    Box::pin(serve(
+        config,
+        eval_config,
+        report_mode,
+        output,
+        tcp_listener,
+        signals,
+    ))
+    .await
 }
 
 /// Sends a message on the returned channel for each SIGINT or SIGTERM.
@@ -229,6 +245,7 @@ fn forward_signals() -> std::io::Result<mpsc::Receiver<()>> {
 /// signal forces an exit before runs finish.
 async fn serve(
     config: Config,
+    eval_config: EvaluationConfig,
     report_mode: Mode,
     output: CommandOutput,
     listener: TcpListener,
@@ -240,7 +257,7 @@ async fn serve(
         shutdown,
         run_manager,
         run_manager_tx,
-    } = create_server_app(config, report_mode, output).await?;
+    } = create_server_app(config, eval_config, report_mode, output).await?;
 
     let drained = {
         let started = shutdown.context().first().clone();
@@ -317,11 +334,16 @@ async fn wait_for_runs(tx: &mpsc::Sender<RunManagerCmd>) {
 /// # Errors
 ///
 /// Returns an error if the server fails to start or bind to the address.
-pub async fn run(config: Config, report_mode: Mode, output: CommandOutput) -> anyhow::Result<()> {
+pub async fn run(
+    config: Config,
+    eval_config: EvaluationConfig,
+    report_mode: Mode,
+    output: CommandOutput,
+) -> anyhow::Result<()> {
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("server listening on {}", addr);
-    run_with_listener(config, report_mode, output, listener).await?;
+    run_with_listener(config, eval_config, report_mode, output, listener).await?;
 
     Ok(())
 }
@@ -333,6 +355,7 @@ mod tests {
     use axum::http::StatusCode;
     use serde_json::Value;
     use tower::ServiceExt;
+    use wdl::engine::EngineConfig;
     use wdl::engine::config::BackendConfig;
     use wdl::engine::config::FailureMode;
 
@@ -386,16 +409,17 @@ mod tests {
     /// canonicalizes only the allowed paths.
     fn local_config(dir: &std::path::Path) -> anyhow::Result<Config> {
         let mut config = Config::default();
-        config.server.engine.output_dir = dir.join("runs");
-        config.server.engine.failure_mode = FailureMode::Slow;
+        let engine_config = EngineConfig {
+            output_dir: dir.join("runs"),
+            failure_mode: FailureMode::Slow,
+            ..Default::default()
+        };
+        let backend_config = BackendConfig::Local {
+            config: Default::default(),
+        };
+        config.engines.insert("default".into(), engine_config);
+        config.backends.insert("default".into(), backend_config);
         config.server.allowed_file_paths = vec![dir.to_path_buf()];
-        config.server.engine.backend = "local".to_string();
-        config.server.engine.backends.insert(
-            "local".to_string(),
-            BackendConfig::Local {
-                config: Default::default(),
-            },
-        );
         config.server.validate()?;
         Ok(config)
     }
@@ -404,11 +428,15 @@ mod tests {
     async fn signal_with_no_runs_shuts_down() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let config = local_config(temp.path())?;
+        let eval_config = config
+            .create_evaluation_config("default", "default")
+            .await?;
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let (signal, signals) = mpsc::channel(1);
         let server = tokio::spawn(serve(
             config,
+            eval_config,
             Mode::default(),
             CommandOutput::new(false),
             listener,
@@ -430,16 +458,20 @@ mod tests {
         )?;
 
         let config = local_config(temp.path())?;
+        let eval_config = config
+            .create_evaluation_config("default", "default")
+            .await?;
         let db_url = config
             .server
             .database
-            .resolve_url(&config.server.engine.output_dir);
+            .resolve_url(&eval_config.engine.output_dir);
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         let (signal, signals) = mpsc::channel(1);
         let server = tokio::spawn(serve(
             config,
+            eval_config,
             Mode::default(),
             CommandOutput::new(false),
             listener,

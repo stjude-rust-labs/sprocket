@@ -3,6 +3,9 @@
 use anyhow::Context;
 use clap::Parser;
 use clap::Subcommand;
+use wdl::engine::BackendConfig;
+use wdl::engine::EngineConfig;
+use wdl::engine::config::default_sentinel;
 
 use crate::commands::CommandError;
 use crate::commands::CommandOutput;
@@ -63,13 +66,25 @@ pub fn config(args: Args, mut config: Config, output: CommandOutput) -> CommandR
         }
         ConfigSubcommand::Default => {
             include_schema_directive = true;
-            Config::default()
+            let mut config = Config::default();
+            // Insert default values into tables so they serialize out
+            config
+                .engines
+                .insert(default_sentinel().to_owned(), EngineConfig::default());
+            config
+                .backends
+                .insert(default_sentinel().to_owned(), BackendConfig::default());
+            config
         }
         ConfigSubcommand::Resolve(args) => {
             // Redact any secrets unless explicitly requested not to
             if !args.unredact {
-                config.run.engine.redact();
-                config.server.engine.redact();
+                for engine in config.engines.values_mut() {
+                    engine.redact();
+                }
+                for backend in config.backends.values_mut() {
+                    backend.redact();
+                }
             }
 
             config

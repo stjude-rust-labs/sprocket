@@ -1419,6 +1419,7 @@ impl State {
             .evaluator
             .engine()
             .config()
+            .engine
             .workflow
             .scatter
             .concurrency;
@@ -2033,7 +2034,7 @@ mod tests {
     use crate::ContainerImageOverrides;
     use crate::EngineEvent;
     use crate::Events;
-    use crate::config::Config;
+    use crate::config::EvaluationConfig;
     use crate::config::FailureMode;
     use crate::v1::Engine;
 
@@ -2133,7 +2134,7 @@ workflow test {
             .expect("failed to analyze document");
         assert_eq!(results.len(), 1, "expected only one result");
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2265,7 +2266,7 @@ workflow test {
             .expect("expected `source.wdl` analysis result")
             .document();
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2333,7 +2334,7 @@ workflow test {{
 
         let events = Events::default().with_engine(100);
         let mut receiver = events.subscribe_engine().unwrap();
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             events,
             CancellationContext::default(),
@@ -2396,7 +2397,7 @@ workflow test {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2442,7 +2443,7 @@ workflow second {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2506,7 +2507,7 @@ workflow child {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2573,7 +2574,7 @@ workflow test_unwrap {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2626,7 +2627,7 @@ workflow unwrap_none_fail {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2674,7 +2675,7 @@ workflow unwrap_placeholder {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2751,7 +2752,7 @@ workflow main {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2850,7 +2851,7 @@ workflow test {
             .expect("expected `source.wdl` analysis result")
             .document();
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -2913,7 +2914,7 @@ workflow test {
         inputs: WorkflowInputs,
         outputs_dir: &Path,
     ) -> Result<serde_json::Value, String> {
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -3504,7 +3505,7 @@ workflow foo {
             .expect("failed to analyze document");
         assert_eq!(results.len(), 1, "expected only one result");
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -3747,7 +3748,7 @@ workflow w {
             }
         });
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             events,
             CancellationContext::default(),
@@ -3852,7 +3853,7 @@ workflow w {
             ids
         });
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             events,
             CancellationContext::default(),
@@ -3924,7 +3925,7 @@ workflow w {
             .expect("failed to analyze document");
         assert_eq!(results.len(), 1, "expected only one result");
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let cancellation = CancellationContext::new(FailureMode::Slow);
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
@@ -4032,7 +4033,7 @@ workflow w {
         )
         .await;
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -4136,7 +4137,7 @@ workflow w {
             .expect("expected `source.wdl` analysis result")
             .document();
 
-        let engine = Engine::new(Config::local()).await.unwrap();
+        let engine = Engine::new(EvaluationConfig::local()).await.unwrap();
         let evaluator = engine.create_v1_evaluator(
             Events::default(),
             CancellationContext::default(),
@@ -4323,7 +4324,7 @@ workflow w {
             .document();
 
         let engine = Engine::new_with_backend(
-            Config::local(),
+            EvaluationConfig::local(),
             NotImplementedHttpClient,
             Box::new(EchoCommandContainerBackend),
         )

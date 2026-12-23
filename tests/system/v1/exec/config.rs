@@ -8,21 +8,18 @@ use tempfile::TempDir;
 use url::Url;
 
 fn make_config(
-    output_dir: PathBuf,
     allowed_file_paths: Vec<PathBuf>,
     allowed_urls: Vec<Url>,
     max_concurrent_runs: Option<usize>,
-) -> ServerConfig {
-    ServerConfig {
-        engine: wdl::engine::Config {
-            output_dir,
-            ..Default::default()
-        },
+) -> Result<ServerConfig> {
+    let mut server_config = ServerConfig {
         allowed_file_paths,
         allowed_urls,
         max_concurrent_runs: max_concurrent_runs.into(),
         ..Default::default()
-    }
+    };
+    server_config.validate()?;
+    Ok(server_config)
 }
 
 #[test]
@@ -37,18 +34,11 @@ fn validate_canonicalizes_allowed_file_paths() -> Result<()> {
     // Use a relative path with `..` that resolves to the subdirectory
     let relative_path = subdir.join("..").join("subdir");
 
-    let mut config = make_config(
-        temp_path.to_path_buf(),
-        vec![relative_path.clone()],
-        vec![],
-        None,
-    );
-
-    config.validate()?;
+    let server_config = make_config(vec![relative_path.clone()], vec![], None).unwrap();
 
     // After validation, path should be canonical (absolute with no `.` or `..`)
-    assert_eq!(config.allowed_file_paths.len(), 1);
-    let canonical = &config.allowed_file_paths[0];
+    assert_eq!(server_config.allowed_file_paths.len(), 1);
+    let canonical = &server_config.allowed_file_paths[0];
     assert!(canonical.is_absolute());
     assert_eq!(canonical, &subdir.canonicalize()?);
     assert!(!canonical.to_string_lossy().contains(".."));
@@ -65,17 +55,10 @@ fn validate_deduplicates_file_paths() -> Result<()> {
     std::fs::create_dir(&subdir)?;
 
     // Add the same path twice
-    let mut config = make_config(
-        temp_path.to_path_buf(),
-        vec![subdir.clone(), subdir.clone()],
-        vec![],
-        None,
-    );
-
-    config.validate()?;
+    let server_config = make_config(vec![subdir.clone(), subdir.clone()], vec![], None).unwrap();
 
     // Should be deduplicated
-    assert_eq!(config.allowed_file_paths.len(), 1);
+    assert_eq!(server_config.allowed_file_paths.len(), 1);
 
     Ok(())
 }
@@ -94,46 +77,41 @@ fn validate_sorts_file_paths() -> Result<()> {
     std::fs::create_dir(&dir_c)?;
 
     // Add paths in reverse order
-    let mut config = make_config(
-        temp_path.to_path_buf(),
+    let server_config = make_config(
         vec![dir_c.clone(), dir_a.clone(), dir_b.clone()],
         vec![],
         None,
-    );
-
-    config.validate()?;
+    )
+    .unwrap();
 
     // Should be sorted
-    assert_eq!(config.allowed_file_paths.len(), 3);
-    assert_eq!(config.allowed_file_paths[0], dir_a.canonicalize()?);
-    assert_eq!(config.allowed_file_paths[1], dir_b.canonicalize()?);
-    assert_eq!(config.allowed_file_paths[2], dir_c.canonicalize()?);
+    assert_eq!(server_config.allowed_file_paths.len(), 3);
+    assert_eq!(server_config.allowed_file_paths[0], dir_a.canonicalize()?);
+    assert_eq!(server_config.allowed_file_paths[1], dir_b.canonicalize()?);
+    assert_eq!(server_config.allowed_file_paths[2], dir_c.canonicalize()?);
 
     Ok(())
 }
 
 #[test]
 fn validate_deduplicates_urls() {
-    let mut config = make_config(
-        "./out".into(),
+    let server_config = make_config(
         vec![],
         vec![
             "https://example.com/".parse().unwrap(),
             "https://example.com/".parse().unwrap(),
         ],
         None,
-    );
-
-    config.validate().unwrap();
+    )
+    .unwrap();
 
     // Should be deduplicated
-    assert_eq!(config.allowed_urls.len(), 1);
+    assert_eq!(server_config.allowed_urls.len(), 1);
 }
 
 #[test]
 fn validate_sorts_urls() {
-    let mut config = make_config(
-        "./out".into(),
+    let server_config = make_config(
         vec![],
         vec![
             "https://zzz.com/".parse().unwrap(),
@@ -141,27 +119,24 @@ fn validate_sorts_urls() {
             "https://mmm.com/".parse().unwrap(),
         ],
         None,
-    );
-
-    config.validate().unwrap();
+    )
+    .unwrap();
 
     // Should be sorted
-    assert_eq!(config.allowed_urls.len(), 3);
-    assert_eq!(config.allowed_urls[0].as_str(), "https://aaa.com/");
-    assert_eq!(config.allowed_urls[1].as_str(), "https://mmm.com/");
-    assert_eq!(config.allowed_urls[2].as_str(), "https://zzz.com/");
+    assert_eq!(server_config.allowed_urls.len(), 3);
+    assert_eq!(server_config.allowed_urls[0].as_str(), "https://aaa.com/");
+    assert_eq!(server_config.allowed_urls[1].as_str(), "https://mmm.com/");
+    assert_eq!(server_config.allowed_urls[2].as_str(), "https://zzz.com/");
 }
 
 #[test]
 fn validate_rejects_invalid_url_malformed() {
-    let mut config = make_config(
-        "./out".into(),
+    let result = make_config(
         vec![],
         vec!["data:text/plain,Hello?World".parse().unwrap()],
         None,
     );
 
-    let result = config.validate();
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
     assert!(err_msg.contains("invalid URL"));
@@ -169,14 +144,12 @@ fn validate_rejects_invalid_url_malformed() {
 
 #[test]
 fn validate_rejects_nonexistent_file_path() {
-    let mut config = make_config(
-        "./out".into(),
+    let result = make_config(
         vec!["/this/path/does/not/exist/sprocket-test-nonexistent".into()],
         vec![],
         None,
     );
 
-    let result = config.validate();
     assert!(result.is_err());
     let err_msg = result.unwrap_err().to_string();
     assert!(err_msg.contains("failed to canonicalize"));
@@ -184,9 +157,8 @@ fn validate_rejects_nonexistent_file_path() {
 
 #[test]
 fn validate_with_empty_allowed_paths() {
-    let mut config = make_config("./out".into(), vec![], vec![], None);
+    let result = make_config(vec![], vec![], None);
 
-    let result = config.validate();
     assert!(result.is_ok());
 }
 
@@ -195,14 +167,7 @@ fn validate_with_empty_allowed_urls() -> Result<()> {
     let temp = TempDir::new()?;
     let temp_path = temp.path();
 
-    let mut config = make_config(
-        temp_path.to_path_buf(),
-        vec![temp_path.to_path_buf()],
-        vec![],
-        None,
-    );
-
-    let result = config.validate();
+    let result = make_config(vec![temp_path.to_path_buf()], vec![], None);
     assert!(result.is_ok());
 
     Ok(())
@@ -219,17 +184,10 @@ fn validate_handles_overlapping_file_paths() -> Result<()> {
     std::fs::create_dir(&parent)?;
     std::fs::create_dir(&child)?;
 
-    let mut config = make_config(
-        temp_path.to_path_buf(),
-        vec![parent.clone(), child.clone()],
-        vec![],
-        None,
-    );
-
-    config.validate()?;
+    let result = make_config(vec![parent.clone(), child.clone()], vec![], None);
 
     // Both should be kept (overlapping paths are not deduplicated)
-    assert_eq!(config.allowed_file_paths.len(), 2);
+    assert_eq!(result?.allowed_file_paths.len(), 2);
 
     Ok(())
 }
@@ -247,12 +205,10 @@ fn validate_deduplicates_equivalent_paths() -> Result<()> {
     let path2 = subdir.join(".").join("..");
     let path2 = path2.join("subdir");
 
-    let mut config = make_config(temp_path.to_path_buf(), vec![path1, path2], vec![], None);
-
-    config.validate()?;
+    let result = make_config(vec![path1, path2], vec![], None);
 
     // Should be deduplicated after canonicalization
-    assert_eq!(config.allowed_file_paths.len(), 1);
+    assert_eq!(result?.allowed_file_paths.len(), 1);
 
     Ok(())
 }
@@ -267,11 +223,9 @@ fn validate_handles_trailing_slash_in_paths() -> Result<()> {
 
     // PathBuf doesn't actually store trailing slashes, so this test just
     // verifies that paths work correctly
-    let mut config = make_config(temp_path.to_path_buf(), vec![subdir.clone()], vec![], None);
+    let result = make_config(vec![subdir.clone()], vec![], None);
 
-    config.validate()?;
-
-    assert_eq!(config.allowed_file_paths.len(), 1);
+    assert_eq!(result?.allowed_file_paths.len(), 1);
 
     Ok(())
 }

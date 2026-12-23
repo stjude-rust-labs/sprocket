@@ -66,6 +66,7 @@ pub use config::ConfigError;
 pub use config::ConfigResult;
 pub use names::generate_run_name;
 pub use source::validate as validate_source;
+pub use svc::run_manager::local_configs;
 use wdl::diagnostics::Mode;
 
 /// Represents a JSON object.
@@ -352,6 +353,8 @@ pub struct RunContext {
     pub run_generated_name: String,
     /// Run start time.
     pub started_at: DateTime<Utc>,
+    /// The name of the backend executing the run.
+    pub backend_name: Arc<String>,
 }
 
 /// Context for executing the full run pipeline (analysis → execution).
@@ -381,6 +384,8 @@ pub struct RunnableExecutor {
     /// Human-readable generated name for this run.
     #[builder(into)]
     run_name: String,
+    /// The name of the backend for this run.
+    backend_name: Arc<String>,
     /// The fallback WDL version for documents with unrecognized versions.
     fallback_version: Option<SupportedVersion>,
     /// Feature flags used for analysis.
@@ -573,6 +578,7 @@ impl RunnableExecutor {
             run_id: self.run_id,
             run_generated_name: self.run_name.clone(),
             started_at: Utc::now(),
+            backend_name: self.backend_name.clone(),
         };
 
         info!(
@@ -959,9 +965,8 @@ async fn execute_task_target(
 ///   name, start time, etc).
 /// * `document` - The analysis document containing the task or workflow to
 ///   execute.
-/// * `config` - The WDL engine configuration to use during evaluation.
-/// * `cancellation` - The cancellation context for this run.
 /// * `events` - The events system for progress reporting.
+/// * `cancellation` - The cancellation context for this run.
 /// * `image_overrides` - Container image overrides, see [`ImageOverrideMap`].
 /// * `target` - The target we are attempting to execute.
 /// * `inputs` - The unparsed version of the inputs as JSON.
@@ -992,13 +997,10 @@ pub async fn execute_target(
         .map_err(anyhow::Error::from)?;
     // Record the execution backend for the run's environment tracking. This
     // is best-effort.
-    if let Ok(backend) = engine.config().backend()
-        && let Err(e) = db
-            .update_run_backend(
-                ctx.run_id,
-                &RunBackend::new(&engine.config().backend, &backend),
-            )
-            .await
+    let backend = &engine.config().backend;
+    if let Err(e) = db
+        .update_run_backend(ctx.run_id, &RunBackend::new(&*ctx.backend_name, backend))
+        .await
     {
         tracing::warn!("failed to record run backend: {e:#}");
     }

@@ -1315,7 +1315,7 @@ async fn clean_all_run_root(run_root: &Path) -> Result<()> {
 /// Performs the `test` command.
 pub async fn test(
     args: Args,
-    mut config: Config,
+    config: Config,
     output: CommandOutput,
     stdout: Stdout,
     filter_handle: FilterReloadHandle,
@@ -1399,6 +1399,10 @@ pub async fn test(
         LockFile::locate(&source, report_mode, output)?.unwrap_or_default()
     };
 
+    let mut eval_config = config
+        .create_evaluation_config(&config.run.engine, &config.run.backend)
+        .await?;
+
     let analysis_results = Analysis::default()
         .add_source(source.clone())
         .fallback_version(config.common.wdl.fallback_version.into())
@@ -1478,18 +1482,16 @@ pub async fn test(
         return Err(e.into());
     }
 
-    config.run.engine.task.cache = CallCachingMode::Off;
-    config.run.engine.task.cpu_limit_behavior = TaskResourceLimitBehavior::TryWithMax;
-    config.run.engine.task.memory_limit_behavior = TaskResourceLimitBehavior::TryWithMax;
-    config.validate()?;
+    eval_config.engine.task.cache = CallCachingMode::Off;
+    eval_config.engine.task.cpu_limit_behavior = TaskResourceLimitBehavior::TryWithMax;
+    eval_config.engine.task.memory_limit_behavior = TaskResourceLimitBehavior::TryWithMax;
+    eval_config.engine.task.retries = RetryConfig::Disabled;
 
     // Determined here as the engine configuration is moved into the engine
     // below.
-    let uses_docker = uses_docker_backend(&config.run.engine);
-    let mut engine_config = config.run.engine;
-    engine_config.task.retries = RetryConfig::Disabled;
+    let uses_docker = uses_docker_backend(&eval_config.backend);
 
-    let engine = Engine::new(engine_config)
+    let engine = Engine::new(eval_config)
         .await
         .context("failed to create WDL evaluation engine")?;
     create_run_dir(&run_dir)?;

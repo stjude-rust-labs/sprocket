@@ -5,11 +5,11 @@ max_line_length = "none"
 [run]
 backend = "default"
 
-[run.http]
+[engines.default.http]
 cache_dir = "system"
 parallelism = "available"
 
-[run.task]
+[engines.default.task]
 retries = "default"
 container = "ubuntu:latest"
 shell = "bash"
