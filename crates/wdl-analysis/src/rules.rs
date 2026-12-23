@@ -147,7 +147,7 @@ impl Rule for UnusedImportRule {
     }
 
     fn description(&self) -> &'static str {
-        "Ensures that import namespaces are used in the importing document."
+        "Ensures that imports are used in the importing document."
     }
 
     fn explanation(&self) -> &'static str {

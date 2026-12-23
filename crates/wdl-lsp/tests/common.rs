@@ -319,8 +319,17 @@ impl TestContext {
 
     /// Performs the LSP initialization handshake and returns the result.
     pub async fn initialize(&mut self) -> lsp_types::InitializeResult {
+        self.initialize_with_capabilities_fn(|_| {}).await
+    }
+
+    /// Same as [`Self::initialize()`], but allows the advertised client
+    /// capabilities to be modified.
+    pub async fn initialize_with_capabilities_fn(
+        &mut self,
+        make_capabilities: impl FnOnce(&mut ClientCapabilities),
+    ) -> lsp_types::InitializeResult {
         let workspace_url = self.workspace_uri();
-        let capabilities = ClientCapabilities {
+        let mut capabilities = ClientCapabilities {
             text_document: Some(lsp_types::TextDocumentClientCapabilities {
                 synchronization: Some(lsp_types::TextDocumentSyncClientCapabilities {
                     dynamic_registration: Some(true),
@@ -348,6 +357,7 @@ impl TestContext {
             }),
             ..Default::default()
         };
+        make_capabilities(&mut capabilities);
 
         let params = InitializeParams {
             process_id: None,

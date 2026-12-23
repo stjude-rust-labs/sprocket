@@ -7,6 +7,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added `EngineEvent::TaskHosts`, sent by the LSF and Slurm backends with the host(s) running an
+  attempt ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
+* Added the `EngineEvent::TaskTerminationReason` event, sent by the LSF and Slurm Apptainer backends
+  with the scheduler's reason for ending a task attempt
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+
+### Fixed
+
+* Evaluating a task no longer panics when an optional `env` declaration (e.g. `env String? x`) has
+  no value; the environment variable is now left unset
+  ([#1547](https://github.com/stjude-rust-labs/sprocket/pull/1547)).
+* Numeric operations on `Float` now check for resulting `NaN` and `+/-  infinity` values and treats
+  it as an overflow; such values cannot be represented in WDL. Additionally, division by zero is now
+  explicitly checked for `Float` ([#1542](https://github.com/stjude-rust-labs/sprocket/pull/1542)).
+* Strong file digests now use a 4 MiB buffer per file to prevent memory spikes when hashing large
+  files ([#541](https://github.com/stjude-rust-labs/sprocket/issues/541)).
+* The LSF Apptainer backend's `TaskCompleted` event now reports exit codes 128 and 255 as those exit
+  codes; before, it reported 128 as exit code 0 and 255 as a stopped process. The task's own exit
+  code was not affected ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* The LSF Apptainer backend reports exit code 1 for a job in the `EXIT` state whose exit code is
+  missing or zero, instead of a successful exit
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* The Slurm Apptainer backend no longer reports a job that Slurm ended with exit code `0:0` (such as
+  on `TIMEOUT` or `NODE_FAIL`) as a successful exit; it uses the batch step's exit code, or exit
+  code 1. It reports Slurm's out-of-memory marker (signal 125) as `SIGKILL`, and signal 127 or more
+  as a normal exit, not a stopped process
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* Fixed placeholders swallowing runtime errors that are unrelated to a `None` value. Inside a
+  placeholder an operation that would error on a `None` operand, such as `opt!` or
+  `select_first([opt])` when `opt` is unset, evaluates to `None` instead, and every other runtime
+  error is reported rather than rendered as the empty string
+  ([#1534](https://github.com/stjude-rust-labs/sprocket/pull/1534)).
+
 ## 0.22.0 - 2026-12-09
 
 ### Added
@@ -71,6 +106,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* Fixed the TES OAuth sign-in prompt scrolling off screen under log output; it now stays pinned to
+  the bottom of the terminal until sign-in finishes
+  ([#1523](https://github.com/stjude-rust-labs/sprocket/pull/1523)).
 * Fixed the LSF backend monitor to query by set of job identifiers rather than using a tag prefix
   ([#1487](https://github.com/stjude-rust-labs/sprocket/pull/1487)).
 * Fixed the Slurm and LSF Apptainer backends hanging silently when the image cache or scheduler is

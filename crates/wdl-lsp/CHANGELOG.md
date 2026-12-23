@@ -7,6 +7,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added `textDocument/codeAction` quick fixes to suppress a lint rule with an `#@ except` directive,
+  either locally or for the whole document
+  ([#1548](https://github.com/stjude-rust-labs/sprocket/pull/1548)).
+* Scatter variables now show their inferred element type as an inlay hint
+  ([#1530](https://github.com/stjude-rust-labs/sprocket/pull/1530)).
+* Added support for the `textDocument/typeDefinition` request
+  ([#1442](https://github.com/stjude-rust-labs/sprocket/pull/1442)).
+* Added support for struct literals in the `textDocument/signatureHelp` request
+  ([#1541](https://github.com/stjude-rust-labs/sprocket/pull/1541)).
+
+### Changed
+
+* Completing `validation` in a WDL 1.4 `input` or `output` section now inserts a block snippet with
+  condition and message placeholders instead of just the keyword
+  ([#1480](https://github.com/stjude-rust-labs/sprocket/pull/1480)).
+
+### Fixed
+
+* Requests doing symbol lookup (e.g., `textDocument/definition`, `textDocument/rename`, etc.) will
+  no longer consider unrelated identifiers (e.g., `requirements` section keys)
+  ([#1443](https://github.com/stjude-rust-labs/sprocket/pull/1443)).
+
 ## 0.25.3 - 2026-12-09
 
 ### Added

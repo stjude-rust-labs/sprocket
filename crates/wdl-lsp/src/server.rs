@@ -19,6 +19,8 @@ use async_lsp::ResponseError;
 use async_lsp::client_monitor::ClientProcessMonitorLayer;
 use async_lsp::concurrency::ConcurrencyLayer;
 use async_lsp::lsp_types::notification::Progress;
+use async_lsp::lsp_types::request::GotoTypeDefinitionParams;
+use async_lsp::lsp_types::request::GotoTypeDefinitionResponse;
 use async_lsp::lsp_types::request::WorkDoneProgressCreate;
 use async_lsp::lsp_types::request::WorkspaceConfiguration;
 use async_lsp::lsp_types::*;
@@ -128,6 +130,9 @@ struct ClientSupport {
     /// Whether or not the client supports `textDocument/prepareRename`
     /// requests.
     pub prepare_rename: bool,
+    /// Whether or not the client supports versioned document changes in
+    /// workspace edits.
+    pub document_changes: bool,
 }
 
 impl ClientSupport {
@@ -169,6 +174,12 @@ impl ClientSupport {
                 .as_ref()
                 .and_then(|c| c.rename.as_ref())
                 .and_then(|c| c.prepare_support)
+                .unwrap_or(false),
+            document_changes: capabilities
+                .workspace
+                .as_ref()
+                .and_then(|c| c.workspace_edit.as_ref())
+                .and_then(|c| c.document_changes)
                 .unwrap_or(false),
         }
     }
@@ -577,6 +588,11 @@ enum Notification {
 #[derive(Debug)]
 #[allow(clippy::enum_variant_names, clippy::missing_docs_in_private_items)]
 enum Request {
+    /// `textDocument/codeAction`
+    CodeAction {
+        params: CodeActionParams,
+        tx: RequestResponseSender<Option<CodeActionResponse>>,
+    },
     /// `textDocument/codeLens`
     CodeLens {
         params: CodeLensParams,
@@ -631,6 +647,11 @@ enum Request {
     InlayHint {
         params: InlayHintParams,
         tx: RequestResponseSender<Option<Vec<InlayHint>>>,
+    },
+    /// `textDocument/typeDefinition`
+    TypeDefinition {
+        params: GotoTypeDefinitionParams,
+        tx: RequestResponseSender<Option<GotoTypeDefinitionResponse>>,
     },
     /// `callHierarchy/outgoingCalls`
     OutgoingCalls {
@@ -975,6 +996,11 @@ impl<S: 'static> Server<S> {
                     }
                 },
                 Message::Request(request) => match request {
+                    Request::CodeAction { params, tx } => {
+                        let state = state.read().await;
+                        let client_support = client_support.get().expect("should be initialized");
+                        Self::code_action(params, tx, &state, client_support).await
+                    }
                     Request::CodeLens { params, tx } => {
                         let state = state.read().await;
                         Self::code_lens(params, tx, &state).await
@@ -1018,6 +1044,10 @@ impl<S: 'static> Server<S> {
                     Request::InlayHint { params, tx } => {
                         let state = state.read().await;
                         Self::inlay_hint(params, tx, &state).await
+                    }
+                    Request::TypeDefinition { params, tx } => {
+                        let state = state.read().await;
+                        Self::type_definition(params, tx, &state).await
                     }
                     Request::OutgoingCalls { params, tx } => {
                         let state = state.read().await;
@@ -1261,6 +1291,37 @@ fn to_existing_wdl_file_path(uri: &Url) -> Option<PathBuf> {
 }
 
 impl<S: 'static> Server<S> {
+    /// `textDocument/codeAction` request handler.
+    async fn code_action(
+        params: CodeActionParams,
+        tx: RequestResponseSender<Option<CodeActionResponse>>,
+        state: &ServerState<S>,
+        client_support: &ClientSupport,
+    ) {
+        if !state.config.options.lint.enabled
+            || params.context.diagnostics.is_empty()
+            || to_wdl_file_path(&params.text_document.uri).is_none()
+        {
+            let _ = tx.send(Ok(None));
+            return;
+        }
+
+        let result = state
+            .config
+            .analyzer
+            .code_actions(
+                ProgressToken::default(),
+                params.text_document.uri,
+                params.context.diagnostics,
+                &wdl_lint::RULE_MAP,
+                client_support.document_changes,
+            )
+            .await
+            .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
+
+        let _ = tx.send(result);
+    }
+
     /// `textDocument/codeLens` request handler.
     async fn code_lens(
         params: CodeLensParams,
@@ -1357,6 +1418,32 @@ impl<S: 'static> Server<S> {
                 ProgressToken::default(),
                 params.text_document.uri,
                 params.range,
+            )
+            .await
+            .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
+
+        let _ = tx.send(result);
+    }
+
+    /// `textDocument/typeDefinition` request handler.
+    async fn type_definition(
+        params: GotoTypeDefinitionParams,
+        tx: RequestResponseSender<Option<GotoTypeDefinitionResponse>>,
+        state: &ServerState<S>,
+    ) {
+        let position = SourcePosition::new(
+            params.text_document_position_params.position.line,
+            params.text_document_position_params.position.character,
+        );
+
+        let result = state
+            .config
+            .analyzer
+            .type_definition(
+                ProgressToken::default(),
+                params.text_document_position_params.text_document.uri,
+                position,
+                SourcePositionEncoding::UTF16,
             )
             .await
             .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
@@ -1549,6 +1636,7 @@ impl<S: 'static> Server<S> {
             .config
             .analyzer
             .signature_help(
+                ProgressToken::default(),
                 params.text_document_position_params.text_document.uri,
                 position,
                 SourcePositionEncoding::UTF16,
@@ -2252,7 +2340,11 @@ impl<S: 'static> LanguageServer for Server<S> {
                         ),
                     ),
                     signature_help_provider: Some(SignatureHelpOptions {
-                        trigger_characters: Some(vec!["(".to_string(), ",".to_string()]),
+                        trigger_characters: Some(vec![
+                            "(".to_string(),
+                            ",".to_string(),
+                            "{".to_string(),
+                        ]),
                         retrigger_characters: None,
                         work_done_progress_options: WorkDoneProgressOptions {
                             work_done_progress: Some(false),
@@ -2261,6 +2353,12 @@ impl<S: 'static> LanguageServer for Server<S> {
                     inlay_hint_provider: Some(OneOf::Left(true)),
                     call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
                     folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+                    code_action_provider: Some(CodeActionProviderCapability::Options(
+                        CodeActionOptions {
+                            code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                            ..Default::default()
+                        },
+                    )),
                     code_lens_provider: Some(CodeLensOptions {
                         resolve_provider: Some(false),
                     }),
@@ -2268,6 +2366,7 @@ impl<S: 'static> LanguageServer for Server<S> {
                         resolve_provider: None,
                         work_done_progress_options: Default::default(),
                     }),
+                    type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
                     ..Default::default()
                 },
                 server_info: Some(info),
@@ -2291,6 +2390,18 @@ impl<S: 'static> LanguageServer for Server<S> {
 
             Ok(())
         })
+    }
+
+    fn type_definition(
+        &mut self,
+        mut params: GotoTypeDefinitionParams,
+    ) -> BoxFuture<'static, Result<Option<GotoTypeDefinitionResponse>, Self::Error>> {
+        normalize_uri_path(&mut params.text_document_position_params.text_document.uri);
+        if to_wdl_file_path(&params.text_document_position_params.text_document.uri).is_some() {
+            self.request(move |tx| Message::Request(Request::TypeDefinition { params, tx }))
+        } else {
+            Box::pin(async { Ok(None) })
+        }
     }
 
     fn folding_range(
@@ -2474,6 +2585,14 @@ impl<S: 'static> LanguageServer for Server<S> {
         params: WorkspaceSymbolParams,
     ) -> BoxFuture<'static, Result<Option<WorkspaceSymbolResponse>, Self::Error>> {
         self.request(move |tx| Message::Request(Request::Symbol { params, tx }))
+    }
+
+    fn code_action(
+        &mut self,
+        mut params: CodeActionParams,
+    ) -> BoxFuture<'static, Result<Option<CodeActionResponse>, Self::Error>> {
+        normalize_uri_path(&mut params.text_document.uri);
+        self.request(move |tx| Message::Request(Request::CodeAction { params, tx }))
     }
 
     fn code_lens(
