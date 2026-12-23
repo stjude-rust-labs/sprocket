@@ -29,7 +29,7 @@ macro_rules! ast_element_impl {
         // elements.
         //
         // E.g., `command_section(): CommandSectionNode => CommandSection => CommandSection`.
-        [$($suffix:ident(): $syntax_kind:ty => $inner:ty => $variant:ty),*]
+        [$($suffix:ident(): $syntax_kind:ty => $inner:ident => $variant:ident),*]
     ) => {
         paste::paste! {
             impl<T: $trait_name> $name<T> {
@@ -74,43 +74,9 @@ macro_rules! ast_element_impl {
                     }
                 }
 
-                $(
-                    /// Attempts to get a reference to the inner [`${stringify!($inner)}`].
-                    ///
-                    /// * If `self` is a [`${stringify!($variant)}`], then a reference to the
-                    ///   inner [`${stringify!($inner)}`] wrapped in [`Some`] is returned.
-                    /// * Else, [`None`] is returned.
-                    pub fn [<as_ $suffix>](&self) -> Option<&$inner<T>> {
-                        match self {
-                            $name::$variant($suffix) => Some($suffix),
-                            _ => None,
-                        }
-                    }
-
-                    /// Consumes `self` and attempts to return the inner
-                    /// [`${stringify!($inner)}`].
-                    ///
-                    /// * If `self` is a [`${stringify!($variant)}`], then the inner
-                    ///   [`${stringify!($inner)}`] wrapped in [`Some`] is returned.
-                    /// * Else, [`None`] is returned.
-                    pub fn [<into_ $suffix>](self) -> Option<$inner<T>> {
-                        match self {
-                            $name::$variant($suffix) => Some($suffix),
-                            _ => None,
-                        }
-                    }
-
-                    /// Consumes `self` and returns the inner [`${stringify!($inner)}`].
-                    ///
-                    /// # Panics
-                    ///
-                    /// If `self` is not a [`${stringify!($variant)}`].
-                    pub fn [<unwrap_ $suffix>](self) -> $inner<T> {
-                        self.[<into_ $suffix>]().expect(
-                            "expected `${stringify!($variant)}` but got a different variant"
-                        )
-                    }
-                )*
+                enum_accessors! {
+                    $name { $($suffix: $variant($inner<T>)),* }
+                }
             }
         }
     };
