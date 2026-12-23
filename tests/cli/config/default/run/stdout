@@ -1,369 +1,1150 @@
 #:schema https://raw.githubusercontent.com/stjude-rust-labs/sprocket/refs/heads/main/jsonschemas/sprocket.toml.json
 
+# Configuration for the `format` command.
 [format]
+# The indentation configuration.
 indent = 4
+# The maximum line length.
 max_line_length = 90
+# Whether to sort import statements alphabetically.
 sort_imports = true
+# Whether to sort input sections.
 sort_inputs = false
+# Whether to add trailing commas to multiline lists.
 trailing_commas = true
+# Whether to reorder task and workflow sections to Sprocket's opinionated
+# order.
 reorder_sections = false
+# Whether to eagerly upgrade deprecated WDL constructs.
+#
+# Currently this includes changing curly brace command sections (`{}`)
+# into heredoc command sections (`<<<>>>`), changing dollar-style
+# placeholders (`${}`) into tilde-style placeholders (`~{}`), and
+# removing the `input:` keyword from call statements in WDL v1.2+.
 upgrade_deprecations = false
+# The newline style.
 newline_style = "auto"
+# The quote style.
 quote_style = "preserve"
 
+# Configuration for the `check` and `lint` commands.
 [check]
+# Rule IDs to prevent from running.
+#
+# This list is also honored by the `analyzer` subcommand.
 disable = []
+# Causes the command to fail if any warnings are reported.
 deny_warnings = false
+# Causes the command to fail if any notes or warnings are reported.
 deny_notes = false
+# Hide diagnostics with `note` severity.
 hide_notes = false
+# Hide diagnostics with `warning` and `note` severity.
 hide_warnings = false
 
+# The `UnusedImport` rule.
 [check.rules.UnusedImport]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `UnusedInput` rule.
 [check.rules.UnusedInput]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `UnusedDeclaration` rule.
 [check.rules.UnusedDeclaration]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `UnusedCall` rule.
 [check.rules.UnusedCall]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `UnnecessaryFunctionCall` rule.
 [check.rules.UnnecessaryFunctionCall]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `UsingFallbackVersion` rule.
 [check.rules.UsingFallbackVersion]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `MisleadingDeclarationOrder` rule.
 [check.rules.MisleadingDeclarationOrder]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `MeaninglessLintDirective` rule.
 [check.rules.MeaninglessLintDirective]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `KnownRules` rule.
 [check.rules.KnownRules]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `ExceptDirectiveValid` rule.
 [check.rules.ExceptDirectiveValid]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `CommandSectionIndentation` rule.
 [check.rules.CommandSectionIndentation]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `DeprecatedObject` rule.
 [check.rules.DeprecatedObject]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `DeprecatedPlaceholder` rule.
 [check.rules.DeprecatedPlaceholder]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `DeprecatedRuntimeSection` rule.
 [check.rules.DeprecatedRuntimeSection]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `DeprecatedInputKeyword` rule.
 [check.rules.DeprecatedInputKeyword]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `BashSetSyntax` rule.
 [check.rules.BashSetSyntax]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
+# List of options to enforce in the bash `set` builtin for every
+# `command` section.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.BashSetSyntax]
+# bash_set_options = ["errexit", "nounset", "pipefail"]
+# ```
 bash_set_options = ["errexit", "nounset", "pipefail"]
 
+# The `ConciseInput` rule.
 [check.rules.ConciseInput]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `ContainerUri` rule.
 [check.rules.ContainerUri]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `DeprecatedRuntimeKey` rule.
 [check.rules.DeprecatedRuntimeKey]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `DeclarationName` rule.
 [check.rules.DeclarationName]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
+# List of declaration names to ignore.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.DeclarationName]
+# allowed_names = ["counter_int"]
+# ```
 allowed_names = []
 
+# The `ExtraneousParameterMeta` rule.
 [check.rules.ExtraneousParameterMeta]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `DenyGlobStar` rule.
 [check.rules.DenyGlobStar]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `DescriptionLength` rule.
 [check.rules.DescriptionLength]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "off"
 
+# The `DocCommentTabs` rule.
 [check.rules.DocCommentTabs]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `DocMetaStrings` rule.
 [check.rules.DocMetaStrings]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "off"
 
+# The `EmptyDocComment` rule.
 [check.rules.EmptyDocComment]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `EmptyOutputs` rule.
 [check.rules.EmptyOutputs]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `UnknownRuntimeKeys` rule.
 [check.rules.UnknownRuntimeKeys]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
+# List of `runtime` keys to ignore.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.UnknownRuntimeKeys]
+# allowed_runtime_keys = ["foo"]
+# ```
 allowed_runtime_keys = []
 
+# The `HereDocCommands` rule.
 [check.rules.HereDocCommands]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `HostPathLiterals` rule.
 [check.rules.HostPathLiterals]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `ImportPlacement` rule.
 [check.rules.ImportPlacement]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `InlineInstall` rule.
 [check.rules.InlineInstall]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `InputName` rule.
 [check.rules.InputName]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
+# The minimum length of input names; shorter names are flagged.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.InputName]
+# min_length = 5
+# ```
 min_length = 3
+# Whether to flag input names that start with a disallowed
+# prefix (`in`/`In` followed by an uppercase letter or underscore, or `input`).
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.InputName]
+# check_prefixes = false
+# ```
 check_prefixes = true
 
+# The `MatchingOutputMeta` rule.
 [check.rules.MatchingOutputMeta]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `MetaDescription` rule.
 [check.rules.MetaDescription]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `MetaSections` rule.
 [check.rules.MetaSections]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `MutableContainerTag` rule.
 [check.rules.MutableContainerTag]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `NamingConvention` rule.
 [check.rules.NamingConvention]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
+# The case style for task names.
+#
+# One of `snake_case`, `screaming_snake_case`, `camel_case`, or
+# `pascal_case`. Defaults to `snake_case`.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.NamingConvention]
+# task = "pascal_case"
+# ```
 task = "snake_case"
+# The case style for workflow names.
+#
+# One of `snake_case`, `screaming_snake_case`, `camel_case`, or
+# `pascal_case`. Defaults to `snake_case`.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.NamingConvention]
+# workflow = "pascal_case"
+# ```
 workflow = "snake_case"
+# The case style for input, output, and private declaration
+# names.
+#
+# One of `snake_case`, `screaming_snake_case`, `camel_case`, or
+# `pascal_case`. Defaults to `snake_case`.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.NamingConvention]
+# variable = "camel_case"
+# ```
 variable = "snake_case"
+# The case style for the names of user-defined types: structs,
+# enums, and enum choices.
+#
+# One of `snake_case`, `screaming_snake_case`, `camel_case`, or
+# `pascal_case`. Defaults to `snake_case`.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.NamingConvention]
+# type = "camel_case"
+# ```
 type = "pascal_case"
+# The case style for struct member names.
+#
+# One of `snake_case`, `screaming_snake_case`, `camel_case`, or
+# `pascal_case`. Defaults to `snake_case`.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.NamingConvention]
+# struct_member = "camel_case"
+# ```
 struct_member = "snake_case"
+# List of names to ignore.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.NamingConvention]
+# allowed_names = ["Foo"]
+# ```
 allowed_names = []
 
+# The `OutputName` rule.
 [check.rules.OutputName]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
+# The minimum length of output names; shorter names are flagged.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.OutputName]
+# min_length = 5
+# ```
 min_length = 3
+# Whether to flag output names that start with a disallowed
+# prefix (`out`/`Out` followed by an uppercase letter or underscore, or `output`).
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.OutputName]
+# check_prefixes = false
+# ```
 check_prefixes = true
 
+# The `OutputMetaOrder` rule.
 [check.rules.OutputMetaOrder]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `ParameterDescription` rule.
 [check.rules.ParameterDescription]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `MissingParameterMeta` rule.
 [check.rules.MissingParameterMeta]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `ParameterizedResources` rule.
 [check.rules.ParameterizedResources]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "off"
 
+# The `ParameterMetaOrder` rule.
 [check.rules.ParameterMetaOrder]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `RedundantNone` rule.
 [check.rules.RedundantNone]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `RecommendedRuntimeKeys` rule.
 [check.rules.RecommendedRuntimeKeys]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `RequirementsSection` rule.
 [check.rules.RequirementsSection]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `RedundantContainerArray` rule.
 [check.rules.RedundantContainerArray]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `RuntimeSection` rule.
 [check.rules.RuntimeSection]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `ShellSplitting` rule.
 [check.rules.ShellSplitting]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `ShellCheck` rule.
 [check.rules.ShellCheck]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "warning"
 
+# The `FlaggedComment` rule.
 [check.rules.FlaggedComment]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
+# List of keywords to flag in comments.
+#
+# Keywords are matched as case-sensitive substrings of the comment
+# text, and cannot be empty. When keywords overlap (for example,
+# `FIX` and `FIXME`), the longest keyword is reported.
+#
+# ##### Example
+#
+# ```toml
+# [check.rules.FlaggedComment]
+# keywords = ["TODO", "FIXME", "XXX"]
+# ```
 keywords = ["TODO"]
 
+# The `UnusedDocComments` rule.
 [check.rules.UnusedDocComments]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# The `StructOverMap` rule.
 [check.rules.StructOverMap]
+# The severity of the rule's diagnostics: `off`, `note` or `warning`.
 severity = "note"
 
+# Configuration for the `analyzer` command.
 [analyzer]
+# Whether to enable lint rules.
 lint = false
 
+# Configuration for the `run` command.
 [run]
+# The capacity of the events channel used to display progress statistics.
+#
+# If the number of progress events being generated outpaces Sprocket's
+# ability to read the events for displaying the progress statistics and
+# the channel reaches its capacity, Sprocket will stop displaying progress
+# statistics. This is most likely to occur when Sprocket has concurrently
+# queued up a large number of tasks.
+#
+# Increasing the capacity will increase the size of the memory allocation
+# made by the events channel.
+#
+# The default is `5000`.
 events_capacity = 5000
+# The output directory (default: `./out`).
+#
+# Individual runs are stored at `<output_dir>/runs/<target>/<timestamp>/`.
 output_dir = "./out"
+# The name of the backend to use.
 backend = "default"
+# (Experimental) Avoid environment-specific output; default is `false`.
+#
+# If this option is `true`, selected error messages and log output will
+# avoid emitting environment-specific output such as absolute paths
+# and system resource counts.
+#
+# This is largely meant to support "golden testing" where a test's success
+# depends on matching an expected set of outputs exactly. Cues that
+# help users overcome errors, such as the path to a temporary
+# directory or the number of CPUs available to the system, confound this
+# style of testing. This flag is a best-effort experimental attempt to
+# reduce the impact of these differences in order to allow a wider
+# range of golden tests to be written.
 suppress_env_specific_output = false
+# (Experimental) Whether experimental features are enabled; default is
+# `false`.
+#
+# Experimental features are provided to users with heavy caveats about
+# their stability and rough edges. Use at your own risk, but feedback
+# is quite welcome.
 experimental_features_enabled = false
+# The failure mode for workflow or task evaluation.
+#
+# A value of [`FailureMode::Slow`] will result in evaluation waiting for
+# executing tasks to complete upon error or interruption.
+#
+# A value of [`FailureMode::Fast`] will immediately attempt to cancel
+# executing tasks upon error or interruption.
 fail = "slow"
+# The capacity for runtime digest caches.
+#
+# The file and directory digests calculated during evaluation are stored
+# in LRU caches with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Defaults to `1000`.
 digest_cache_capacity = 1000
+# The capacity for the runtime enum choice cache.
+#
+# The values created for enums during evaluation are stored in an LRU
+# cache with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Defaults to `1000`.
 choice_cache_capacity = 1000
+# The capacity for the runtime compiled regular expression cache.
+#
+# When a WDL stdlib function that takes a regular expression is called, a
+# newly seen regular expression is compiled and stored in an LRU cache
+# with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Defaults to `1000`.
 regex_cache_capacity = 1000
 
+# HTTP configuration.
 [run.http]
+# The HTTP download cache location.
+#
+# The specified directory is relative to the output directory.
+#
+# Default cache directory is `cache/downloads`.
 cache_dir = "default"
+# The number of retries for transferring files.
 retries = 5
+# The maximum parallelism for file transfers.
+#
+# Defaults to the host's available parallelism.
 parallelism = "available"
+# The hash algorithm to use for calculating content digests for file
+# uploads.
+#
+# Defaults to `sha256`.
 hash_algorithm = "sha256"
+# The capacity for the in-memory HTTP response cache.
+#
+# Each HTTP operation performed in evaluation gets its own LRU response
+# cache with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Note: this capacity affects only in-memory caches; it does not affect
+# the download cache.
+#
+# Defaults to `1000`.
 response_cache_capacity = 1000
 
+# Workflow evaluation configuration.
 [run.workflow]
 
+# Scatter statement evaluation configuration.
 [run.workflow.scatter]
+# The number of scatter array elements to process concurrently.
+#
+# Defaults to `1000`.
+#
+# A value of `0` is invalid.
+#
+# Lower values use less memory for evaluation and higher values may better
+# saturate the task execution backend with tasks to execute for large
+# scatters.
+#
+# This setting does not change how many tasks an execution backend can run
+# concurrently, but may affect how many tasks are sent to the backend to
+# run at a time.
+#
+# For example, if `concurrency` was set to 10 and we evaluate the
+# following scatters:
+#
+# ```wdl
+# scatter (i in range(100)) {
+#     call my_task
+# }
+#
+# scatter (j in range(100)) {
+#     call my_task as my_task2
+# }
+# ```
+#
+# Here each scatter is independent and therefore there will be 20 calls
+# (10 for each scatter) made concurrently. If the task execution
+# backend can only execute 5 tasks concurrently, 5 tasks will execute
+# and 15 will be "ready" to execute and waiting for an executing task
+# to complete.
+#
+# If instead we evaluate the following scatters:
+#
+# ```wdl
+# scatter (i in range(100)) {
+#     scatter (j in range(100)) {
+#         call my_task
+#     }
+# }
+# ```
+#
+# Then there will be 100 calls (10*10 as 10 are made for each outer
+# element) made concurrently. If the task execution backend can only
+# execute 5 tasks concurrently, 5 tasks will execute and 95 will be
+# "ready" to execute and waiting for an executing task to complete.
+#
+# <div class="warning">
+# Warning: nested scatter statements cause exponential memory usage based
+# on this value, as each scatter statement evaluation requires allocating
+# new scopes for scatter array elements being processed. </div>
 concurrency = 1000
 
+# Task evaluation configuration.
 [run.task]
+# The default maximum number of retries to attempt if a task fails.
+#
+# A task's `max_retries` requirement will override this value.
 retries = "default"
+# The default container to use if a container is not specified in a task's
+# requirements.
 container = "ubuntu:latest"
+# The default shell to use for tasks.
+#
+# <div class="warning">
+# Warning: the use of a shell other than `bash` may lead to tasks that may
+# not be portable to other execution engines.
+#
+# The shell must support a `-c` option to run a specific script file (i.e.
+# an evaluated task command).
+#
+# Note that this option affects all task commands, so every container that
+# is used must contain the specified shell.
+#
+# If using this setting causes your tasks to fail, please do not file an
+# issue. </div>
 shell = "bash"
+# The behavior when a task's `cpu` requirement cannot be met.
 cpu_limit_behavior = "deny"
+# The behavior when a task's `memory` requirement cannot be met.
 memory_limit_behavior = "deny"
+# The call cache directory to use for caching task execution results.
+#
+# The specified directory is relative to the output directory.
+#
+# Defaults to `cache/calls`.
 cache_dir = "default"
+# The call caching mode to use for tasks.
 cache = "off"
+# The content digest mode to use.
+#
+# Used as part of call caching.
 digests = "weak"
+# Keys of task requirements to exclude from call cache checking.
+#
+# When specified, these requirement keys will be ignored when
+# calculating cache keys and validating cache entries.
+#
+# This can be useful for requirements that may vary between runs
+# but should not invalidate the cache (e.g., dynamic resource
+# allocation).
 excluded_cache_requirements = []
+# Keys of task hints to exclude from call cache checking.
+#
+# When specified, these hint keys will be ignored when
+# calculating cache keys and validating cache entries.
+#
+# This can be useful for hints that may vary between runs
+# but should not invalidate the cache.
 excluded_cache_hints = []
+# Keys of task inputs to exclude from call cache checking.
+#
+# When specified, these input keys will be ignored when
+# calculating cache keys and validating cache entries.
+#
+# This can be useful for inputs that may vary between runs
+# but should not affect the task's output.
 excluded_cache_inputs = []
 
+# Task execution backends configuration.
+#
+# If the collection is empty and `backend` has the default value, the
+# engine default backend is used.
 [run.backends]
 
+# Storage configuration.
 [run.storage]
 
+# Azure Blob Storage configuration.
 [run.storage.azure]
 
+# AWS S3 configuration.
 [run.storage.s3]
 
+# Google Cloud Storage configuration.
 [run.storage.google]
 
+# Configuration for the `server` command.
 [server]
+# Host to bind to.
 host = "127.0.0.1"
+# Port to bind to.
 port = 8080
+# Allowed CORS origins.
 allowed_origins = []
+# Allowed file paths for file-based workflows.
 allowed_file_paths = []
+# Allowed URL prefixes for URL-based workflows.
 allowed_urls = []
+# Maximum concurrent workflows.
 max_concurrent_runs = "unlimited"
+# How many minutes a session may go without recording a heartbeat before
+# the runs it owns are marked `orphaned`. Applies to `sprocket run`
+# invocations as well as servers.
 orphan_timeout_minutes = 5
 
+# Database configuration.
 [server.database]
+# Database URL (e.g., `sqlite://sprocket.db`). Defaults to `sprocket.db`
+# in the output directory. in the output directory.
 url = "default"
 
+# The engine configuration to use during execution.
 [server.engine]
+# The output directory (default: `./out`).
+#
+# Individual runs are stored at `<output_dir>/runs/<target>/<timestamp>/`.
 output_dir = "./out"
+# The name of the backend to use.
 backend = "default"
+# (Experimental) Avoid environment-specific output; default is `false`.
+#
+# If this option is `true`, selected error messages and log output will
+# avoid emitting environment-specific output such as absolute paths
+# and system resource counts.
+#
+# This is largely meant to support "golden testing" where a test's success
+# depends on matching an expected set of outputs exactly. Cues that
+# help users overcome errors, such as the path to a temporary
+# directory or the number of CPUs available to the system, confound this
+# style of testing. This flag is a best-effort experimental attempt to
+# reduce the impact of these differences in order to allow a wider
+# range of golden tests to be written.
 suppress_env_specific_output = false
+# (Experimental) Whether experimental features are enabled; default is
+# `false`.
+#
+# Experimental features are provided to users with heavy caveats about
+# their stability and rough edges. Use at your own risk, but feedback
+# is quite welcome.
 experimental_features_enabled = false
+# The failure mode for workflow or task evaluation.
+#
+# A value of [`FailureMode::Slow`] will result in evaluation waiting for
+# executing tasks to complete upon error or interruption.
+#
+# A value of [`FailureMode::Fast`] will immediately attempt to cancel
+# executing tasks upon error or interruption.
 fail = "slow"
+# The capacity for runtime digest caches.
+#
+# The file and directory digests calculated during evaluation are stored
+# in LRU caches with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Defaults to `1000`.
 digest_cache_capacity = 1000
+# The capacity for the runtime enum choice cache.
+#
+# The values created for enums during evaluation are stored in an LRU
+# cache with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Defaults to `1000`.
 choice_cache_capacity = 1000
+# The capacity for the runtime compiled regular expression cache.
+#
+# When a WDL stdlib function that takes a regular expression is called, a
+# newly seen regular expression is compiled and stored in an LRU cache
+# with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Defaults to `1000`.
 regex_cache_capacity = 1000
 
+# HTTP configuration.
 [server.engine.http]
+# The HTTP download cache location.
+#
+# The specified directory is relative to the output directory.
+#
+# Default cache directory is `cache/downloads`.
 cache_dir = "default"
+# The number of retries for transferring files.
 retries = 5
+# The maximum parallelism for file transfers.
+#
+# Defaults to the host's available parallelism.
 parallelism = "available"
+# The hash algorithm to use for calculating content digests for file
+# uploads.
+#
+# Defaults to `sha256`.
 hash_algorithm = "sha256"
+# The capacity for the in-memory HTTP response cache.
+#
+# Each HTTP operation performed in evaluation gets its own LRU response
+# cache with this capacity.
+#
+# The capacity cannot be zero.
+#
+# Note: this capacity affects only in-memory caches; it does not affect
+# the download cache.
+#
+# Defaults to `1000`.
 response_cache_capacity = 1000
 
+# Workflow evaluation configuration.
 [server.engine.workflow]
 
+# Scatter statement evaluation configuration.
 [server.engine.workflow.scatter]
+# The number of scatter array elements to process concurrently.
+#
+# Defaults to `1000`.
+#
+# A value of `0` is invalid.
+#
+# Lower values use less memory for evaluation and higher values may better
+# saturate the task execution backend with tasks to execute for large
+# scatters.
+#
+# This setting does not change how many tasks an execution backend can run
+# concurrently, but may affect how many tasks are sent to the backend to
+# run at a time.
+#
+# For example, if `concurrency` was set to 10 and we evaluate the
+# following scatters:
+#
+# ```wdl
+# scatter (i in range(100)) {
+#     call my_task
+# }
+#
+# scatter (j in range(100)) {
+#     call my_task as my_task2
+# }
+# ```
+#
+# Here each scatter is independent and therefore there will be 20 calls
+# (10 for each scatter) made concurrently. If the task execution
+# backend can only execute 5 tasks concurrently, 5 tasks will execute
+# and 15 will be "ready" to execute and waiting for an executing task
+# to complete.
+#
+# If instead we evaluate the following scatters:
+#
+# ```wdl
+# scatter (i in range(100)) {
+#     scatter (j in range(100)) {
+#         call my_task
+#     }
+# }
+# ```
+#
+# Then there will be 100 calls (10*10 as 10 are made for each outer
+# element) made concurrently. If the task execution backend can only
+# execute 5 tasks concurrently, 5 tasks will execute and 95 will be
+# "ready" to execute and waiting for an executing task to complete.
+#
+# <div class="warning">
+# Warning: nested scatter statements cause exponential memory usage based
+# on this value, as each scatter statement evaluation requires allocating
+# new scopes for scatter array elements being processed. </div>
 concurrency = 1000
 
+# Task evaluation configuration.
 [server.engine.task]
+# The default maximum number of retries to attempt if a task fails.
+#
+# A task's `max_retries` requirement will override this value.
 retries = "default"
+# The default container to use if a container is not specified in a task's
+# requirements.
 container = "ubuntu:latest"
+# The default shell to use for tasks.
+#
+# <div class="warning">
+# Warning: the use of a shell other than `bash` may lead to tasks that may
+# not be portable to other execution engines.
+#
+# The shell must support a `-c` option to run a specific script file (i.e.
+# an evaluated task command).
+#
+# Note that this option affects all task commands, so every container that
+# is used must contain the specified shell.
+#
+# If using this setting causes your tasks to fail, please do not file an
+# issue. </div>
 shell = "bash"
+# The behavior when a task's `cpu` requirement cannot be met.
 cpu_limit_behavior = "deny"
+# The behavior when a task's `memory` requirement cannot be met.
 memory_limit_behavior = "deny"
+# The call cache directory to use for caching task execution results.
+#
+# The specified directory is relative to the output directory.
+#
+# Defaults to `cache/calls`.
 cache_dir = "default"
+# The call caching mode to use for tasks.
 cache = "off"
+# The content digest mode to use.
+#
+# Used as part of call caching.
 digests = "weak"
+# Keys of task requirements to exclude from call cache checking.
+#
+# When specified, these requirement keys will be ignored when
+# calculating cache keys and validating cache entries.
+#
+# This can be useful for requirements that may vary between runs
+# but should not invalidate the cache (e.g., dynamic resource
+# allocation).
 excluded_cache_requirements = []
+# Keys of task hints to exclude from call cache checking.
+#
+# When specified, these hint keys will be ignored when
+# calculating cache keys and validating cache entries.
+#
+# This can be useful for hints that may vary between runs
+# but should not invalidate the cache.
 excluded_cache_hints = []
+# Keys of task inputs to exclude from call cache checking.
+#
+# When specified, these input keys will be ignored when
+# calculating cache keys and validating cache entries.
+#
+# This can be useful for inputs that may vary between runs
+# but should not affect the task's output.
 excluded_cache_inputs = []
 
+# Task execution backends configuration.
+#
+# If the collection is empty and `backend` has the default value, the
+# engine default backend is used.
 [server.engine.backends]
 
+# Storage configuration.
 [server.engine.storage]
 
+# Azure Blob Storage configuration.
 [server.engine.storage.azure]
 
+# AWS S3 configuration.
 [server.engine.storage.s3]
 
+# Google Cloud Storage configuration.
 [server.engine.storage.google]
 
+# Configuration for the `test` command.
 [test]
+# Number of test executions to run in parallel.
+#
+# The default is `50`.
 parallelism = 50
+# Delay between submitting initial test executions, in milliseconds.
+#
+# Once the `parallelism` permits are exhausted, this throttle delay is
+# ignored and new tests are submitted eagerly as prior tests complete and
+# free permits.
+#
+# The default is `100` milliseconds.
 throttle = 100
+# Whether to enable arbitrary code execution for custom test assertions.
+#
+# **Warning:** this may run arbitrary user code on the host machine!
 enable_custom_assertions = false
 
+# Configuration for the `doc` command.
 [doc]
+# Path to a Markdown file to embed in the `<output>/index.html` file.
 index_page = "none"
+# Path to an SVG logo to embed on each page.
+#
+# If not supplied, the default Sprocket logo will be used.
 logo = "none"
+# Path to an alternate light mode SVG logo to embed on each page.
+#
+# If not supplied, the `logo` SVG will be used; or if that is also not
+# supplied, the default Sprocket logo will be used.
 alt_light_logo = "none"
+# An optional link to the project's homepage.
 homepage_url = "none"
+# An optional link to the project's GitHub repository.
 github_url = "none"
+# An optional link to the project's Slack workspace.
 slack_url = "none"
+# Initialize pages in light mode instead of the default dark mode.
 light_mode = false
 
+# Configuration for custom HTML to embed in generated pages.
 [doc.extra_html]
+# Path to an HTML file that should have its contents embedded in each HTML
+# page, immediately before the closing `<head>` tag.
 head = "none"
+# Path to an HTML file that should have its contents embedded in each HTML
+# page, immediately after the opening `<body>` tag.
 body_open = "none"
+# Path to an HTML file that should have its contents embedded in each HTML
+# page, immediately before the closing `<body>` tag.
 body_close = "none"
 
+# Search-engine-optimization metadata embedded in each page's `<head>`.
 [doc.seo]
+# Site title. When set, each page's `<title>` becomes `"<page> | <title>"`
+# and drives `og:site_name`.
 title = "none"
+# Default page description (`<meta name="description">` and the Open Graph
+# and Twitter Card descriptions).
 description = "none"
+# Content author (`<meta name="author">`).
 author = "none"
+# Keywords (`<meta name="keywords">`).
 keywords = []
+# Absolute site base URL used to build per-page `<link rel="canonical">`
+# and `og:url` values.
 base_url = "none"
+# Social-preview image URL (`og:image`, `twitter:image`).
 image_url = "none"
+# Open Graph locale (`og:locale`); defaults to `en_US` when unset.
 locale = "none"
+# Twitter handle, including the leading `@` (`twitter:site`,
+# `twitter:creator`).
 twitter_handle = "none"
+# Robots directive (`<meta name="robots">`, e.g. `index, follow`).
 robots = "none"
+# Browser theme color (`<meta name="theme-color">`).
 theme_color = "none"
 
+# Common configuration options for all commands.
 [common]
+# Display color output.
 color = "auto"
+# The report mode.
 report_mode = "full"
 
+# WDL-specific configuration.
 [common.wdl]
+# The fallback version to use when a WDL document declares an
+# unrecognized version (e.g., `version development`).
 fallback_version = "none"
 
+# Feature flags for experimental WDL versions.
 [common.wdl.feature_flags]
+# Formerly enabled experimental WDL 1.3 features.
+#
+# This flag is now a no-op as WDL 1.3 is fully supported. Setting this to
+# `false` will emit a warning.
 wdl_1_3 = true
+# Formerly enabled experimental WDL 1.4 features.
+#
+# This flag is now a no-op as WDL 1.4 is fully supported. Setting this to
+# `false` will emit a warning.
 wdl_1_4 = true
 
+# Configuration for the `module` command group (`[module]` section).
 [module]
 
+# Configuration for `sprocket dev module init`.
 [module.init]
 
+# Configuration for the module system (`[modules]` section).
 [modules]
+# The platform used to expand `owner/repo` dependency shorthands.
 default_git_platform = "github"
+# Threshold for the large-file warning, or [`LargeFileWarning::Disabled`]
+# when the user opts out. Defaults to 1 MiB.
 large_file_warning = "1.0 MiB"
+# Maximum bytes accepted from a Git remote during one fetch. Defaults
+# to 2 GiB.
 max_transfer_bytes = "2.0 GiB"
+# Reject any unsigned module in the dependency tree.
 require_signed = false
+# Policy for accepting signer keys.
 trust_mode = "confirm"
+# URL schemes permitted for top-level Git dependencies. Defaults
+# to `["https", "ssh"]`.
 allowed_schemes = ["https", "ssh"]
+# URL schemes permitted for transitive Git dependencies. Defaults
+# to `["https"]` so remote manifests cannot silently trigger SSH
+# authentication against an attacker-controlled host.
 allowed_transitive_schemes = ["https"]
+# Maximum number of advertised refs accepted from a remote.
+# Defaults to 100,000.
 max_advertised_refs = 100000
+# Hosts denied for all Git dependencies. Defaults to localhost
+# addresses.
 denied_hosts = [
     "localhost",
     "127.0.0.1",
     "::1",
     "0.0.0.0",
 ]
+# Hosts permitted for top-level Git dependencies. Empty means any
+# non-denied host is allowed.
 allowed_hosts = []
+# Hosts permitted for transitive Git dependencies. Defaults to
+# `["github.com", "gitlab.com"]`. When non-empty, a transitive
+# dependency may only be fetched from a host on this list, and Git
+# credentials are presented only to those hosts, so a transitive
+# manifest cannot direct the user's credentials at a host the user
+# has not vouched for. An empty list permits any non-denied host but
+# presents no credentials to transitive dependencies.
 allowed_transitive_hosts = ["github.com", "gitlab.com"]
 
+# Configuration for the `lock` command.
 [lock]
 
+# Configuration for locking [Library API](https://singularityhub.github.io/library-api) images.
 [lock.library]
