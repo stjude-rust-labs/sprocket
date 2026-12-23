@@ -462,13 +462,13 @@ pub(crate) fn stage_mixed_signer_batch() -> MixedSignerBatch {
 }
 
 pub(crate) fn generate_openssh_ed25519_private_key() -> String {
-    let mut rng = ssh_key::rand_core::OsRng;
+    let mut rng = rand::rng();
     let key = ssh_key::PrivateKey::random(&mut rng, ssh_key::Algorithm::Ed25519).unwrap();
     key.to_openssh(ssh_key::LineEnding::LF).unwrap().to_string()
 }
 
 pub(crate) fn generate_openssh_ed25519_public_key() -> String {
-    let mut rng = ssh_key::rand_core::OsRng;
+    let mut rng = rand::rng();
     let key = ssh_key::PrivateKey::random(&mut rng, ssh_key::Algorithm::Ed25519).unwrap();
     key.public_key().to_openssh().unwrap().to_string()
 }

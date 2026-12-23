@@ -15,11 +15,40 @@ Rust library do not; executable compatibility is defined by the
 * Added an optional `sprocket test` assertion that passes only when the target workflow fails input
   validation (`input_validation_fails`)
   ([#1502](https://github.com/stjude-rust-labs/sprocket/pull/1502)).
+* Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
+  run-metrics APIs, local `metrics.json`, and `sprocket server metrics`
+  ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
+* Added the `exit_signal` and `termination_reason` fields to metrics and the task API. They report
+  the signal that ended a task attempt and the scheduler's reason for ending it, such as LSF's
+  `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+
+### Changed
+
+* The `UnusedImport` rule now flags empty member lists (e.g., `import {} from "foo.wdl"`)
+  ([#1504](https://github.com/stjude-rust-labs/sprocket/pull/1504)).
 
 ### Fixed
 
+* Fixed `exit_status` being `null` in metrics and the task API when an LSF Apptainer job exited with
+  code 129 or higher or a Slurm Apptainer job was ended by a signal, and `0` when an LSF Apptainer
+  job exited with code 128; it now holds the exit code the engine saw
+  ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+* LSF and Slurm Apptainer tasks that the scheduler ended are no longer treated as successful when it
+  reports exit code 0 or no exit code, such as an LSF job killed before it started or a Slurm job
+  that reached its time limit ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * When a brace style command mixes tabs and spaces, the formatter keeps both braces.
   ([#1503](https://github.com/stjude-rust-labs/sprocket/pull/1503)).
+* `[check.rules.ShellSplitting] severity` now takes effect. The `ShellSplitting` lint rule had been
+  using the `ShellCheck` rule's severity instead of its own
+  ([#1525](https://github.com/stjude-rust-labs/sprocket/pull/1525)).
+* Fixed excessive memory use when calculating strong digests of large files for call caching and TES
+  input uploads ([#541](https://github.com/stjude-rust-labs/sprocket/issues/541)).
+* Placeholders no longer swallow runtime errors that are unrelated to a `None` value. Inside a
+  placeholder an operation that would error on a `None` operand, such as `opt!` or
+  `select_first([opt])` when `opt` is unset, evaluates to `None` instead, and every other error,
+  such as an out-of-range array index, is reported rather than rendered as the empty string
+  ([#1534](https://github.com/stjude-rust-labs/sprocket/pull/1534)).
 
 ## 0.35.0 - 2026-12-09
 

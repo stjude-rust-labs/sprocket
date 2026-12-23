@@ -21,6 +21,7 @@ use indexmap::IndexSet;
 use lsp_types::CallHierarchyIncomingCall;
 use lsp_types::CallHierarchyItem;
 use lsp_types::CallHierarchyOutgoingCall;
+use lsp_types::CodeActionOrCommand;
 use lsp_types::CodeLens;
 use lsp_types::CompletionResponse;
 use lsp_types::DocumentLink;
@@ -64,6 +65,7 @@ use wdl_modules::symbolic_path::SymbolicPath;
 use crate::AnalysisResult;
 use crate::IncrementalChange;
 use crate::ProgressKind;
+use crate::RuleMap;
 use crate::SourcePosition;
 use crate::SourcePositionEncoding;
 use crate::config::Config;
@@ -133,6 +135,8 @@ pub enum Request<Context> {
     Analyze(AnalyzeRequest<Context>),
     /// A request to get all callers of a symbol.
     CallHierarchy(CallHierarchyRequest<Context>),
+    /// A request to get the code actions for diagnostics in a document.
+    CodeActions(CodeActionsRequest<Context>),
     /// A request to get all code lenses in a document.
     CodeLens(CodeLensRequest<Context>),
     /// A request to unroot documents in the graph.
@@ -174,7 +178,7 @@ pub enum Request<Context> {
     /// A request to get all outgoing calls from a symbol.
     OutgoingCalls(OutgoingCallsRequest<Context>),
     /// A request to get signature help.
-    SignatureHelp(SignatureHelpRequest),
+    SignatureHelp(SignatureHelpRequest<Context>),
     /// A request to get inlay hints for a document.
     InlayHints(InlayHintsRequest<Context>),
     /// A request to goto the type definition of a symbol.
@@ -213,6 +217,22 @@ pub struct CallHierarchyRequest<Context> {
     pub encoding: SourcePositionEncoding,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<Vec<CallHierarchyItem>>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
+}
+
+/// Represents a request to get the code actions for diagnostics in a document.
+pub struct CodeActionsRequest<Context> {
+    /// The document containing the diagnostics.
+    pub document: Url,
+    /// The diagnostics to get code actions for.
+    pub diagnostics: Vec<lsp_types::Diagnostic>,
+    /// The lint rules that support suppression actions.
+    pub lint_rules: &'static RuleMap,
+    /// Whether or not the client supports versioned document changes.
+    pub document_changes: bool,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<Vec<CodeActionOrCommand>>>,
     /// The context to provide to the progress callback.
     pub context: Context,
 }
@@ -456,7 +476,7 @@ pub struct OutgoingCallsRequest<Context> {
 }
 
 /// Represents a request for signature help.
-pub struct SignatureHelpRequest {
+pub struct SignatureHelpRequest<Context> {
     /// The document where the request was initiated.
     pub document: Url,
     /// The position of the cursor in the document.
@@ -465,6 +485,8 @@ pub struct SignatureHelpRequest {
     pub encoding: SourcePositionEncoding,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<SignatureHelp>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
 }
 
 /// Represents a request for inlay hints.
@@ -743,6 +765,45 @@ where
                             error!(
                                 "error occurred while completing the call hierarchy request: \
                                  {err:?}"
+                            );
+                            completed.send(None).ok();
+                        }
+                    }
+                }
+                Request::CodeActions(CodeActionsRequest {
+                    document,
+                    diagnostics,
+                    lint_rules,
+                    document_changes,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::code_actions(
+                        &graph,
+                        &document,
+                        &diagnostics,
+                        lint_rules,
+                        document_changes,
+                    ) {
+                        Ok(result) => {
+                            debug!(
+                                "code actions request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+
+                            completed.send(Some(result)).ok();
+                        }
+                        Err(err) => {
+                            error!(
+                                "error occurred while completing the code actions request: {err:?}"
                             );
                             completed.send(None).ok();
                         }
@@ -1373,6 +1434,7 @@ where
                     position,
                     encoding,
                     completed,
+                    context,
                 }) => {
                     let start = Instant::now();
                     debug!(
@@ -1381,7 +1443,7 @@ where
                         char = position.character
                     );
 
-                    if !self.ensure_parsed(&document) {
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
                         completed.send(None).ok();
                         continue;
                     }

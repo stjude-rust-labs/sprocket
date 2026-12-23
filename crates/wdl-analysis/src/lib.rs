@@ -38,7 +38,6 @@ use wdl_ast::Comment;
 use wdl_ast::Direction;
 use wdl_ast::Directive;
 use wdl_ast::ExceptRule;
-use wdl_ast::SyntaxKind;
 use wdl_ast::SyntaxNode;
 
 mod analyzer;
@@ -80,22 +79,22 @@ pub trait Exceptable {
     }
 }
 
+/// Iterates over the exception directives applying to a node, nearest first.
+fn except_directives(node: &SyntaxNode) -> impl Iterator<Item = (Comment, HashSet<ExceptRule>)> {
+    node.siblings_with_tokens(Direction::Prev)
+        .skip(1) // self is included with siblings
+        .take_while(|s| s.kind().is_trivia())
+        .filter_map(|s| {
+            let comment = Comment::cast(s.into_token()?)?;
+            let Directive::Except(rules) = comment.directive()?;
+            Some((comment, rules))
+        })
+}
+
 impl Exceptable for SyntaxNode {
     fn rule_exceptions(&self) -> HashSet<ExceptRule> {
-        self.siblings_with_tokens(Direction::Prev)
-            .skip(1) // self is included with siblings
-            .map_while(|s| {
-                if s.kind() == SyntaxKind::Whitespace || s.kind() == SyntaxKind::Comment {
-                    s.into_token()
-                } else {
-                    None
-                }
-            })
-            .filter_map(Comment::cast)
-            .filter_map(|c| c.directive())
-            .flat_map(|d| match d {
-                Directive::Except(e) => e,
-            })
+        except_directives(self)
+            .flat_map(|(_, rules)| rules)
             .collect()
     }
 

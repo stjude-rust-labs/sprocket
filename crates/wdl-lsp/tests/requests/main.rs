@@ -1,6 +1,7 @@
 //! Integration tests for the LSP requests.
 
 mod call_hierarchy;
+mod code_action;
 mod code_lens;
 mod completions;
 mod diagnostics;
@@ -9,6 +10,7 @@ mod find_all_references;
 mod folding_range;
 mod goto_definition;
 mod hover;
+mod inlay_hints;
 mod rename;
 mod semantic_tokens;
 mod shutdown;

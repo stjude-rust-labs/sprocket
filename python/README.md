@@ -32,7 +32,7 @@
 ## Installation
 
 Sprocket's Python bindings are available on PyPI as
-[`sprocket-bio`](https://pypi.org/project/sprocket-bio/). It requires Python 3.10 or greater, and
+[`sprocket-bio`](https://pypi.org/project/sprocket-bio/). It requires Python 3.11 or greater, and
 can be installed using [Pip](https://pip.pypa.io/):
 
 ```bash
@@ -45,13 +45,9 @@ common platforms and Python versions. If you install `sprocket-bio` on a platfor
 a precompiled wheel, you will need the latest stable release of the
 [Rust compiler](https://rust-lang.org/) in order to build from source.
 
-Release 0.31.0 ships wheels for CPython 3.10 through 3.15 (including the free-threaded builds) and
-PyPy 3.11, covering macOS on x86-64 and Apple silicon, `manylinux` and `musllinux` on x86-64 and
-aarch64, and Windows on x86-64 and ARM64.
-
 ### 🐍 Minimum Supported Python Version
 
-The minimum supported Python version is currently 3.10.
+The minimum supported Python version is currently 3.11.
 
 `sprocket_bio` supports the oldest Python version still receiving security updates. It will drop
 support for Python versions as they reach end-of-life. For more information, please see
@@ -92,7 +88,7 @@ You can find the Python binding's API docs and several examples online at
 
 ## 🖥️ Development
 
-`sprocket_bio` requires Python 3.10 or greater, which you can
+`sprocket_bio` requires Python 3.11 or greater, which you can
 [install from python.org](https://www.python.org/downloads/) or from your favorite package manager.
 Once you have Python installed, you can set up your development environment with the following
 commands:
