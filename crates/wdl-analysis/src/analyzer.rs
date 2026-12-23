@@ -2638,6 +2638,54 @@ workflow test {}
         );
     }
 
+    /// Documents are analyzed with the configuration the resolver returns for
+    /// their path, and other documents use the analyzer's configuration.
+    #[tokio::test]
+    #[test_log::test]
+    async fn resolver_overrides_config_per_document() {
+        let dir = TempDir::new().expect("failed to create temporary directory");
+        let nested = dir.path().join("nested");
+        fs::create_dir_all(&nested).unwrap();
+
+        let source = "version 1.2\n\ntask t {\n    input {\n        String unused\n    }\n\n    \
+                      command <<<>>>\n}\n";
+        let root_path = dir.path().join("root.wdl");
+        let nested_path = nested.join("nested.wdl");
+        fs::write(&root_path, source).unwrap();
+        fs::write(&nested_path, source).unwrap();
+
+        let nested_dir = nested.clone();
+        let config = Config::default()
+            .with_diagnostics_config(crate::DiagnosticsConfig::new(crate::rules()))
+            .with_resolver(move |path| {
+                path.starts_with(&nested_dir).then(|| {
+                    Config::default()
+                        .with_diagnostics_config(crate::DiagnosticsConfig::except_all())
+                })
+            });
+
+        let analyzer = Analyzer::new(config, |(), _, _, _| async {});
+        analyzer
+            .add_directory(dir.path().to_path_buf())
+            .await
+            .expect("should add directory");
+        let results = analyzer.analyze(()).await.unwrap();
+
+        let count = |name: &str| {
+            results
+                .iter()
+                .find(|r| r.document.uri().path().ends_with(name))
+                .unwrap_or_else(|| panic!("should find `{name}`"))
+                .document
+                .diagnostics()
+                .filter(|d| d.message().contains("unused"))
+                .count()
+        };
+
+        assert!(count("root.wdl") > 0, "root should report the unused input");
+        assert_eq!(count("nested.wdl"), 0, "nested config should silence it");
+    }
+
     /// Dropping an analyzer must not wait for an import download, which needs
     /// the runtime that is running the drop.
     #[tokio::test(flavor = "current_thread")]
