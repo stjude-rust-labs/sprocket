@@ -33,9 +33,12 @@ use tracing::info;
 use tracing::warn;
 use url::Url;
 
+use super::ResourceLimitSource;
 use super::TaskExecutionBackend;
 use super::TaskExecutionConstraints;
 use super::TaskExecutionResult;
+use super::enforce_cpu_limit;
+use super::enforce_memory_limit;
 #[cfg(unix)]
 use crate::CLEANUP_TASK_NAME_PREFIX;
 use crate::ContainerImageOverrides;
@@ -53,7 +56,6 @@ use crate::backend::manager::TaskManager;
 use crate::backend::usage;
 use crate::backend::usage::UsageEvents;
 use crate::config::Config;
-use crate::config::TaskResourceLimitBehavior;
 use crate::v1::DEFAULT_DISK_MOUNT_POINT;
 use crate::v1::hints;
 use crate::v1::requirements;
@@ -639,65 +641,19 @@ impl TaskExecutionBackend for DockerBackend {
             &self.config.task.container,
         )?;
 
-        let mut cpu = requirements::cpu(inputs, requirements);
-        if self.max_cpu < cpu {
-            let env_specific = if self.config.suppress_env_specific_output {
-                String::new()
-            } else {
-                format!(
-                    ", but the execution backend has a maximum of {max_cpu}",
-                    max_cpu = self.max_cpu,
-                )
-            };
-            match self.config.task.cpu_limit_behavior {
-                TaskResourceLimitBehavior::TryWithMax => {
-                    warn!(
-                        "task requires at least {cpu} CPU{s}{env_specific}",
-                        s = if cpu == 1.0 { "" } else { "s" },
-                    );
-                    // clamp the reported constraint to what's available
-                    cpu = self.max_cpu;
-                }
-                TaskResourceLimitBehavior::Deny => {
-                    bail!(
-                        "task requires at least {cpu} CPU{s}{env_specific}",
-                        s = if cpu == 1.0 { "" } else { "s" },
-                    );
-                }
-            }
-        }
-
-        let mut memory = requirements::memory(inputs, requirements)? as u64;
-        if self.max_memory < memory as u64 {
-            let env_specific = if self.config.suppress_env_specific_output {
-                String::new()
-            } else {
-                format!(
-                    ", but the execution backend has a maximum of {max_memory} GiB",
-                    max_memory = self.max_memory as f64 / ONE_GIBIBYTE,
-                )
-            };
-            match self.config.task.memory_limit_behavior {
-                TaskResourceLimitBehavior::TryWithMax => {
-                    warn!(
-                        "task requires at least {memory} GiB of memory{env_specific}",
-                        // Display the error in GiB, as it is the most common
-                        // unit for memory
-                        memory = memory as f64 / ONE_GIBIBYTE,
-                    );
-                    // clamp the reported constraint to what's available
-                    memory = self.max_memory;
-                }
-                TaskResourceLimitBehavior::Deny => {
-                    bail!(
-                        "task requires at least {memory} GiB of memory{env_specific}",
-                        // Display the error in GiB, as it is the most common
-                        // unit for memory
-                        memory = memory as f64 / ONE_GIBIBYTE,
-                    );
-                }
-            }
-        }
+        let cpu = enforce_cpu_limit(
+            requirements::cpu(inputs, requirements),
+            self.max_cpu,
+            self.max_cpu,
+            &self.config,
+            ResourceLimitSource::Backend,
+        )?;
+        let memory = enforce_memory_limit(
+            requirements::memory(inputs, requirements)? as u64,
+            self.max_memory,
+            &self.config,
+            ResourceLimitSource::Backend,
+        )?;
 
         // Generate GPU specification strings in the format
         // "<type>-gpu-<index>". Each string represents one allocated
