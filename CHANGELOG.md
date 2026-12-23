@@ -12,6 +12,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added input-key completion for `sprocket run` with local WDL files in Bash 4 and later
+  ([#1510](https://github.com/stjude-rust-labs/sprocket/pull/1510)).
 * Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
   run-metrics APIs, local `metrics.json`, and `sprocket server metrics`
   ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
