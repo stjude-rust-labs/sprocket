@@ -3,6 +3,8 @@
 use std::fs;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use ::tes::v1::Client;
 use anyhow::Context;
@@ -32,11 +34,15 @@ use tes::auth::BearerTokenAuthorizer;
 use tes::auth::oauth;
 use tes::auth::oauth::OAuthAuthorizer;
 use tokio::task::JoinSet;
+use tracing::Level;
+use tracing::Span;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
 use tracing_indicatif::indicatif_eprintln;
+use tracing_indicatif::span_ext::IndicatifSpanExt;
+use tracing_indicatif::style::ProgressStyle;
 use url::Url;
 
 use super::ExecuteTaskRequest;
@@ -170,6 +176,47 @@ fn task_outputs(outputs_url: &Url) -> TaskOutputs {
     }
 }
 
+/// Shows the TES OAuth device authorization prompt.
+///
+/// The prompt is always printed once so that it remains in the terminal's
+/// scrollback.
+///
+/// If `pin` is `true` and progress bars are being displayed, a "waiting"
+/// status line with the code and URL is also pinned to the bottom of the
+/// terminal and the pinning span is returned. The status line stays pinned
+/// until the returned span is dropped.
+///
+/// Returns `None` if the prompt was not pinned.
+fn show_oauth_prompt(url: &str, code: &str, pin: bool) -> Option<Span> {
+    indicatif_eprintln!(
+        "TES backend authorization is required: visit {url} and enter code `{code}`"
+    );
+
+    if !pin || tracing_indicatif::writer::get_indicatif_stderr_writer().is_none() {
+        return None;
+    }
+
+    // The span is created at the error level so that it is displayed even when
+    // only errors are being logged; it has no parent so that it is not
+    // displayed as a child of another progress bar
+    let span = tracing::span!(parent: None, Level::ERROR, "tes oauth prompt");
+    if span.is_disabled() {
+        return None;
+    }
+
+    span.pb_set_style(
+        &ProgressStyle::with_template("[{elapsed_precise}] {spinner} {msg}")
+            .expect("template should be valid"),
+    );
+    // The code comes before the URL so that the line doesn't read as a
+    // duplicate of the printed prompt
+    span.pb_set_message(&format!(
+        "waiting for TES authorization: enter code `{code}` at {url}"
+    ));
+    span.pb_start();
+    Some(span)
+}
+
 /// Represents the Task Execution Service (TES) backend.
 pub struct TesBackend {
     /// The engine configuration.
@@ -219,6 +266,14 @@ impl TesBackend {
             ),
             Some(TesBackendAuthConfig::OAuth { config }) => {
                 let require_refresh = config.require_refresh;
+
+                // The authorizer keeps the prompt callback for its lifetime, so
+                // the pinned prompt is stored in a shared slot that is cleared
+                // once the initial authorization completes; any later prompt is
+                // only printed
+                let pinning = Arc::new(AtomicBool::new(true));
+                let pinned: Arc<Mutex<Option<Span>>> = Arc::default();
+
                 let authorizer = OAuthAuthorizer::new(
                     oauth::Config {
                         client_id: config.client_id.clone(),
@@ -233,13 +288,18 @@ impl TesBackend {
                         token: config.token.clone(),
                         scopes: config.scopes.clone(),
                     },
-                    |r| {
-                        indicatif_eprintln!(
-                            "TES backend authorization is required: visit {url} and enter code \
-                             `{code}`",
-                            url = r.verification_uri(),
-                            code = r.user_code().secret(),
-                        );
+                    {
+                        let pinning = pinning.clone();
+                        let pinned = pinned.clone();
+                        move |r| {
+                            if let Some(span) = show_oauth_prompt(
+                                r.verification_uri().as_str(),
+                                r.user_code().secret(),
+                                pinning.load(Ordering::Relaxed),
+                            ) {
+                                *pinned.lock().expect("failed to lock pinned prompt") = Some(span);
+                            }
+                        }
                     },
                 )
                 .on_reauthorization(move |e| {
@@ -252,7 +312,14 @@ impl TesBackend {
                     }
                     .boxed()
                 });
-                let can_refresh = authorizer.initialize().await?;
+                let result = authorizer.initialize().await;
+
+                // Unpin the prompt now that the initial authorization has
+                // completed, whether or not it succeeded
+                pinning.store(false, Ordering::Relaxed);
+                pinned.lock().expect("failed to lock pinned prompt").take();
+
+                let can_refresh = result?;
                 if require_refresh && !can_refresh {
                     bail!(
                         "TES backend initialization failed: an OAuth refresh token was not \
@@ -698,6 +765,149 @@ mod tests {
     use url::Url;
 
     use super::*;
+
+    /// The verification URL used by the OAuth prompt tests.
+    const PROMPT_URL: &str = "https://example.com/activate";
+
+    /// The user code used by the OAuth prompt tests.
+    const PROMPT_CODE: &str = "ABCD-EFGH";
+
+    #[test]
+    fn oauth_prompt_not_pinned_without_progress_bars() {
+        let subscriber = tracing_subscriber::registry();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_none());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_pinned_with_progress_bars() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry().with(IndicatifLayer::new());
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_some());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_pinned_at_error_level() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::filter::LevelFilter;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry()
+            .with(IndicatifLayer::new())
+            .with(LevelFilter::ERROR);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_some());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_not_pinned_when_filtered_out() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::filter::LevelFilter;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry()
+            .with(IndicatifLayer::new())
+            .with(LevelFilter::OFF);
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, true).is_none());
+        });
+    }
+
+    #[test]
+    fn oauth_prompt_not_pinned_when_pin_is_false() {
+        use tracing_indicatif::IndicatifLayer;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let subscriber = tracing_subscriber::registry().with(IndicatifLayer::new());
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(show_oauth_prompt(PROMPT_URL, PROMPT_CODE, false).is_none());
+        });
+    }
+
+    /// Creates a TES backend configuration that uses OAuth authentication
+    /// against the given mock server, along with a mock for the server's
+    /// device authorization endpoint.
+    async fn oauth_config(server: &mut mockito::ServerGuard) -> (Arc<Config>, mockito::Mock) {
+        let address = server.url();
+        let device = server
+            .mock("POST", "/device")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(format!(
+                r#"{{"device_code":"dc","user_code":"{PROMPT_CODE}","verification_uri":"{address}/activate","expires_in":600,"interval":1}}"#
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let config = toml_spanner::from_str::<Config>(&format!(
+            r#"
+backend = "tes"
+[backends.tes]
+type = "tes"
+service = "{address}"
+inputs = "{address}/inputs/"
+outputs = "{address}/outputs/"
+insecure = true
+[backends.tes.auth]
+type = "oauth"
+client_id = "sprocket"
+authorization = "{address}/device"
+token = "{address}/token"
+require_refresh = true
+"#
+        ))
+        .unwrap();
+
+        (Arc::new(config), device)
+    }
+
+    #[tokio::test]
+    async fn oauth_sign_in_initializes_backend() {
+        use std::time::Duration;
+
+        let mut server = mockito::Server::new_async().await;
+        let (config, device) = oauth_config(&mut server).await;
+        let token = server
+            .mock("POST", "/token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"access_token":"at","token_type":"Bearer","expires_in":3600,"refresh_token":"rt"}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let result = tokio::time::timeout(Duration::from_secs(30), TesBackend::new(config)).await;
+        assert!(result.unwrap().is_ok());
+        device.assert_async().await;
+        token.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn oauth_denied_sign_in_returns_error() {
+        use std::time::Duration;
+
+        let mut server = mockito::Server::new_async().await;
+        let (config, _device) = oauth_config(&mut server).await;
+        let _token = server
+            .mock("POST", "/token")
+            .with_status(400)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"error":"access_denied"}"#)
+            .create_async()
+            .await;
+
+        let result = tokio::time::timeout(Duration::from_secs(30), TesBackend::new(config)).await;
+        assert!(result.unwrap().is_err());
+    }
 
     #[tokio::test]
     async fn successful_tasks_keep_status_when_metrics_are_missing_and_native_zero_wins() {

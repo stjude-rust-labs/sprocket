@@ -606,6 +606,24 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Exports the value of an `env` declaration as an environment variable
+    /// for the task's command.
+    ///
+    /// An optional declaration whose value is `None` leaves the variable
+    /// unset.
+    fn insert_env_var(&mut self, name: &str, value: &Value) {
+        if value.is_none() {
+            return;
+        }
+
+        let value = value
+            .as_primitive()
+            .expect("value should be primitive")
+            .raw(Some(&TaskEvaluationContext::new(self, ROOT_SCOPE_INDEX)))
+            .to_string();
+        self.env.insert(name.to_string(), value);
+    }
+
     /// Adds backend inputs to the state for any `File` or `Directory` values
     /// referenced by the given value.
     ///
@@ -994,12 +1012,7 @@ impl<'a> State<'a> {
 
         // Insert an environment variable, if it is one
         if decl.env().is_some() {
-            let value = value
-                .as_primitive()
-                .expect("value should be primitive")
-                .raw(Some(&TaskEvaluationContext::new(self, ROOT_SCOPE_INDEX)))
-                .to_string();
-            self.env.insert(name.text().to_string(), value);
+            self.insert_env_var(name.text(), &value);
         }
 
         Ok(())
@@ -1041,12 +1054,7 @@ impl<'a> State<'a> {
 
         // Insert an environment variable, if it is one
         if decl.env().is_some() {
-            let value = value
-                .as_primitive()
-                .expect("value should be primitive")
-                .raw(Some(&TaskEvaluationContext::new(self, ROOT_SCOPE_INDEX)))
-                .to_string();
-            self.env.insert(name.text().to_string(), value);
+            self.insert_env_var(name.text(), &value);
         }
 
         Ok(())
