@@ -13,9 +13,6 @@ use crate::system::v1::db::DatabaseError;
 use crate::system::v1::exec::ConfigError;
 use crate::system::v1::exec::SelectTargetError;
 use crate::system::v1::exec::svc::run_manager::CancelRunError;
-use crate::system::v1::exec::svc::run_manager::GetRunError;
-use crate::system::v1::exec::svc::run_manager::GetRunOutputsError;
-use crate::system::v1::exec::svc::run_manager::GetSessionError;
 use crate::system::v1::exec::svc::run_manager::SubmitRunError;
 
 /// The internal server error message.
@@ -102,33 +99,6 @@ impl From<CancelRunError> for Error {
             CancelRunError::NotFound(_) => Self::NotFound(err.to_string()),
             CancelRunError::InvalidStatus { .. } => Self::Conflict(err.to_string()),
             CancelRunError::Orphaned(_) => Self::Conflict(err.to_string()),
-        }
-    }
-}
-
-impl From<GetRunOutputsError> for Error {
-    fn from(err: GetRunOutputsError) -> Self {
-        match err {
-            GetRunOutputsError::Database(_) => Self::Internal,
-            GetRunOutputsError::NotFound(_) => Self::NotFound(err.to_string()),
-        }
-    }
-}
-
-impl From<GetRunError> for Error {
-    fn from(err: GetRunError) -> Self {
-        match err {
-            GetRunError::Database(_) => Self::Internal,
-            GetRunError::NotFound(_) => Self::NotFound(err.to_string()),
-        }
-    }
-}
-
-impl From<GetSessionError> for Error {
-    fn from(err: GetSessionError) -> Self {
-        match err {
-            GetSessionError::Database(_) => Self::Internal,
-            GetSessionError::NotFound(_) => Self::NotFound(err.to_string()),
         }
     }
 }
