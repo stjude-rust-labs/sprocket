@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.29.1 - 2026-12-23
+
 ### Added
 
 * Added `Analyzer::code_actions` for `#@ except` lint quick fixes

@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.30.3 - 2026-12-23
+
 ### Changed
 
 * `BashSetSyntax` now highlights only the `command` keyword when a `command` section is missing a

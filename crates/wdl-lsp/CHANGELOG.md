@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.25.4 - 2026-12-23
+
 ### Added
 
 * Added `textDocument/codeAction` quick fixes to suppress a lint rule with an `#@ except` directive,

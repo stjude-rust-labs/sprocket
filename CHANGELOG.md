@@ -10,6 +10,8 @@ Rust library do not; executable compatibility is defined by the
 
 ## Unreleased
 
+## 0.36.0 - 2026-12-23
+
 ### Added
 
 * Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
