@@ -71,6 +71,11 @@
           "type": "boolean",
           "default": false
         },
+        "input_validation_fails": {
+          "description": "Passes only when the target workflow fails input validation.",
+          "type": "boolean",
+          "default": false
+        },
         "stdout": {
           "description": "Regular expressions that should match within STDOUT of the task (ignored\nwhen testing workflows).",
           "type": "array",

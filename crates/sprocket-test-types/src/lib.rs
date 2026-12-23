@@ -290,6 +290,8 @@ mod tests {
     use std::path::PathBuf;
 
     use schemars::schema_for;
+    use wdl_analysis::Analyzer;
+    use wdl_analysis::path_to_uri;
 
     use super::*;
 
@@ -342,6 +344,58 @@ mod tests {
             !failed,
             "the generated schema does not match the current `TestDefinition` spec!"
         );
+    }
+
+    #[test]
+    fn input_validation_fails_rejects_a_quoted_boolean() {
+        let source = r#"
+main:
+  - name: check
+    assertions:
+      input_validation_fails: "true"
+      should_fail: true
+"#;
+        let mut diagnostics = Diagnostics::default();
+        let tests = DocumentTests::parse(source, &mut diagnostics).unwrap();
+        let assertions = &tests.targets[0][0].assertions;
+        assert!(assertions.input_validation_fails.is_none());
+        assert!(assertions.should_fail());
+        let mut errors = diagnostics.iter();
+        let error = errors.next().unwrap();
+        assert!(error.severity().is_error());
+        assert_eq!(
+            error.help(),
+            Some("`input_validation_fails` must be a `boolean`, found `string`")
+        );
+        assert!(errors.next().is_none());
+    }
+
+    #[tokio::test]
+    async fn input_validation_fails_requires_a_workflow_only_when_enabled() {
+        let analyzer = Analyzer::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/targets.wdl");
+        analyzer
+            .add_document(path_to_uri(path).unwrap())
+            .await
+            .unwrap();
+        let results = analyzer.analyze(()).await.unwrap();
+        let document = results[0].document();
+        assert!(!document.has_errors());
+
+        for (target, enabled, valid) in [
+            ("main", true, true),
+            ("greet", false, true),
+            ("greet", true, false),
+        ] {
+            let source = format!(
+                "{target}:\n  - name: check\n    assertions:\n      input_validation_fails: \
+                 {enabled}"
+            );
+            let mut diagnostics = Diagnostics::default();
+            let tests = DocumentTests::parse(&source, &mut diagnostics).unwrap();
+            assert!(diagnostics.is_empty());
+            assert_eq!(tests.validate(document).is_ok(), valid, "{source}");
+        }
     }
 
     #[test]

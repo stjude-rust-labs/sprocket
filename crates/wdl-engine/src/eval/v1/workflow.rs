@@ -826,14 +826,12 @@ impl State {
                         // `evaluate_scatter`
                         continue;
                     }
-                    WorkflowGraphNode::InputValidation(block) => self
-                        .evaluate_validation(&id, Io::Input, block)
-                        .await
-                        .map_err(|d| EvaluationError::new(self.document.clone(), d))?,
-                    WorkflowGraphNode::OutputValidation(block) => self
-                        .evaluate_validation(&id, Io::Output, block)
-                        .await
-                        .map_err(|d| EvaluationError::new(self.document.clone(), d))?,
+                    WorkflowGraphNode::InputValidation(block) => {
+                        self.evaluate_validation(&id, Io::Input, block).await?
+                    }
+                    WorkflowGraphNode::OutputValidation(block) => {
+                        self.evaluate_validation(&id, Io::Output, block).await?
+                    }
                 }
             }
 
@@ -1030,7 +1028,7 @@ impl State {
         id: &str,
         io: Io,
         block: &ValidationBlock<SyntaxNode>,
-    ) -> Result<(), Diagnostic> {
+    ) -> EvaluationResult<()> {
         debug!(
             workflow_id = id,
             workflow_name = self.workflow.name(),
@@ -1054,7 +1052,9 @@ impl State {
             scopes.reference(scope),
             self.http_cancellation_token(),
         ));
-        evaluate_validation(&mut evaluator, block, io, false, self.workflow.name()).await
+        evaluate_validation(&mut evaluator, block, io, false, self.workflow.name())
+            .await
+            .map_err(|d| EvaluationError::from_diagnostic(self.document.clone(), d, Some(io)))
     }
 
     /// Evaluates a workflow output.

@@ -4,4 +4,10 @@ error: no target named `does_not_exist` in `foo.wdl`
 1 │ does_not_exist:
   │ ^^^^^^^^^^^^^^
 
-error: failing due to 1 error
+error: `input_validation_fails` requires a workflow target
+  ┌─ foo.yml:6:7
+  │
+6 │       input_validation_fails: true
+  │       ^^^^^^^^^^^^^^^^^^^^^^
+
+error: failing due to 2 errors

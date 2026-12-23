@@ -1,0 +1,4 @@
+caller:
+  - name: called_workflow_rejects_zero
+    assertions:
+      input_validation_fails: true

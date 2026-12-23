@@ -12,6 +12,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added an optional `sprocket test` assertion that passes only when the target workflow fails input
+  validation (`input_validation_fails`)
+  ([#1502](https://github.com/stjude-rust-labs/sprocket/pull/1502)).
 * Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
   run-metrics APIs, local `metrics.json`, and `sprocket server metrics`
   ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
