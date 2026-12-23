@@ -7,12 +7,16 @@ use wdl_analysis::LabeledSnippet;
 use wdl_analysis::VisitReason;
 use wdl_analysis::Visitor;
 use wdl_ast::AstNode;
+use wdl_ast::AstToken;
 use wdl_ast::Diagnostic;
 use wdl_ast::Severity;
 use wdl_ast::Span;
 use wdl_ast::SupportedVersion;
 use wdl_ast::SyntaxKind;
 use wdl_ast::v1::BoundDecl;
+use wdl_ast::v1::Expr;
+use wdl_ast::v1::LiteralExpr;
+use wdl_ast::v1::OpenBrace;
 use wdl_ast::v1::PrimitiveTypeKind;
 use wdl_ast::v1::Type;
 use wdl_ast::v1::UnboundDecl;
@@ -37,6 +41,19 @@ fn prefer_struct(severity: Severity, value_type: Type, span: Span) -> Diagnostic
     .with_help(format!(
         "consider using a `struct` instead of a `Map[String, {}]`",
         value_type.inner().text()
+    ))
+}
+
+/// Creates a diagnostic for a `Map` literal bound to a struct declaration.
+fn prefer_struct_literal(severity: Severity, name: &str, span: Span) -> Diagnostic {
+    Diagnostic::new(
+        severity,
+        format!("`Map` literal coerced into struct `{name}`"),
+    )
+    .with_rule(ID)
+    .with_highlight(span)
+    .with_help(format!(
+        "consider replacing the `Map` literal with a `{name}` literal"
     ))
 }
 
@@ -201,6 +218,26 @@ impl Visitor for StructOverMap {
             diagnostics,
             &self.exceptable_nodes(),
         );
+
+        // A `Map[String, ...]` literal coerces into a struct, but the literal
+        // names none of the struct's members, so the coercion hides member
+        // mismatches from static analysis. Constructing the struct directly
+        // names the type where the value is built.
+        if let Type::Ref(ty) = decl.ty()
+            && let Expr::Literal(LiteralExpr::Map(map)) = decl.expr()
+        {
+            diagnostics.exceptable_add(
+                prefer_struct_literal(
+                    self.severity,
+                    ty.name().text(),
+                    map.token::<OpenBrace>()
+                        .map(|t| t.span())
+                        .unwrap_or_else(|| map.span()),
+                ),
+                decl.inner(),
+                &self.exceptable_nodes(),
+            );
+        }
     }
 }
 

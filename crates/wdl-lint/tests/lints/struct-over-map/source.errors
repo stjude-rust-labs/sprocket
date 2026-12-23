@@ -126,3 +126,27 @@ note[StructOverMap]: usage of `Map[String, Int]`
    │
    = help: consider using a `struct` instead of a `Map[String, Int]`
 
+note[StructOverMap]: `Map` literal coerced into struct `Person`
+    ┌─ tests/lints/struct-over-map/source.wdl:101:29
+    │
+101 │         Person from_input = {
+    │                             ^
+    │
+    = help: consider replacing the `Map` literal with a `Person` literal
+
+note[StructOverMap]: `Map` literal coerced into struct `Person`
+    ┌─ tests/lints/struct-over-map/source.wdl:107:27
+    │
+107 │     Person private_decl = {
+    │                           ^
+    │
+    = help: consider replacing the `Map` literal with a `Person` literal
+
+note[StructOverMap]: `Map` literal coerced into struct `Person`
+    ┌─ tests/lints/struct-over-map/source.wdl:124:30
+    │
+124 │         Person from_output = {
+    │                              ^
+    │
+    = help: consider replacing the `Map` literal with a `Person` literal
+

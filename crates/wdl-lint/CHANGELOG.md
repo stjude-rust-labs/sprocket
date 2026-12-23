@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+* `StructOverMap` now also flags `Map` literals bound to struct declarations in WDL 1.1+ and
+  suggests using a struct literal ([#1564](https://github.com/stjude-rust-labs/sprocket/pull/1564)).
 * `BashSetSyntax` now highlights only the `command` keyword when a `command` section is missing a
   `set` command, instead of the entire section
   ([#1522](https://github.com/stjude-rust-labs/sprocket/pull/1522)).
