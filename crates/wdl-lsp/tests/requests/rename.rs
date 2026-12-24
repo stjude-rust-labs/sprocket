@@ -471,6 +471,90 @@ async fn should_rename_imported_type_alias() {
     }
 }
 
+// https://github.com/stjude-rust-labs/sprocket/issues/1390
+#[tokio::test]
+async fn should_rename_selected_imports() {
+    let mut ctx = TestContextBuilder::new("rename_selected").build();
+    ctx.initialize().await;
+
+    // Rename `say_hello`
+
+    const NEW_NAME: &str = "say_greeting";
+
+    let edit = rename_request(&mut ctx, "source.wdl", Position::new(6, 11), "say_greeting")
+        .await
+        .expect("request should succeed")
+        .unwrap();
+
+    let changes = edit.changes.expect("expected changes");
+    assert_eq!(changes.len(), 2, "should have edits for both documents");
+
+    let edits = changes
+        .get(&ctx.doc_uri("source.wdl"))
+        .expect("should have edits for source.wdl");
+
+    let expected_edits = vec![
+        // Both import members
+        TextEdit {
+            range: Range::new(Position::new(2, 9), Position::new(2, 18)),
+            new_text: NEW_NAME.to_string(),
+        },
+        TextEdit {
+            range: Range::new(Position::new(3, 9), Position::new(3, 18)),
+            new_text: NEW_NAME.to_string(),
+        },
+        // call statement
+        TextEdit {
+            range: Range::new(Position::new(6, 9), Position::new(6, 18)),
+            new_text: NEW_NAME.to_string(),
+        },
+    ];
+
+    assert_eq!(edits.len(), expected_edits.len());
+    for edit in &expected_edits {
+        assert!(edits.contains(edit), "missing expected edit: {:?}", edit);
+    }
+
+    // Rename `say_hello_but_aliased`
+
+    const NEW_NAME_ALIASED: &str = "say_greeting_but_aliased";
+
+    let edit = rename_request(
+        &mut ctx,
+        "source.wdl",
+        Position::new(7, 11),
+        "say_greeting_but_aliased",
+    )
+    .await
+    .expect("request should succeed")
+    .unwrap();
+
+    let changes = edit.changes.expect("expected changes");
+    assert_eq!(changes.len(), 1, "edits should be local");
+
+    let edits = changes
+        .get(&ctx.doc_uri("source.wdl"))
+        .expect("should have edits for source.wdl");
+
+    let expected_edits = vec![
+        // Import alias
+        TextEdit {
+            range: Range::new(Position::new(3, 22), Position::new(3, 43)),
+            new_text: NEW_NAME_ALIASED.to_string(),
+        },
+        // call statement
+        TextEdit {
+            range: Range::new(Position::new(7, 9), Position::new(7, 30)),
+            new_text: NEW_NAME_ALIASED.to_string(),
+        },
+    ];
+
+    assert_eq!(edits.len(), expected_edits.len());
+    for edit in &expected_edits {
+        assert!(edits.contains(edit), "missing expected edit: {:?}", edit);
+    }
+}
+
 #[tokio::test]
 async fn should_rename_call_alias() {
     let mut ctx = setup().await;

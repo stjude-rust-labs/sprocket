@@ -41,6 +41,7 @@ use crate::graph::DocumentGraph;
 use crate::handlers::TypeEvalContext;
 use crate::handlers::common::ensure_analyzed;
 use crate::handlers::common::find_identifier_token_at_offset;
+use crate::handlers::common::get_imported_doc_context;
 use crate::handlers::common::location_from_span;
 use crate::handlers::common::position_to_offset;
 use crate::handlers::type_definition::resolve_defining_enum;
@@ -160,6 +161,11 @@ fn resolve_by_context(
         SyntaxKind::ImportAliasNode => {
             resolve_import_alias_target(parent_node, token, &analysis_doc.uri(), lines)
                 .map(|res| Some(res.map_or(Resolution::Undetermined, Resolution::Resolved)))
+        }
+
+        SyntaxKind::ImportMemberNode => {
+            resolve_import_member(parent_node, token, analysis_doc, lines, graph)
+                .map(|res| res.map(Resolution::Resolved))
         }
 
         SyntaxKind::AccessExprNode => {
@@ -311,34 +317,61 @@ fn resolve_call_target(
 
     let callee_name_str = token.text();
 
-    let target_doc = if target_names.len() == 2 {
+    let (target_doc, target_lines) = if target_names.len() == 2 {
         // NOTE: Namespaced (foo.bar)
         let namespaced_name_str = target_names.first().unwrap().text();
-        let Some(ns_info) = analysis_doc.namespace(namespaced_name_str) else {
+        let Some(ns) = analysis_doc.namespace(namespaced_name_str) else {
             return Ok(None);
         };
 
-        let node = graph.get(graph.get_index(&ns_info.source()).unwrap());
+        let Some(node) = graph.get_index(&ns.source()).map(|index| graph.get(index)) else {
+            return Ok(None);
+        };
+
         let Some(imported_doc) = node.document() else {
             return Ok(None);
         };
+        let Some(imported_lines) = node.parse_state().lines() else {
+            return Ok(None);
+        };
 
-        imported_doc
+        (imported_doc, imported_lines)
     } else {
         // NOTE: Local or unqualified imported calls
-        analysis_doc
+        (analysis_doc, lines)
     };
 
-    let Some((callable, source_doc, source_lines)) =
-        callable_source_doc_and_lines(graph, target_doc, callee_name_str)
-    else {
+    let Some(callable) = target_doc.callable_by_name(callee_name_str) else {
+        return Ok(None);
+    };
+
+    if !callable.is_imported() || callable.name() != callable.source_name() {
+        // Either locally defined or aliased
+        return Ok(Some(location_from_span(
+            &target_doc.uri(),
+            callable.name_span(),
+            target_lines,
+        )?));
+    }
+
+    // Re-exported definition, need to find the actual source...
+    let Some(source_doc) = callable.source_document() else {
+        return Ok(None);
+    };
+
+    let Some(source_callable) = source_doc.local_callable_by_name(callable.source_name()) else {
+        return Ok(None);
+    };
+
+    let source_uri = source_doc.uri();
+    let Some(ctx) = get_imported_doc_context(&source_uri, graph) else {
         return Ok(None);
     };
 
     Ok(Some(location_from_span(
-        &source_doc.uri(),
-        callable.name_span(),
-        &source_lines,
+        ctx.uri,
+        source_callable.name_span(),
+        ctx.lines,
     )?))
 }
 
@@ -349,7 +382,7 @@ fn resolve_import_namespace(
     document_uri: &Url,
     lines: &Arc<LineIndex>,
 ) -> Result<Option<Location>> {
-    let stmt = wdl_ast::v1::ImportStatement::cast(parent_node.clone());
+    let stmt = v1::ImportStatement::cast(parent_node.clone());
 
     if let Some(stmt) = stmt
         && stmt
@@ -381,7 +414,47 @@ fn resolve_import_alias_target(
     Ok(None)
 }
 
-/// Searches for global definitions(structs, tasks, workflows) in the
+/// Resolves an import member identifier (e.g. `say_hello` or `alias` in
+/// `import { say_hello as alias } from "foo.wdl"`).
+///
+/// In that example case, `say_hello` would resolve to the definition in
+/// `foo.wdl`, while `alias` would resolve to itself in the current document.
+fn resolve_import_member(
+    parent_node: &SyntaxNode,
+    token: &SyntaxToken,
+    analysis_doc: &Document,
+    lines: &Arc<LineIndex>,
+    graph: &DocumentGraph,
+) -> Result<Option<Location>> {
+    let member = v1::ImportMember::cast(parent_node.clone()).expect("should cast");
+
+    if member
+        .alias()
+        .is_some_and(|alias| alias.span() == token.span())
+    {
+        return Ok(Some(location_from_span(
+            &analysis_doc.uri(),
+            token.span(),
+            lines,
+        )?));
+    }
+
+    if member.name().span() != token.span() {
+        return Ok(None);
+    }
+
+    let local_name = member.alias().unwrap_or_else(|| member.name());
+    find_global_definition_in_doc(
+        analysis_doc,
+        local_name.text(),
+        &analysis_doc.uri(),
+        lines,
+        graph,
+        true,
+    )
+}
+
+/// Searches for global definitions (structs, enums, tasks, workflows) in the
 /// current document and all imported namespaces.
 fn resolve_global_identifier(
     analysis_doc: &Document,
@@ -391,7 +464,7 @@ fn resolve_global_identifier(
     graph: &DocumentGraph,
 ) -> Result<Option<Location>> {
     if let Some(location) =
-        find_global_definition_in_doc(analysis_doc, ident_text, document_uri, lines)?
+        find_global_definition_in_doc(analysis_doc, ident_text, document_uri, lines, graph, false)?
     {
         return Ok(Some(location));
     }
@@ -414,6 +487,8 @@ fn resolve_global_identifier(
             ident_text,
             ns.source().as_ref(),
             imported_lines,
+            graph,
+            false,
         )? {
             return Ok(Some(location));
         }
@@ -1045,40 +1120,114 @@ fn find_target_input_parameter(
     Ok(None)
 }
 
-/// Finds global structs, tasks and workflow definition in a document.
+/// Resolves global struct, enum, task, and workflow names in a document to
+/// their definition.
+///
+/// For aliased imports (e.g., `import { foo as bar } from "foo.wdl"`), if
+/// `follow_aliases` is `true`, the name `bar` would be resolved through
+/// to its original definition in `foo.wdl`. Otherwise, it will resolve to the
+/// name `bar` in the import statement.
 fn find_global_definition_in_doc(
     analysis_doc: &Document,
     ident_text: &str,
     document_uri: &Url,
     lines: &Arc<LineIndex>,
+    graph: &DocumentGraph,
+    follow_aliases: bool,
 ) -> Result<Option<Location>> {
-    if let Some(s) = analysis_doc.local_struct_by_name(ident_text) {
-        return Ok(Some(location_from_span(
-            document_uri,
-            s.name_span(),
-            lines,
-        )?));
+    if let Some(struct_info) = analysis_doc.struct_by_name(ident_text) {
+        match struct_info {
+            StructRef::Local(s) => {
+                return Ok(Some(location_from_span(
+                    document_uri,
+                    s.name_span(),
+                    lines,
+                )?));
+            }
+            StructRef::Imported(s) => {
+                let target_name = s
+                    .ty()
+                    .and_then(|ty| ty.as_struct())
+                    .map(|st| st.name().as_str());
+                let is_aliased = target_name.is_some_and(|name| name != ident_text);
+
+                if !follow_aliases && is_aliased {
+                    return Ok(Some(location_from_span(
+                        document_uri,
+                        struct_info.name_span(),
+                        lines,
+                    )?));
+                }
+
+                if let Some((def_doc, original_struct)) =
+                    resolve_defining_struct(s.document(), target_name.unwrap_or(ident_text))
+                    && let Some(ctx) = get_imported_doc_context(&def_doc.uri(), graph)
+                {
+                    return Ok(Some(location_from_span(
+                        ctx.uri,
+                        original_struct.name_span(),
+                        ctx.lines,
+                    )?));
+                }
+            }
+        }
     }
-    if let Some(e) = analysis_doc.local_enum_by_name(ident_text) {
-        return Ok(Some(location_from_span(
-            document_uri,
-            e.name_span(),
-            lines,
-        )?));
+
+    if let Some(enum_info) = analysis_doc.enum_by_name(ident_text) {
+        match enum_info {
+            EnumRef::Local(e) => {
+                return Ok(Some(location_from_span(
+                    document_uri,
+                    e.name_span(),
+                    lines,
+                )?));
+            }
+            EnumRef::Imported(e) => {
+                let target_name = e.ty().and_then(|ty| ty.as_enum()).map(|en| en.name());
+                let is_aliased = target_name.is_some_and(|name| name != ident_text);
+
+                if !follow_aliases && is_aliased {
+                    return Ok(Some(location_from_span(
+                        document_uri,
+                        enum_info.name_span(),
+                        lines,
+                    )?));
+                }
+
+                if let Some((def_doc, original_enum)) =
+                    resolve_defining_enum(e.document(), target_name.unwrap_or(ident_text))
+                    && let Some(ctx) = get_imported_doc_context(&def_doc.uri(), graph)
+                {
+                    return Ok(Some(location_from_span(
+                        ctx.uri,
+                        original_enum.name_span(),
+                        ctx.lines,
+                    )?));
+                }
+            }
+        }
     }
-    if let Some(t) = analysis_doc.local_task_by_name(ident_text) {
-        return Ok(Some(location_from_span(
-            document_uri,
-            t.name_span(),
-            lines,
-        )?));
-    }
-    if let Some(w) = analysis_doc.local_workflow_by_name(ident_text) {
-        return Ok(Some(location_from_span(
-            document_uri,
-            w.name_span(),
-            lines,
-        )?));
+
+    if let Some(callable) = analysis_doc.callable_by_name(ident_text) {
+        if !callable.is_imported() || (!follow_aliases && callable.name() != callable.source_name())
+        {
+            return Ok(Some(location_from_span(
+                document_uri,
+                callable.name_span(),
+                lines,
+            )?));
+        }
+
+        if let Some(source_doc) = callable.source_document()
+            && let Some(source_callable) = source_doc.local_callable_by_name(callable.source_name())
+            && let Some(ctx) = get_imported_doc_context(&source_doc.uri(), graph)
+        {
+            return Ok(Some(location_from_span(
+                ctx.uri,
+                source_callable.name_span(),
+                ctx.lines,
+            )?));
+        }
     }
 
     Ok(None)
