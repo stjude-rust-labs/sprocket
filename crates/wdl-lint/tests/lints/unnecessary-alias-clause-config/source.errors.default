@@ -1,0 +1,20 @@
+warning[UnnecessaryAliasClause]: unnecessary `alias` clause
+  ┌─ tests/lints/unnecessary-alias-clause-config/source.wdl:3:18
+  │
+3 │ import "foo.wdl" alias Foo as Alias
+  │                  ^^^^^^^^^^^^^^^^^^
+  │
+  = help: imports in this form may introduce extra items into the document's scope
+  = fix: rewrite the import statement as: `import { Foo as Alias } from "foo.wdl"`
+
+warning[UnnecessaryAliasClause]: unnecessary `alias` clause
+  ┌─ tests/lints/unnecessary-alias-clause-config/source.wdl:5:5
+  │
+5 │     alias Bar as BarAlias
+  │     ^^^^^^^^^^^^^^^^^^^^^
+6 │     alias Baz as BazAlias
+  │     ---------------------
+  │
+  = help: imports in this form may introduce extra items into the document's scope
+  = fix: rewrite the import statement as: `import { Bar as BarAlias, Baz as BazAlias } from "bar.wdl"`
+
