@@ -4,6 +4,8 @@ use wdl_ast::AstNode;
 use wdl_ast::AstToken;
 use wdl_ast::TreeToken;
 use wdl_ast::v1::CallStatement;
+use wdl_ast::v1::Expr;
+use wdl_ast::v1::LiteralExpr;
 use wdl_ast::v1::Placeholder;
 use wdl_ast::v1::PlaceholderOption;
 use wdl_ast::v1::TaskDefinition;
@@ -30,6 +32,16 @@ fn deprecated_object_use(span: Span) -> Diagnostic {
         .with_rule(DeprecatedObjectRule::ID)
         .with_highlight(span)
         .with_fix("replace the `Object` with a `Map` or a `Struct`")
+}
+
+/// Creates a diagnostic for an `object` literal bound to a struct declaration.
+fn deprecated_object_literal(name: &str, span: Span) -> Diagnostic {
+    Diagnostic::note(format!("`object` literal coerced into struct `{name}`"))
+        .with_rule(DeprecatedObjectRule::ID)
+        .with_highlight(span)
+        .with_fix(format!(
+            "replace the `object` literal with a `{name}` literal"
+        ))
 }
 
 /// Creates a diagnostic for the use of the deprecated `default` placeholder
@@ -161,12 +173,39 @@ impl Visitor for Deprecated {
             return;
         };
 
-        if let Type::Object(ty) = decl.ty() {
-            diagnostics.exceptable_add(
+        match decl.ty() {
+            Type::Object(ty) => diagnostics.exceptable_add(
                 deprecated_object_use(ty.span()).with_severity(severity),
                 decl.inner(),
                 &DeprecatedObjectRule::EXCEPTABLE_NODES,
-            )
+            ),
+            // A struct type is written as a reference to a custom type. Binding
+            // an `object` literal to such a declaration relies on a coercion
+            // that carries no type information, so the members of the literal
+            // escape static analysis.
+            Type::Ref(ty) => {
+                // Struct literal syntax was introduced in WDL 1.1; before that
+                // an `object` literal is the only way to construct a struct.
+                if self.version.expect("version should exist here") < SupportedVersion::V1(V1::One)
+                {
+                    return;
+                }
+
+                let Expr::Literal(LiteralExpr::Object(object)) = decl.expr() else {
+                    return;
+                };
+
+                // Highlight only the `object` keyword rather than the whole
+                // literal, which may span many lines.
+                let span = object.keyword().span();
+
+                diagnostics.exceptable_add(
+                    deprecated_object_literal(ty.name().text(), span).with_severity(severity),
+                    decl.inner(),
+                    &DeprecatedObjectRule::EXCEPTABLE_NODES,
+                )
+            }
+            _ => {}
         }
     }
 

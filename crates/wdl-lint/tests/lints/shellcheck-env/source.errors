@@ -1,0 +1,22 @@
+warning[ShellCheck]: not_env is referenced but not assigned.
+   ┌─ tests/lints/shellcheck-env/source.wdl:25:15
+   │
+25 │         echo "$not_env"
+   │               ^^^^^^^^
+   │               │
+   │               SC2154[warning]: not_env is referenced but not assigned.
+   │               more info: https://www.shellcheck.net/wiki/SC2154
+   │
+   = fix: address the diagnostic as recommended in the message
+
+warning[ShellCheck]: unbound_env is referenced but not assigned.
+   ┌─ tests/lints/shellcheck-env/source.wdl:59:15
+   │
+59 │         echo "$unbound_env"
+   │               ^^^^^^^^^^^^
+   │               │
+   │               SC2154[warning]: unbound_env is referenced but not assigned.
+   │               more info: https://www.shellcheck.net/wiki/SC2154
+   │
+   = fix: address the diagnostic as recommended in the message
+

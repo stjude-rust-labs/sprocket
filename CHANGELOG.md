@@ -20,6 +20,11 @@ Rust library do not; executable compatibility is defined by the
   `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`
   ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 
+### Changed
+
+* The `UnusedImport` rule now flags empty member lists (e.g., `import {} from "foo.wdl"`)
+  ([#1504](https://github.com/stjude-rust-labs/sprocket/pull/1504)).
+
 ### Fixed
 
 * `sprocket test` includes workspace-relative paths in reported test names.
@@ -38,6 +43,11 @@ Rust library do not; executable compatibility is defined by the
   ([#1525](https://github.com/stjude-rust-labs/sprocket/pull/1525)).
 * Fixed excessive memory use when calculating strong digests of large files for call caching and TES
   input uploads ([#541](https://github.com/stjude-rust-labs/sprocket/issues/541)).
+* Placeholders no longer swallow runtime errors that are unrelated to a `None` value. Inside a
+  placeholder an operation that would error on a `None` operand, such as `opt!` or
+  `select_first([opt])` when `opt` is unset, evaluates to `None` instead, and every other error,
+  such as an out-of-range array index, is reported rather than rendered as the empty string
+  ([#1534](https://github.com/stjude-rust-labs/sprocket/pull/1534)).
 
 ## 0.35.0 - 2026-12-09
 
