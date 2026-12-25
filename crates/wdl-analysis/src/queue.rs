@@ -69,6 +69,7 @@ use crate::RuleMap;
 use crate::SourcePosition;
 use crate::SourcePositionEncoding;
 use crate::config::Config;
+use crate::config::ValidatorFn;
 use crate::document::Document;
 use crate::document::cache::AnalysisCache;
 use crate::graph::DfsSpace;
@@ -77,9 +78,6 @@ use crate::graph::EdgeKind;
 use crate::graph::ParseState;
 use crate::handlers;
 use crate::rayon::RayonHandle;
-
-/// A validator constructor function.
-pub(crate) type ValidatorFn = Arc<dyn Fn() -> crate::Validator + Send + Sync + 'static>;
 
 /// A pool of validators created by one validator function.
 ///
@@ -637,6 +635,9 @@ pub struct AnalysisQueue<Progress, Context, Return> {
     progress: Arc<Progress>,
     /// The active validator pool.
     validators: Mutex<Arc<ValidatorPool>>,
+    /// Validator pools for configurations which have their own validator
+    /// function, keyed by the address of that function.
+    scoped_validators: Mutex<HashMap<usize, Arc<ValidatorPool>>>,
     /// A marker for the `Context` and `Return` types.
     marker: PhantomData<(Context, Return)>,
 }
@@ -675,6 +676,7 @@ where
             marker: PhantomData,
             client: Default::default(),
             validators: Mutex::new(Arc::new(ValidatorPool::new(validator))),
+            scoped_validators: Default::default(),
         }
     }
 
@@ -934,6 +936,10 @@ where
                     completed,
                 }) => {
                     let graph = self.graph.read();
+                    let config = graph
+                        .get_index(&document)
+                        .map(|index| graph.get(index).config().clone())
+                        .unwrap_or_else(|| self.config.clone());
 
                     let result = graph
                         .get_index(&document)
@@ -968,12 +974,12 @@ where
                         })
                         .and_then(|(line, col, document)| {
                             document
-                                .ast_with_version_fallback(self.config.fallback_version())
+                                .ast_with_version_fallback(config.fallback_version())
                                 .into_v1()
                                 .and_then(|ast| {
-                                    let formatter = Formatter::new(*self.config.format());
+                                    let formatter = Formatter::new(*config.format());
                                     let element = Node::Ast(ast)
-                                        .into_format_element(self.config.fallback_version())
+                                        .into_format_element(config.fallback_version())
                                         .ok()?;
 
                                     formatter
@@ -1774,8 +1780,8 @@ where
                     }
 
                     let graph = self.graph.clone();
-                    let config = self.config.clone();
-                    let validators = validators.clone();
+                    let config = node.config().clone();
+                    let validators = self.validator_pool(&config, &validators);
                     handles.push(RayonHandle::spawn(move || {
                         let existing_cache = { graph.write().get_mut(index).take_cache() };
 
@@ -2012,11 +2018,9 @@ where
 
                 // Add back dependency edges for URI imports; queue symbolic
                 // imports for concurrent materialization.
-                match graph
-                    .get(index)
-                    .root()
-                    .map(|d| d.ast_with_version_fallback(self.config.fallback_version()))
-                {
+                match graph.get(index).root().map(|d| {
+                    d.ast_with_version_fallback(graph.get(index).config().fallback_version())
+                }) {
                     None | Some(Ast::Unsupported) => {}
                     Some(Ast::V1(ast)) => {
                         let symbolic_imports_enabled =
@@ -2406,9 +2410,24 @@ where
         result
     }
 
+    /// Gets the validator pool to use for a document with the given
+    /// configuration.
+    fn validator_pool(&self, config: &Config, default: &Arc<ValidatorPool>) -> Arc<ValidatorPool> {
+        match config.validator() {
+            Some(validator) => self
+                .scoped_validators
+                .lock()
+                .entry(Arc::as_ptr(validator) as *const () as usize)
+                .or_insert_with(|| Arc::new(ValidatorPool::new(validator.clone())))
+                .clone(),
+            None => default.clone(),
+        }
+    }
+
     /// Replace the current validator function.
     fn swap_validator(&self, validator: ValidatorFn) {
         *self.validators.lock() = Arc::new(ValidatorPool::new(validator));
+        self.scoped_validators.lock().clear();
 
         // Invalidate the *entire* graph
         self.graph.write().reanalyze_all();

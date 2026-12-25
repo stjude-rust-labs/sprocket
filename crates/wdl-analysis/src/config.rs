@@ -1,5 +1,6 @@
 //! Configuration for this crate.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -10,6 +11,7 @@ use toml_spanner::Item;
 use toml_spanner::Toml;
 use toml_spanner::helper::parse_string;
 use tracing::warn;
+use url::Url;
 use wdl_ast::Severity;
 use wdl_ast::SupportedVersion;
 use wdl_ast::SyntaxNode;
@@ -32,6 +34,7 @@ use crate::UnusedDeclarationRule;
 use crate::UnusedImportRule;
 use crate::UnusedInputRule;
 use crate::UsingFallbackVersion;
+use crate::Validator;
 use crate::rules;
 
 /// Configuration for `wdl-analysis`.
@@ -73,6 +76,8 @@ impl Default for Config {
                 ignore_filename: None,
                 all_rules: Default::default(),
                 feature_flags: FeatureFlags::default(),
+                resolver: Default::default(),
+                validator: Default::default(),
             }),
         }
     }
@@ -208,6 +213,92 @@ impl Config {
             inner: Arc::new(inner),
         }
     }
+
+    /// Return a new configuration which may be overridden per document.
+    ///
+    /// The resolver is given the path of each local document. If it returns a
+    /// configuration, that configuration is used to analyze the document in
+    /// place of this one.
+    pub fn with_resolver<F>(&self, resolver: F) -> Self
+    where
+        F: Fn(&Path) -> Option<Config> + Send + Sync + 'static,
+    {
+        let mut inner = (*self.inner).clone();
+        inner.resolver = Some(ConfigResolver(Arc::new(resolver)));
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    /// Return a new configuration which validates documents with validators
+    /// from the given function instead of the analyzer's validator.
+    pub fn with_validator<F>(&self, validator: F) -> Self
+    where
+        F: Fn() -> Validator + Send + Sync + 'static,
+    {
+        let mut inner = (*self.inner).clone();
+        inner.validator = Some(ScopedValidator(Arc::new(validator)));
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    /// Gets the configuration which applies to the document at `uri`.
+    pub(crate) fn for_uri(&self, uri: &Url) -> Self {
+        self.inner
+            .resolver
+            .as_ref()
+            .zip(uri.to_file_path().ok())
+            .and_then(|(resolver, path)| (resolver.0)(&path))
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Gets the validator function specific to this configuration, if any.
+    pub(crate) fn validator(&self) -> Option<&ValidatorFn> {
+        self.inner.validator.as_ref().map(|v| &v.0)
+    }
+}
+
+/// A function which creates validators.
+pub(crate) type ValidatorFn = Arc<dyn Fn() -> Validator + Send + Sync + 'static>;
+
+/// A function which finds the configuration for a document path.
+type ResolverFn = dyn Fn(&Path) -> Option<Config> + Send + Sync + 'static;
+
+/// Resolves the configuration for a document path.
+#[derive(Clone)]
+struct ConfigResolver(Arc<ResolverFn>);
+
+impl PartialEq for ConfigResolver {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ConfigResolver {}
+
+impl std::fmt::Debug for ConfigResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConfigResolver")
+    }
+}
+
+/// A validator function attached to a configuration.
+#[derive(Clone)]
+struct ScopedValidator(ValidatorFn);
+
+impl PartialEq for ScopedValidator {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ScopedValidator {}
+
+impl std::fmt::Debug for ScopedValidator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ScopedValidator")
+    }
 }
 
 /// The actual configuration fields inside the [`Config`] wrapper.
@@ -230,6 +321,12 @@ struct ConfigInner {
     /// The set of feature flags that can be enabled or disabled.
     #[toml(default)]
     feature_flags: FeatureFlags,
+    /// Resolves per-document configuration.
+    #[toml(skip)]
+    resolver: Option<ConfigResolver>,
+    /// The validator function specific to this configuration.
+    #[toml(skip)]
+    validator: Option<ScopedValidator>,
 }
 
 /// Default value for the WDL v1.3 feature flag.
