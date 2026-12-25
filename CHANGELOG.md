@@ -20,9 +20,9 @@ Rust library do not; executable compatibility is defined by the
   `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`
   ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
 * `sprocket analyzer` now discovers and applies nested `sprocket.toml` configurations. The nearest
-  file takes precedence and is layered over the root configuration. Changes to a nested file
-  require restarting the language server to take effect, and files supplied through `--config` are
-  not carried into the nested configuration merge. Fixes
+  file takes precedence and is layered over the root configuration. Changes to a nested file require
+  restarting the language server to take effect, and files supplied through `--config` are not
+  carried into the nested configuration merge. Fixes
   ([#1567](https://github.com/stjude-rust-labs/sprocket/pull/1567)).
 
 ### Changed
