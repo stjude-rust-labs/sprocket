@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added `textDocument/codeAction` quick fixes to suppress a lint rule with an `#@ except` directive,
+  either locally or for the whole document
+  ([#1548](https://github.com/stjude-rust-labs/sprocket/pull/1548)).
 * Scatter variables now show their inferred element type as an inlay hint
   ([#1530](https://github.com/stjude-rust-labs/sprocket/pull/1530)).
 * Added support for the `textDocument/typeDefinition` request

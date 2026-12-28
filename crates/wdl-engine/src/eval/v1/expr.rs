@@ -145,9 +145,9 @@ pub(crate) struct ExprEvaluator<C> {
     /// If the count is non-zero, special evaluation behavior is enabled for
     /// string interpolation.
     placeholders: usize,
-    /// Tracks whether or not a `None`-resulting expression was evaluated during
-    /// a placeholder evaluation.
-    evaluated_none: bool,
+    /// Tracks whether or not an expression evaluated to `None` instead of
+    /// erroring because of a `None` operand during a placeholder evaluation.
+    none_would_cause_error: bool,
 }
 
 impl<C: EvaluationContext> ExprEvaluator<C> {
@@ -156,7 +156,7 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         Self {
             context,
             placeholders: 0,
-            evaluated_none: false,
+            none_would_cause_error: false,
         }
     }
 
@@ -297,7 +297,6 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 }
             }?;
 
-            self.evaluated_none |= self.placeholders > 0 && value.is_none();
             Ok(value)
         }
         .boxed()
@@ -443,28 +442,29 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         }
 
         async {
-            // Keep track of the start in case there is a `None` evaluated and
-            // an error
+            // Keep track of the start in case the placeholder evaluates to the
+            // empty string because of a `None` value
             let start = buffer.len();
 
             // Bump the placeholder count while evaluating the placeholder
             self.placeholders += 1;
+            let none_would_cause_error = std::mem::take(&mut self.none_would_cause_error);
             let result = imp(self, placeholder, buffer).await;
             self.placeholders -= 1;
 
-            // Reset the evaluated none flag when we're done evaluating
-            // placeholders
-            if self.placeholders == 0 {
-                let evaluated_none = std::mem::replace(&mut self.evaluated_none, false);
-
-                // If a `None` was evaluated and an error occurred, truncate to
-                // the start of the placeholder evaluation
-                if evaluated_none && result.is_err() {
+            // If a `None` would have caused an error, truncate to the start of
+            // the placeholder evaluation
+            let result = match result {
+                Ok(()) if self.none_would_cause_error => {
                     buffer.truncate(start);
-                    return Ok(());
+                    Ok(())
                 }
-            }
+                result => result,
+            };
 
+            // Each placeholder is evaluated with its own flag; restore the
+            // flag of the enclosing placeholder
+            self.none_would_cause_error = none_would_cause_error;
             result
         }
         .boxed()
@@ -1130,6 +1130,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         // The operand should be a boolean
         let operand = expr.operand();
         let value = self.evaluate_expr(&operand).await?;
+        if self.evaluates_to_none(&value) {
+            return Ok(value);
+        }
+
         let value = self
             .coerce_value(
                 value,
@@ -1148,6 +1152,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
     ) -> Result<Value, Diagnostic> {
         let operand = expr.operand();
         let value = self.evaluate_expr(&operand).await?;
+        if self.evaluates_to_none(&value) {
+            return Ok(value);
+        }
+
         if value.is_none() {
             return Err(unwrapped_none(operand.span()));
         }
@@ -1174,6 +1182,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         }
 
         let value = self.evaluate_expr(&operand).await?;
+        if self.evaluates_to_none(&value) {
+            return Ok(value);
+        }
+
         let ty = value.ty();
 
         // If the type is `Int`, treat it as `Int`
@@ -1213,6 +1225,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Evaluate the left-hand side first
         let left = self.evaluate_expr(&lhs).await?;
+        if self.evaluates_to_none(&left) {
+            return Ok(left);
+        }
+
         if self
             .coerce_value(
                 left,
@@ -1228,6 +1244,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Otherwise, evaluate the right-hand side
         let right = self.evaluate_expr(&rhs).await?;
+        if self.evaluates_to_none(&right) {
+            return Ok(right);
+        }
+
         self.coerce_value(
             right,
             &PrimitiveType::Boolean.into(),
@@ -1245,6 +1265,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Evaluate the left-hand side first
         let left = self.evaluate_expr(&lhs).await?;
+        if self.evaluates_to_none(&left) {
+            return Ok(left);
+        }
+
         if !self
             .coerce_value(
                 left,
@@ -1260,6 +1284,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Otherwise, evaluate the right-hand side
         let right = self.evaluate_expr(&rhs).await?;
+        if self.evaluates_to_none(&right) {
+            return Ok(right);
+        }
+
         self.coerce_value(
             right,
             &PrimitiveType::Boolean.into(),
@@ -1278,6 +1306,14 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
     ) -> Result<Value, Diagnostic> {
         let left = self.evaluate_expr(lhs).await?;
         let right = self.evaluate_expr(rhs).await?;
+
+        if !matches!(
+            op,
+            ComparisonOperator::Equality | ComparisonOperator::Inequality
+        ) && (self.evaluates_to_none(&left) || self.evaluates_to_none(&right))
+        {
+            return Ok(if left.is_none() { left } else { right });
+        }
 
         let (left, right) = match (&left, &right) {
             (
@@ -1482,6 +1518,22 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
             _ => {}
         }
 
+        if self.placeholders > 0 && (left.is_none() || right.is_none()) {
+            if matches!(op, NumericOperator::Division | NumericOperator::Modulo)
+                && match &right {
+                    Value::Primitive(PrimitiveValue::Integer(0)) => true,
+                    // Also matches negative zero
+                    Value::Primitive(PrimitiveValue::Float(v)) => *v == 0.0,
+                    _ => false,
+                }
+            {
+                return Err(division_by_zero(span, rhs.span()));
+            }
+
+            self.none_would_cause_error = true;
+            return Ok(if left.is_none() { left } else { right });
+        }
+
         let float_ty = Type::from(PrimitiveType::Float);
         let (left_ty, right_ty) = (left.ty(), right.ty());
         if left_ty.is_coercible_to(&float_ty) && right_ty.is_coercible_to(&float_ty) {
@@ -1538,6 +1590,22 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 if count <= MAX_PARAMETERS {
                     match f.bind(self.context.version(), types) {
                         Ok(binding) => {
+                            // `select_first` is currently the only WDL
+                            // function that raises an error due to being
+                            // passed `None` values, so it is treated as
+                            // evaluating to `None` in placeholders
+                            if self.placeholders > 0
+                                && target.text() == "select_first"
+                                && arguments.len() == 1
+                                && arguments[0].value.as_array().is_some_and(|array| {
+                                    !array.as_slice().is_empty()
+                                        && array.as_slice().iter().all(Value::is_none)
+                                })
+                            {
+                                self.none_would_cause_error = true;
+                                return Ok(Value::new_none(Type::None));
+                            }
+
                             // Coerce `String` arguments to `Int`, `Float`, or
                             // `Boolean` parameters up front so that an invalid
                             // value reports an error and implementations
@@ -1652,7 +1720,13 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         expr: &IndexExpr<SyntaxNode>,
     ) -> Result<Value, Diagnostic> {
         let (target, index) = expr.operands();
-        match self.evaluate_expr(&target).await? {
+        let target_value = self.evaluate_expr(&target).await?;
+        if self.evaluates_to_none(&target_value) {
+            self.evaluate_expr(&index).await?;
+            return Ok(target_value);
+        }
+
+        match target_value {
             Value::Compound(CompoundValue::Array(array)) => {
                 let index_ty = Type::from(PrimitiveType::Integer);
                 let index_value = self.evaluate_expr(&index).await?;
@@ -1707,6 +1781,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
     ) -> Result<Value, Diagnostic> {
         let (target, name) = expr.operands();
         let target_value = self.evaluate_expr(&target).await?;
+        if self.evaluates_to_none(&target_value) {
+            return Ok(target_value);
+        }
+
         match target_value {
             Value::Compound(CompoundValue::Pair(pair)) => match name.text() {
                 "left" => Ok(pair.left().clone()),
@@ -1765,6 +1843,17 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 }
             }
             value => Err(cannot_access(&value.ty(), target.span())),
+        }
+    }
+
+    /// Treats a `None` operand as evaluating to `None` instead of erroring
+    /// while evaluating a placeholder.
+    fn evaluates_to_none(&mut self, operand: &Value) -> bool {
+        if self.placeholders > 0 && operand.is_none() {
+            self.none_would_cause_error = true;
+            true
+        } else {
+            false
         }
     }
 
@@ -2596,6 +2685,228 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(value.unwrap_string().as_str(), "406 != 1000");
+    }
+
+    #[tokio::test]
+    async fn placeholder_unrelated_error() {
+        let mut env = TestEnv::default();
+        env.insert_name("opt", Value::new_none(Type::None));
+        env.insert_name("sopt", Value::new_none(Type::None));
+        env.insert_name("aopt", Value::new_none(Type::None));
+        env.insert_name(
+            "a",
+            Array::new(
+                ArrayType::new(PrimitiveType::Integer),
+                vec![Value::from(1), Value::from(2), Value::from(3)],
+            )
+            .unwrap(),
+        );
+
+        for version in [V1::Zero, V1::One, V1::Two, V1::Three, V1::Four] {
+            for (source, expected) in [
+                (r#""~{a[10]}""#, "array index 10 is out of range"),
+                (
+                    r#""~{select_first([opt, 5]) + a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{select_first([opt]) + a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{select_first([opt, 5]) / 0}""#,
+                    "attempt to divide by zero",
+                ),
+                (r#""~{opt / 0}""#, "attempt to divide by zero"),
+                (r#""~{opt / 0.0}""#, "attempt to divide by zero"),
+                (r#""~{opt / -0.0}""#, "attempt to divide by zero"),
+                (r#""~{opt % 0}""#, "attempt to divide by zero"),
+                (r#""~{opt % 0.0}""#, "attempt to divide by zero"),
+                (
+                    r#""~{length([opt, 5]) + a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{select_all([opt, 5])[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{length([opt, 5, a[10]])}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{if opt == None then a[10] else 0}""#,
+                    "array index 10 is out of range",
+                ),
+                (r#""~{[opt, 1][5]}""#, "array index 5 is out of range"),
+                (
+                    r#""~{a[opt]}""#,
+                    "type mismatch: expected index to be type `Int`, but found built-in type \
+                     `None`",
+                ),
+                (
+                    r#""~{length(select_first([opt]))}""#,
+                    "type mismatch: argument to function `length` expects type `Object`, type \
+                     `String`, generic type `Array[X]`, or generic type `Map[K, V]`, but found \
+                     built-in type `None`",
+                ),
+                (
+                    r#""~{select_first([])}""#,
+                    "call to function `select_first` failed: array is empty",
+                ),
+                (
+                    r#""~{sopt + ("a" + select_first([]))}""#,
+                    "call to function `select_first` failed: array is empty",
+                ),
+                (
+                    r#""~{select_first([opt, 5]) + select_first([])}""#,
+                    "call to function `select_first` failed: array is empty",
+                ),
+                (r#""~{opt} ~{a[10]}""#, "array index 10 is out of range"),
+                (
+                    r#""~{select_first([opt])} ~{a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (r#""~{aopt[a[10]]}""#, "array index 10 is out of range"),
+                (r#""~{aopt[1 / 0]}""#, "attempt to divide by zero"),
+                (r#""~{"~{opt}x" + 1 / 0}""#, "attempt to divide by zero"),
+                (
+                    r#""~{"~{a[10]}" + select_first([opt])}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{(if defined(select_first([opt])) then "a" else "b") + "~{a[10]}"}""#,
+                    "array index 10 is out of range",
+                ),
+            ] {
+                let diagnostic = match eval_v1_expr(&env, version, source).await {
+                    Ok(_) => panic!("{source} should fail on WDL {version}"),
+                    Err(diagnostic) => diagnostic,
+                };
+                assert_eq!(diagnostic.message(), expected, "{source} on WDL {version}");
+            }
+        }
+
+        let diagnostic = eval_v1_expr(&env, V1::Four, r#""~{opt! + a[10]}""#)
+            .await
+            .expect_err("should fail with array index out of range");
+        assert_eq!(diagnostic.message(), "array index 10 is out of range");
+    }
+
+    #[tokio::test]
+    async fn placeholder_none_would_cause_error() {
+        let mut env = TestEnv::default();
+        env.insert_name("opt", Value::new_none(Type::None));
+        env.insert_name("sopt", Value::new_none(Type::None));
+        env.insert_name("bopt", Value::new_none(Type::None));
+        env.insert_name("aopt", Value::new_none(Type::None));
+        env.insert_name("popt", Value::new_none(Type::None));
+
+        for version in [V1::Zero, V1::One, V1::Two, V1::Three, V1::Four] {
+            for source in [
+                r#""~{select_first([opt])}""#,
+                r#""~{defined(select_first([opt]))}""#,
+                r#""~{select_first([select_first([opt]), 5])}""#,
+                r#""~{select_first([opt]) == None}""#,
+                r#""~{if true then select_first([opt]) else 0}""#,
+                r#""~{sopt + select_first([opt, 5])}""#,
+                r#""~{"~{select_first([opt])}"}""#,
+                r#""~{default="d" select_first([opt])}""#,
+                r#""~{(if defined(select_first([opt])) then "a" else "b") + "~{5}"}""#,
+                r#""~{opt + 5}""#,
+                r#""~{opt - 5}""#,
+                r#""~{opt * 5}""#,
+                r#""~{opt / 5}""#,
+                r#""~{opt % 5}""#,
+                r#""~{5 + opt}""#,
+                r#""~{5 - opt}""#,
+                r#""~{5 * opt}""#,
+                r#""~{5 / opt}""#,
+                r#""~{5 % opt}""#,
+                r#""~{opt < 5}""#,
+                r#""~{opt >= 5}""#,
+                r#""~{5 <= opt}""#,
+                r#""~{-opt}""#,
+                r#""~{!bopt}""#,
+                r#""~{bopt || true}""#,
+                r#""~{bopt && false}""#,
+                r#""~{false || bopt}""#,
+                r#""~{true && bopt}""#,
+                r#""~{aopt[0]}""#,
+                r#""~{popt.left}""#,
+            ] {
+                let value = eval_v1_expr(&env, version, source)
+                    .await
+                    .unwrap_or_else(|_| panic!("{source} should evaluate on WDL {version}"));
+                assert_eq!(
+                    value.unwrap_string().as_str(),
+                    "",
+                    "{source} on WDL {version}"
+                );
+            }
+
+            for (source, expected) in [
+                (r#""~{opt}""#, ""),
+                (r#""x~{opt}y""#, "xy"),
+                (r#""~{defined(opt)}""#, "false"),
+                (r#""~{opt == None}""#, "true"),
+                (r#""~{opt != 5}""#, "true"),
+                (r#""~{true || bopt}""#, "true"),
+                (r#""~{false && bopt}""#, "false"),
+                (r#""~{defined("x" + sopt)}""#, "false"),
+                (r#""~{select_first(["x" + sopt, "d"])}""#, "d"),
+                (r#""~{select_first([opt, 5])}""#, "5"),
+                (r#""~{sep="," select_all([opt, 5])}""#, "5"),
+                (r#""~{select_first([opt])} ~{5}""#, " 5"),
+                (r#""~{defined("~{select_first([opt])}")}""#, "true"),
+                (r#""~{"~{select_first([opt])}" + "bar"}""#, "bar"),
+                (r#""a~{"~{select_first([opt])}b"}c""#, "abc"),
+            ] {
+                let value = eval_v1_expr(&env, version, source)
+                    .await
+                    .unwrap_or_else(|_| panic!("{source} should evaluate on WDL {version}"));
+                assert_eq!(
+                    value.unwrap_string().as_str(),
+                    expected,
+                    "{source} on WDL {version}"
+                );
+            }
+        }
+
+        for version in [V1::Two, V1::Three, V1::Four] {
+            for source in [r#""~{opt ** 5}""#, r#""~{5 ** opt}""#] {
+                let value = eval_v1_expr(&env, version, source)
+                    .await
+                    .unwrap_or_else(|_| panic!("{source} should evaluate on WDL {version}"));
+                assert_eq!(
+                    value.unwrap_string().as_str(),
+                    "",
+                    "{source} on WDL {version}"
+                );
+            }
+        }
+
+        for source in [
+            r#""~{opt!}""#,
+            r#""~{defined(opt!)}""#,
+            r#""~{opt! == None}""#,
+            r#""~{select_first([opt!], 5)}""#,
+        ] {
+            let value = eval_v1_expr(&env, V1::Four, source)
+                .await
+                .unwrap_or_else(|_| panic!("{source} should evaluate"));
+            assert_eq!(value.unwrap_string().as_str(), "", "{source}");
+        }
+
+        let value = eval_v1_expr(&env, V1::Four, r#""x~{opt!}y""#)
+            .await
+            .unwrap();
+        assert_eq!(value.unwrap_string().as_str(), "xy");
+
+        let value = eval_v1_expr(&env, V1::Four, r#""~{"~{"foo" + sopt!}" + "bar"}""#)
+            .await
+            .unwrap();
+        assert_eq!(value.unwrap_string().as_str(), "bar");
     }
 
     #[tokio::test]

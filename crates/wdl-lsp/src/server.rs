@@ -130,6 +130,9 @@ struct ClientSupport {
     /// Whether or not the client supports `textDocument/prepareRename`
     /// requests.
     pub prepare_rename: bool,
+    /// Whether or not the client supports versioned document changes in
+    /// workspace edits.
+    pub document_changes: bool,
 }
 
 impl ClientSupport {
@@ -171,6 +174,12 @@ impl ClientSupport {
                 .as_ref()
                 .and_then(|c| c.rename.as_ref())
                 .and_then(|c| c.prepare_support)
+                .unwrap_or(false),
+            document_changes: capabilities
+                .workspace
+                .as_ref()
+                .and_then(|c| c.workspace_edit.as_ref())
+                .and_then(|c| c.document_changes)
                 .unwrap_or(false),
         }
     }
@@ -579,6 +588,11 @@ enum Notification {
 #[derive(Debug)]
 #[allow(clippy::enum_variant_names, clippy::missing_docs_in_private_items)]
 enum Request {
+    /// `textDocument/codeAction`
+    CodeAction {
+        params: CodeActionParams,
+        tx: RequestResponseSender<Option<CodeActionResponse>>,
+    },
     /// `textDocument/codeLens`
     CodeLens {
         params: CodeLensParams,
@@ -982,6 +996,11 @@ impl<S: 'static> Server<S> {
                     }
                 },
                 Message::Request(request) => match request {
+                    Request::CodeAction { params, tx } => {
+                        let state = state.read().await;
+                        let client_support = client_support.get().expect("should be initialized");
+                        Self::code_action(params, tx, &state, client_support).await
+                    }
                     Request::CodeLens { params, tx } => {
                         let state = state.read().await;
                         Self::code_lens(params, tx, &state).await
@@ -1272,6 +1291,37 @@ fn to_existing_wdl_file_path(uri: &Url) -> Option<PathBuf> {
 }
 
 impl<S: 'static> Server<S> {
+    /// `textDocument/codeAction` request handler.
+    async fn code_action(
+        params: CodeActionParams,
+        tx: RequestResponseSender<Option<CodeActionResponse>>,
+        state: &ServerState<S>,
+        client_support: &ClientSupport,
+    ) {
+        if !state.config.options.lint.enabled
+            || params.context.diagnostics.is_empty()
+            || to_wdl_file_path(&params.text_document.uri).is_none()
+        {
+            let _ = tx.send(Ok(None));
+            return;
+        }
+
+        let result = state
+            .config
+            .analyzer
+            .code_actions(
+                ProgressToken::default(),
+                params.text_document.uri,
+                params.context.diagnostics,
+                &wdl_lint::RULE_MAP,
+                client_support.document_changes,
+            )
+            .await
+            .map_err(|e| ResponseError::new(ErrorCode::INTERNAL_ERROR, e));
+
+        let _ = tx.send(result);
+    }
+
     /// `textDocument/codeLens` request handler.
     async fn code_lens(
         params: CodeLensParams,
@@ -2303,6 +2353,12 @@ impl<S: 'static> LanguageServer for Server<S> {
                     inlay_hint_provider: Some(OneOf::Left(true)),
                     call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
                     folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+                    code_action_provider: Some(CodeActionProviderCapability::Options(
+                        CodeActionOptions {
+                            code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                            ..Default::default()
+                        },
+                    )),
                     code_lens_provider: Some(CodeLensOptions {
                         resolve_provider: Some(false),
                     }),
@@ -2529,6 +2585,14 @@ impl<S: 'static> LanguageServer for Server<S> {
         params: WorkspaceSymbolParams,
     ) -> BoxFuture<'static, Result<Option<WorkspaceSymbolResponse>, Self::Error>> {
         self.request(move |tx| Message::Request(Request::Symbol { params, tx }))
+    }
+
+    fn code_action(
+        &mut self,
+        mut params: CodeActionParams,
+    ) -> BoxFuture<'static, Result<Option<CodeActionResponse>, Self::Error>> {
+        normalize_uri_path(&mut params.text_document.uri);
+        self.request(move |tx| Message::Request(Request::CodeAction { params, tx }))
     }
 
     fn code_lens(
