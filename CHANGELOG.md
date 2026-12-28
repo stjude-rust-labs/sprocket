@@ -27,8 +27,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
-* `sprocket check` and `sprocket lint` now validate every module found in directory sources with
-  the same content rules that dependency resolution applies
+* `sprocket check` and `sprocket lint` now validate every module found in directory sources with the
+  same content rules that dependency resolution applies
   ([#1572](https://github.com/stjude-rust-labs/sprocket/pull/1572)).
 * Fixed `exit_status` being `null` in metrics and the task API when an LSF Apptainer job exited with
   code 129 or higher or a Slurm Apptainer job was ended by a signal, and `0` when an LSF Apptainer
