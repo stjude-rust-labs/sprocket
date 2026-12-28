@@ -1,0 +1,5 @@
+error: invalid module at `bad-license`
+
+Caused by:
+    invalid SPDX license expression: Nope
+                                     ^^^^ unknown term

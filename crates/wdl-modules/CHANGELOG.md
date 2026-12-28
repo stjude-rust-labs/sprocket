@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added `resolver::validate_module_content` to validate a module's content the way a consumer of the
+  module would ([#1572](https://github.com/stjude-rust-labs/sprocket/pull/1572)).
+
 ## 0.5.0 - 2026-12-09
 
 ### Fixed

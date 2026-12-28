@@ -96,7 +96,7 @@ impl ModuleProject {
 
 /// Validates that a manifest-referenced path exists as a regular file and is
 /// included in module content hashing.
-fn validate_regular_file(
+pub(crate) fn validate_regular_file(
     root: &Path,
     relative_path: &Path,
     kind: ProjectFileKind,

@@ -1,0 +1,4 @@
+error: invalid module at `m`
+
+Caused by:
+    reserved filename `module.sig` is only permitted at the module root; found at `sub/module.sig`

@@ -74,6 +74,10 @@ pub use crate::resolver::types::MaterializedFile;
 pub use crate::resolver::types::ResolvedDependency;
 pub use crate::resolver::types::ResolvedModule;
 pub use crate::resolver::types::ResolvedTree;
+#[cfg(feature = "git-resolver")]
+pub use crate::resolver::verify::ModuleContentError;
+#[cfg(feature = "git-resolver")]
+pub use crate::resolver::verify::validate_module_content;
 use crate::symbolic_path::SymbolicPath;
 
 /// Resolves WDL module imports to concrete files on disk.

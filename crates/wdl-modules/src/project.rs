@@ -26,6 +26,8 @@ pub use self::document::ManifestDocumentError;
 pub use self::lockfile::LockedLockfile;
 pub use self::validation::ProjectFileKind;
 pub use self::validation::ProjectValidationError;
+#[cfg(feature = "git-resolver")]
+pub(crate) use self::validation::validate_regular_file;
 use crate::Lockfile;
 use crate::Manifest;
 use crate::lockfile::LockfileError;

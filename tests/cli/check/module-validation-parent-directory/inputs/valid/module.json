@@ -1,0 +1,6 @@
+{
+  "name": "m",
+  "license": "MIT",
+  "entrypoint": "m.wdl",
+  "readme": false
+}
