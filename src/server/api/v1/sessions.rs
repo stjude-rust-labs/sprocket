@@ -19,7 +19,6 @@ use super::SprocketCommand;
 use super::error::Error;
 use super::next_token;
 use crate::system::v1::db;
-use crate::system::v1::exec::svc::run_manager::commands;
 
 /// Query parameters for listing sessions.
 #[derive(Debug, Clone, Serialize, Deserialize, IntoParams, ToSchema)]
@@ -63,12 +62,6 @@ pub struct SessionResponse {
     /// The session data.
     #[serde(flatten)]
     pub session: Session,
-}
-
-impl From<commands::SessionResponse> for SessionResponse {
-    fn from(response: commands::SessionResponse) -> Self {
-        response.session.into()
-    }
 }
 
 impl From<db::Session> for SessionResponse {
@@ -194,9 +187,7 @@ mod tests {
     #[test]
     fn session_response_conversion_preserves_fields() {
         let db_session = db_session();
-        let response = SessionResponse::from(commands::SessionResponse {
-            session: db_session.clone(),
-        });
+        let response = SessionResponse::from(db_session.clone());
 
         assert_eq!(response.session.uuid, db_session.uuid);
         assert_eq!(response.session.subcommand, db_session.subcommand);
