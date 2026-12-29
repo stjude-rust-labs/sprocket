@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use maud::Markup;
+use maud::Html;
 use maud::html;
 use wdl_ast::AstToken;
 use wdl_ast::Documented;
@@ -122,7 +122,7 @@ impl Struct {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> (Markup, PageSections) {
+    ) -> (Html, PageSections) {
         let name = self.definition.name();
         let name = name.text();
 

@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use maud::Markup;
-use maud::PreEscaped;
+use maud::Html;
 use maud::html;
 use wdl_ast::AstNode;
 use wdl_ast::AstToken;
@@ -112,7 +111,7 @@ impl Parameter {
     ///
     /// If `summarize` is `false`, the full expression is rendered in a code
     /// block with WDL syntax highlighting.
-    pub fn render_expr(&self, summarize: bool) -> Markup {
+    pub fn render_expr(&self, summarize: bool) -> Html {
         let expr = self
             .decl
             .expr()
@@ -194,7 +193,7 @@ impl Parameter {
     /// This renders the authored documentation body (`help`, `external_help`,
     /// and `warning`) followed by all other metadata key-value pairs except for
     /// `description` and `group`.
-    pub fn render_remaining_meta(&self, assets: &Path) -> Option<Markup> {
+    pub fn render_remaining_meta(&self, assets: &Path) -> Option<Html> {
         let authored = self.meta().render_authored_body(assets);
         let remaining = self.meta().render_remaining(&[DESCRIPTION_KEY, "group"]);
 
@@ -217,7 +216,7 @@ impl Parameter {
     /// The parameter type is rendered through `links` so that references to
     /// uniquely generated struct and enum pages become anchors relative to
     /// `page_dir`.
-    pub fn render(&self, assets: &Path, links: &PageLinkIndex, page_dir: &Path) -> Markup {
+    pub fn render(&self, assets: &Path, links: &PageLinkIndex, page_dir: &Path) -> Html {
         let show_expr = self.required() != Some(true);
         html! {
             div class="main__grid-row" x-data=(
@@ -280,7 +279,7 @@ pub(crate) fn render_non_required_parameters_table<'a, I>(
     assets: &Path,
     links: &PageLinkIndex,
     page_dir: &Path,
-) -> Markup
+) -> Html
 where
     I: Iterator<Item = &'a Parameter>,
 {
@@ -310,7 +309,7 @@ where
                 div class="main__grid-header-cell" { (third_col) }
                 div class="main__grid-header-cell" { "Description" }
                 div class="main__grid-header-separator" {}
-                (PreEscaped(rows))
+                (Html::from_already_escaped(rows))
             }
         }
     }

@@ -11,9 +11,8 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use maud::Markup;
-use maud::PreEscaped;
-use maud::Render;
+use maud::Html;
+use maud::ToHtml;
 use maud::html;
 use wdl_ast::AstToken;
 use wdl_ast::SupportedVersion;
@@ -68,12 +67,12 @@ impl Document {
     }
 
     /// Render the version of the document as a badge.
-    pub fn render_version(&self) -> Markup {
+    pub fn render_version(&self) -> Html {
         self.version.render()
     }
 
     /// Get the preamble comments of the document as HTML if there are any.
-    pub fn render_preamble(&self) -> Option<Markup> {
+    pub fn render_preamble(&self) -> Option<Html> {
         let keyword = self.version_statement.keyword();
         let preamble_comments =
             wdl_ast::doc_comments::<SyntaxNode>(keyword.inner().preceding_trivia(), true);
@@ -81,13 +80,13 @@ impl Document {
 
         Some(html! {
             div class="markdown-body" {
-                (Markdown(&preamble).render())
+                (Markdown(&preamble).to_html())
             }
         })
     }
 
     /// Render the document as HTML.
-    pub fn render(&self) -> (Markup, PageSections) {
+    pub fn render(&self) -> (Html, PageSections) {
         let rows = self.local_pages.iter().map(|page| {
             html! {
                 div class="main__grid-row" x-data="{ description_expanded: false }" data-pagefind-ignore="all" {
@@ -179,7 +178,7 @@ impl Document {
                             div class="main__grid-header-cell" { "Type" }
                             div class="main__grid-header-cell" { "Description" }
                             div class="main__grid-header-separator" {}
-                            (PreEscaped(rows))
+                            (Html::from_already_escaped(rows))
                         }
                     }
                 }
