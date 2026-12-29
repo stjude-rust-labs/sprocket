@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::fs::File;
@@ -36,6 +37,7 @@ use tracing::warn;
 use tracing_indicatif::span_ext::IndicatifSpanExt as _;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::layer;
+use url::Url;
 use wdl::analysis::Document;
 use wdl::ast::AstNode as _;
 use wdl::ast::Severity;
@@ -74,7 +76,9 @@ use crate::inputs::Invocation;
 use crate::lock::file::LockFile;
 use crate::log_output;
 use crate::system::v1::db::Database;
+use crate::system::v1::db::RunBackend;
 use crate::system::v1::db::SprocketCommand;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::exec::HeartbeatGuard;
 use crate::system::v1::exec::RunContext;
 use crate::system::v1::exec::Target;
@@ -89,6 +93,8 @@ use crate::system::v1::fs::FileSystemLock;
 use crate::system::v1::fs::IndexPath;
 use crate::system::v1::fs::OutputDirectory;
 use crate::system::v1::fs::RunDirectory;
+
+mod help;
 
 /// The delay in showing the progress bar.
 ///
@@ -114,14 +120,14 @@ pub enum LockTarget {
 
 /// Arguments to the `run` subcommand.
 #[derive(Parser, Debug)]
-#[clap(disable_version_flag = true)]
+#[clap(disable_version_flag = true, disable_help_flag = true)]
 pub struct Args {
     /// The WDL source file to run.
     ///
     /// The source file may be specified by either a local file path, a URL, or
     /// a WDL module directory containing a `module.json`.
-    #[clap(value_name = "SOURCE")]
-    pub source: Source,
+    #[clap(value_name = "SOURCE", required_unless_present = "help")]
+    pub source: Option<Source>,
 
     /// The inputs for the task or workflow.
     ///
@@ -210,6 +216,10 @@ pub struct Args {
     #[clap(long, env, value_name = "REGION")]
     pub aws_default_region: Option<String>,
 
+    /// The AWS endpoint URL; overrides configuration.
+    #[clap(long, value_name = "URL")]
+    pub aws_endpoint_url: Option<Url>,
+
     /// The Google Cloud Storage HMAC access key to use; overrides
     /// configuration.
     #[clap(long, env, value_name = "KEY", requires = "google_hmac_secret")]
@@ -251,6 +261,18 @@ pub struct Args {
     // See `show_task_stderr` for why an explicit `display_order` is set.
     #[clap(long, value_name = "SUFFIX", display_order = 101)]
     pub suffix: Option<String>,
+
+    /// Print help information.
+    // See `show_task_stderr` for why an explicit `display_order` is set.
+    #[arg(
+        short = 'h',
+        long = "help",
+        action = clap::ArgAction::SetTrue,
+        help = "Print help",
+        long_help = "Print help (see a summary with '-h')",
+        display_order = 102
+    )]
+    pub help: bool,
 }
 
 impl Args {
@@ -271,6 +293,11 @@ impl Args {
         // Apply the AWS default region to the engine config
         if let Some(region) = &self.aws_default_region {
             config.storage.s3.region = Some(region.clone());
+        }
+
+        // Apply the S3 endpoint URL to the engine config
+        if let Some(endpoint) = &self.aws_endpoint_url {
+            config.storage.s3.endpoint = Some(endpoint.clone());
         }
 
         // Apply the AWS auth to the engine config
@@ -725,6 +752,11 @@ async fn progress(
                             state.canceled += 1;
                             Some(id)
                         }
+                        CrankshaftEvent::TaskResourceUsage { .. } => {
+                            // Utilization is recorded by the metrics
+                            // collector, not displayed in the progress bar.
+                            continue;
+                        }
                         CrankshaftEvent::TaskStderr { id, message } if show_stderr => {
                             let Some(task) = state.tasks.get_mut(&id) else {
                                 continue;
@@ -736,7 +768,6 @@ async fn progress(
 
                             continue
                         }
-                        CrankshaftEvent::TaskResourceUsage { .. } |
                         CrankshaftEvent::TaskContainerCreated { .. }
                         | CrankshaftEvent::TaskContainerExited { .. }
                         | CrankshaftEvent::TaskStdout { .. }
@@ -783,6 +814,10 @@ async fn progress(
                             // The failed attempt is finished; the retry is
                             // announced separately and re-enters preparation.
                             state.depart(&Arc::new(prior_name));
+                        }
+                        EngineEvent::TaskDiskUsage { .. } => {
+                            // Disk usage is recorded by the metrics
+                            // collector, not displayed in the progress bar.
                         }
                         EngineEvent::ReusedCachedExecutionResult { name, .. } => {
                             state.depart(&Arc::new(name));
@@ -885,15 +920,22 @@ pub fn inputs_to_json(target: &str, inputs: &Inputs) -> Result<String> {
 
 /// The main function for the `run` subcommand.
 pub async fn run(
-    args: Args,
+    mut args: Args,
     mut config: Config,
     output: CommandOutput,
     handle: FileReloadHandle,
     filter_handle: FilterReloadHandle,
 ) -> CommandResult<()> {
-    let source = match args.source {
-        Source::Directory(ref dir) => crate::analysis::resolve_module_entrypoint(dir)?,
-        ref other => other.clone(),
+    if args.help {
+        return help::display_help(&args, &config, output).await;
+    }
+
+    let source = match args.source.as_ref() {
+        Some(Source::Directory(dir)) => crate::analysis::resolve_module_entrypoint(dir)?,
+        Some(other) => other.clone(),
+        // The source is required by Clap unless `--help` is given, which is
+        // handled above.
+        None => unreachable!("the source is required unless `--help` is given"),
     };
     assert!(source.is_singular());
 
@@ -926,8 +968,29 @@ pub async fn run(
     };
 
     if let Some(output_dir) = &args.output_dir {
-        config.run.output_dir.clone_from(output_dir);
+        config.run.engine.output_dir.clone_from(output_dir);
     }
+
+    // Respect the AWS SDK environment variables for endpoint
+    // Order of precedence is: CLI option, AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL
+    args.aws_endpoint_url = args.aws_endpoint_url.take().or(
+        if !env::var("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")
+            .map(|v| v == "true")
+            .unwrap_or(false)
+        {
+            env::var("AWS_ENDPOINT_URL_S3")
+                .ok()
+                .or_else(|| env::var("AWS_ENDPOINT_URL").ok())
+                .map(|s| {
+                    s.parse()
+                        .with_context(|| format!("invalid endpoint URL `{s}`"))
+                })
+                .transpose()?
+        } else {
+            None
+        },
+    );
+
     args.apply_engine_config(&mut config.run.engine);
 
     // Bring a stale or missing module lockfile up to date before executing so
@@ -1041,6 +1104,15 @@ pub async fn run(
 
     let uses_docker = uses_docker_backend(&config.run.engine);
     let cancellation = CancellationContext::new(config.run.engine.failure_mode);
+    // Capture the backend before the engine configuration is moved into
+    // execution; used for the run's metrics summary.
+    let backend = config
+        .run
+        .engine
+        .backend()
+        .ok()
+        .map(|b| RunBackend::new(&config.run.engine.backend, &b));
+
     let engine = Engine::new(config.run.engine)
         .await
         .context("failed to create WDL evaluation engine")?;
@@ -1088,6 +1160,9 @@ pub async fn run(
         events
             .subscribe_engine()
             .expect("should have engine events"),
+        events
+            .subscribe_transfer()
+            .expect("should have transfer events"),
     ));
 
     // Since CLI pre-resolves paths via `into_resolved_json()`, the `base_dir`
@@ -1169,6 +1244,8 @@ pub async fn run(
                         &ctx.run_generated_name,
                         status,
                         ctx.started_at,
+                        backend.clone(),
+                        collector.transfer_totals(),
                     );
                     let response = collector.into_response(summary);
                     let metrics_file = run_dir.root().join("metrics.json");
@@ -1299,18 +1376,16 @@ async fn setup_run_context(
     inputs: &Inputs,
 ) -> Result<(RunContext, RunDirectory, Arc<dyn Database>, HeartbeatGuard)> {
     // Set up output directory structure
-    let output_dir = OutputDirectory::new(config.run.output_dir.clone());
+    let output_dir = OutputDirectory::new(config.run.engine.output_dir.clone());
 
     // Acquire an exclusive lock on the output directory to serialize setup
     // operations across concurrent processes (e.g., database creation,
     // directory structure initialization, and symlink management).
     //
-    // NOTE: this lock covers setup only. Post-setup operations on shared
-    // state (e.g., index symlink creation in `set_run_success`) are not
-    // covered—concurrent processes indexing on the same name can still
-    // race on symlinks. This is acceptable because each parallel test
-    // uses a unique target name.
+    // NOTE: this lock covers setup only. Creating index entries after a run
+    // succeeds takes a separate lock so that new runs do not wait for it.
     let _lock = FileSystemLock::acquire(output_dir.root())
+        .await
         .context("failed to acquire lock on output directory")?;
 
     // Create the run directory
@@ -1356,7 +1431,7 @@ async fn setup_run_context(
         .relative_path()
         .to_str()
         .context("run directory path is not valid UTF-8")?;
-    db.update_run_directory(run_id, run_dir_str)
+    retry_on_lock(|| db.update_run_directory(run_id, run_dir_str))
         .await
         .context("failed to update run directory")?;
 

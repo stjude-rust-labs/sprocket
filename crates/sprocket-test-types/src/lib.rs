@@ -77,14 +77,13 @@ pub struct DocumentTests {
 
 impl DocumentTests {
     /// Attempt to parse a [`DocumentTests`] from a YAML source string.
-    pub fn parse(source: &str) -> Result<(Self, Diagnostics), Diagnostics> {
+    pub fn parse(source: &str, diagnostics: &mut Diagnostics) -> Option<Self> {
         #[derive(Debug, Deserialize)]
         #[serde(transparent)]
         struct RawDocumentTests {
             pub targets: IndexMap<Spanned<String>, Vec<Spanned<RawTestDefinition>>>,
         }
 
-        let mut diagnostics = Diagnostics::default();
         let raw: RawDocumentTests = match serde_saphyr::from_str(source) {
             Ok(map) => map,
             Err(_e) => {
@@ -94,7 +93,7 @@ impl DocumentTests {
                     "expected test document to be a YAML mapping from target names to test \
                      definitions",
                 ));
-                return Err(diagnostics);
+                return None;
             }
         };
 
@@ -112,33 +111,26 @@ impl DocumentTests {
                     .name
                     .as_ref()
                     .map(|name| name.value.clone());
-                match TestDefinition::parse(definition_val) {
-                    Ok(test_definition) => {
-                        // SAFETY: The parse would fail if no name was provided
-                        let name_span = name_span.unwrap();
-                        if definition_names.insert(name_span.clone()) {
-                            parsed_definitions.push(test_definition);
-                        } else {
-                            diagnostics.add(duplicate_test_definition(
-                                definition_names
-                                    .get(&name_span)
-                                    .expect("just verified it exists"),
-                                &name_span,
-                            ));
-                        }
+                if let Some(test_definition) = TestDefinition::parse(definition_val, diagnostics) {
+                    // SAFETY: The parse would fail if no name was provided
+                    let name_span = name_span.unwrap();
+                    if definition_names.insert(name_span.clone()) {
+                        parsed_definitions.push(test_definition);
+                    } else {
+                        diagnostics.add(duplicate_test_definition(
+                            definition_names
+                                .get(&name_span)
+                                .expect("just verified it exists"),
+                            &name_span,
+                        ));
                     }
-                    Err(e) => diagnostics.extend(e),
                 }
             }
 
             document_tests.targets.insert(target, parsed_definitions);
         }
 
-        if diagnostics.has_errors() {
-            Err(diagnostics)
-        } else {
-            Ok((document_tests, diagnostics))
-        }
+        Some(document_tests)
     }
 
     /// Validate the test definition against the associated WDL document.
@@ -181,6 +173,7 @@ impl DocumentTests {
 #[derive(Clone, Debug, JsonSchema)]
 pub struct TestDefinition {
     /// Name for the test.
+    #[schemars(length(min = 1), pattern("^[A-Za-z0-9_-]+$"))]
     pub name: Spanned<String>,
     /// Any tags associated with the test.
     #[schemars(default)]
@@ -209,9 +202,7 @@ spanned_fields! {
 impl TestDefinition {
     /// Attempt to parse a [`TestDefinition`] within the given callable
     /// `target`.
-    fn parse(raw: Spanned<RawTestDefinition>) -> Result<Self, Diagnostics> {
-        let mut diagnostics = Diagnostics::default();
-
+    fn parse(raw: Spanned<RawTestDefinition>, diagnostics: &mut Diagnostics) -> Option<Self> {
         let parsed_name = match raw.0.value.name {
             Some(raw_name) => {
                 let Value::String(name) = raw_name.value.0.value else {
@@ -219,8 +210,23 @@ impl TestDefinition {
                         Diagnostic::error("`name` must be a string")
                             .with_highlight(convert_yaml_span(raw_name.value.0.defined.span())),
                     );
-                    return Err(diagnostics);
+                    return None;
                 };
+                if name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    diagnostics.add(
+                        Diagnostic::error("invalid test name")
+                            .with_highlight(convert_yaml_span(raw_name.value.0.defined.span()))
+                            .with_help(
+                                "test names must be nonempty and contain only ASCII letters, \
+                                 digits, '-' or '_'",
+                            ),
+                    );
+                    return None;
+                }
                 Some(Spanned(serde_saphyr::Spanned {
                     value: name,
                     defined: raw_name.value.0.defined,
@@ -250,18 +256,12 @@ impl TestDefinition {
             },
             None => InputMatrix::default(),
         };
-        let parsed_assertions = {
-            match raw.0.value.assertions {
-                Some(assertions) => match Assertions::parse(assertions.value) {
-                    Ok(assertions) => assertions,
-                    Err(d) => {
-                        diagnostics.extend(d);
-                        Assertions::default()
-                    }
-                },
-                _ => Assertions::default(),
-            }
-        };
+        let parsed_assertions = raw
+            .0
+            .value
+            .assertions
+            .map(|assertions| Assertions::parse(assertions.value, diagnostics))
+            .unwrap_or_default();
 
         for (unknown, _) in raw.0.value.unknown_fields {
             diagnostics.add(unknown_field(unknown.0.defined.span(), &unknown.0.value));
@@ -272,19 +272,15 @@ impl TestDefinition {
                 Diagnostic::error("missing required field `name`")
                     .with_highlight(convert_yaml_span(raw.0.defined.span())),
             );
-            return Err(diagnostics);
+            return None;
         };
 
-        if diagnostics.is_empty() {
-            Ok(Self {
-                name,
-                tags: parsed_tags,
-                inputs: parsed_inputs,
-                assertions: parsed_assertions,
-            })
-        } else {
-            Err(diagnostics)
-        }
+        Some(Self {
+            name,
+            tags: parsed_tags,
+            inputs: parsed_inputs,
+            assertions: parsed_assertions,
+        })
     }
 }
 
@@ -345,6 +341,88 @@ mod tests {
         assert!(
             !failed,
             "the generated schema does not match the current `TestDefinition` spec!"
+        );
+    }
+
+    #[test]
+    fn test_name_validation_matches_schema() {
+        let schema = serde_json::to_value(schema_for!(DocumentTests)).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        for (names, valid) in [
+            (
+                vec![
+                    "abc",
+                    "ABC_123-x",
+                    "_",
+                    "-",
+                    "123",
+                    "Foo",
+                    "foo",
+                    "CON",
+                    "NUL",
+                ],
+                true,
+            ),
+            (
+                vec![
+                    "",
+                    ".",
+                    "..",
+                    "/tmp/x",
+                    "../x",
+                    "a/b",
+                    "a\\b",
+                    "C:\\x",
+                    "two words",
+                    " ",
+                    "a\t",
+                    "a\n",
+                    "a\r",
+                    "a\r\n",
+                    "a\u{2028}",
+                    "a\u{2029}",
+                    "é",
+                    "测试",
+                ],
+                false,
+            ),
+        ] {
+            for name in names {
+                let source = format!(
+                    "main:\n  - name: {}\n",
+                    serde_json::to_string(name).unwrap()
+                );
+                let mut diagnostics = Diagnostics::default();
+                let parsed = DocumentTests::parse(&source, &mut diagnostics).unwrap();
+                assert_eq!(!diagnostics.has_errors(), valid, "parser: {name:?}");
+                let config = serde_json::json!({"main": [{"name": name}]});
+                assert_eq!(validator.is_valid(&config), valid, "schema: {name:?}");
+                let definitions = parsed.targets.values().next().unwrap();
+                if valid {
+                    assert!(diagnostics.is_empty());
+                    assert_eq!(definitions.len(), 1);
+                    assert_eq!(definitions[0].name.0.value, name);
+                } else {
+                    assert!(definitions.is_empty(), "{name:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_test_name_is_excluded_with_diagnostic() {
+        let source = "main:\n  - name: valid\n  - name: \"../escape\"\n";
+        let mut diagnostics = Diagnostics::default();
+        let parsed = DocumentTests::parse(source, &mut diagnostics).unwrap();
+        let definitions = parsed.targets.values().next().unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].name.0.value, "valid");
+        assert!(diagnostics.has_errors());
+        let diagnostic = diagnostics.iter().next().unwrap();
+        assert!(diagnostic.severity().is_error());
+        assert_eq!(
+            diagnostic.labels().next().unwrap().span(),
+            Span::new(source.find("\"../escape\"").unwrap(), "\"../escape\"".len()),
         );
     }
 }

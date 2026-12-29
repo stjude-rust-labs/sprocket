@@ -1,5 +1,6 @@
 //! Implementation of the configuration module.
 
+use std::borrow::Cow;
 use std::env;
 use std::fmt;
 use std::path::Path;
@@ -32,9 +33,6 @@ use url::Url;
 use wdl::ast::SupportedVersion;
 use wdl::diagnostics::Mode;
 use wdl::engine::Config as EngineConfig;
-use wdl::engine::config::BackendConfig;
-use wdl::engine::config::LsfApptainerBackendConfig;
-use wdl::engine::config::SlurmApptainerBackendConfig;
 use wdl::format::Config as FormatConfig;
 use wdl_modules::resolver::ModulesConfig;
 
@@ -58,14 +56,6 @@ fn sentinel_database_filename() -> &'static str {
     "default"
 }
 
-/// Default output directory.
-pub const DEFAULT_OUTPUT_DIRECTORY: &str = "./out";
-
-/// Default output directory.
-fn default_output_directory() -> &'static str {
-    DEFAULT_OUTPUT_DIRECTORY
-}
-
 /// The name of the Sprocket configuration file.
 pub(crate) const CONFIG_FILENAME: &str = "sprocket.toml";
 
@@ -79,8 +69,10 @@ pub(crate) const CONFIG_FILENAME: &str = "sprocket.toml";
 ///
 /// Otherwise, on macOS this is `$HOME/.config/sprocket/`, on Linux it follows
 /// `$XDG_CONFIG_HOME` (typically `~/.config/sprocket/`), on Windows it lands
-/// in `%APPDATA%/sprocket/`. Returns `None` when the underlying base
-/// directory cannot be determined (no `$HOME`, etc.).
+/// in `%APPDATA%/sprocket/`.
+///
+/// Returns `None` when the underlying base directory cannot be determined (no
+/// `$HOME`, etc.).
 pub fn config_root() -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("SPROCKET_CONFIG_ROOT") {
         return Some(PathBuf::from(root));
@@ -90,6 +82,26 @@ pub fn config_root() -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     let base = dirs::config_dir();
     base.map(|d| d.join("sprocket"))
+}
+
+/// Returns the user-level Sprocket cache directory.
+///
+/// The `SPROCKET_CACHE_ROOT` environment variable, when set, overrides the
+/// platform-specific default (this is primarily used to isolate cache
+/// during testing).
+///
+/// Otherwise, on macOS this is `$HOME/Library/Caches/sprocket`, on Linux it
+/// follows `$XDG_CACHE_HOME` (typically `~/.cache/sprocket/`), on Windows it
+/// lands in `%LOCALAPPDATA%/sprocket/`.
+///
+/// Returns `None` when the underlying base directory cannot be determined (no
+/// `$HOME`, etc.).
+pub fn cache_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("SPROCKET_CACHE_ROOT") {
+        return Some(PathBuf::from(root));
+    }
+
+    dirs::cache_dir().map(|p| p.join("sprocket"))
 }
 
 /// The capacity for the events channels.
@@ -463,13 +475,6 @@ pub struct RunConfig {
     #[schemars(default, flatten)]
     pub engine: EngineConfig,
 
-    /// The output directory (default: `./out`).
-    ///
-    /// Individual runs are stored at `<output_dir>/runs/<target>/<timestamp>/`.
-    #[toml(default = PathBuf::from(default_output_directory()))]
-    #[schemars(default = "default_output_directory")]
-    pub output_dir: PathBuf,
-
     /// The capacity of the events channel used to display progress statistics.
     ///
     /// If the number of progress events being generated outpaces Sprocket's
@@ -491,7 +496,6 @@ impl Default for RunConfig {
     fn default() -> Self {
         Self {
             engine: EngineConfig::default(),
-            output_dir: default_output_directory().into(),
             events_capacity: default_events_channel_capacity(),
         }
     }
@@ -679,10 +683,6 @@ pub struct ServerConfig {
     #[toml(default, style = Header)]
     #[schemars(default)]
     pub database: DatabaseConfig,
-    /// Directory for workflow outputs.
-    #[toml(default = PathBuf::from(default_output_directory()))]
-    #[schemars(default = "default_output_directory")]
-    pub output_dir: PathBuf,
     /// Allowed file paths for file-based workflows.
     #[toml(default)]
     #[schemars(default)]
@@ -705,6 +705,10 @@ pub struct ServerConfig {
     #[toml(default = default_orphan_timeout_minutes())]
     #[schemars(default = "default_orphan_timeout_minutes")]
     pub orphan_timeout_minutes: u64,
+    /// Minutes to wait, after a shutdown signal, for running tasks to finish
+    /// before canceling them. Unset waits until a second signal. Has no effect
+    /// in fast failure mode.
+    pub shutdown_timeout_minutes: Option<u64>,
 }
 
 impl Default for ServerConfig {
@@ -714,12 +718,12 @@ impl Default for ServerConfig {
             port: default_port(),
             allowed_origins: Vec::new(),
             database: DatabaseConfig::default(),
-            output_dir: DEFAULT_OUTPUT_DIRECTORY.into(),
             allowed_file_paths: Vec::new(),
             allowed_urls: Vec::new(),
             max_concurrent_runs: Default::default(),
             engine: EngineConfig::default(),
             orphan_timeout_minutes: default_orphan_timeout_minutes(),
+            shutdown_timeout_minutes: None,
         }
     }
 }
@@ -740,7 +744,7 @@ impl ServerConfig {
     /// The duration a session may go without a heartbeat before the runs it
     /// owns are considered orphaned.
     pub fn orphan_timeout(&self) -> Duration {
-        Duration::from_secs(self.orphan_timeout_minutes * 60)
+        Duration::from_mins(self.orphan_timeout_minutes)
     }
 
     /// Validates and normalizes the server configuration.
@@ -774,6 +778,11 @@ impl ServerConfig {
         // Validate the orphan timeout is at least a minute
         if self.orphan_timeout_minutes == 0 {
             bail!("`orphan_timeout_minutes` must be at least 1");
+        }
+
+        // Validate the shutdown timeout is at least a minute, if set
+        if self.shutdown_timeout_minutes == Some(0) {
+            bail!("`shutdown_timeout_minutes` must be at least 1");
         }
 
         // Canonicalize file paths
@@ -858,6 +867,8 @@ pub struct TestConfig {
     /// Whether to enable arbitrary code execution for custom test assertions.
     ///
     /// **Warning:** this may run arbitrary user code on the host machine!
+    #[toml(default)]
+    #[schemars(default)]
     pub enable_custom_assertions: bool,
 }
 
@@ -1352,68 +1363,29 @@ impl Config {
             bail!("`events_capacity` must be at least 1")
         }
 
-        // Shell-expand certain paths
-        fn expand(path: &Path) -> Result<PathBuf> {
+        // Perform shell expansion for the given path.
+        fn expand(path: &mut PathBuf) -> Result<()> {
             match shellexpand::path::full(path) {
-                Ok(expanded) => Ok(PathBuf::from(expanded)),
+                Ok(Cow::Borrowed(_)) => Ok(()),
+                Ok(Cow::Owned(expanded)) => {
+                    *path = expanded;
+                    Ok(())
+                }
                 Err(e) => {
                     bail!(
-                        "failed to expand `{}` in path `{}`: {}",
-                        e.var_name.to_string_lossy(),
-                        path.display(),
-                        e.cause
+                        "failed to expand `{var}` in path `{path}`: {cause}",
+                        var = e.var_name.display(),
+                        path = path.display(),
+                        cause = e.cause
                     );
                 }
             }
         }
 
-        // Expands the paths in the given engine configuration.
-        fn expand_paths(config: &mut EngineConfig) -> Result<()> {
-            // Expand the call cache directory
-            if !config.task.using_system_cache_dir() {
-                config.task.cache_dir = config
-                    .task
-                    .cache_dir()
-                    .and_then(|p| expand(&p).map(|p| p.to_string_lossy().to_string()))?;
-            }
-
-            // Expand the download cache directory
-            if !config.http.using_system_cache_dir() {
-                config.http.cache_dir = config
-                    .http
-                    .cache_dir()
-                    .and_then(|p| expand(&p).map(|p| p.to_string_lossy().to_string()))?;
-            }
-
-            // Expand the apptainer image cache directory
-            for backend in config.backends.values_mut() {
-                match backend {
-                    BackendConfig::LsfApptainer {
-                        config: LsfApptainerBackendConfig { apptainer, .. },
-                    }
-                    | BackendConfig::SlurmApptainer {
-                        config: SlurmApptainerBackendConfig { apptainer, .. },
-                    } if !apptainer.using_system_image_cache_dir() => {
-                        apptainer.image_cache_dir = apptainer
-                            .image_cache_dir()
-                            .and_then(|p| expand(&p).map(|p| p.to_string_lossy().to_string()))?;
-                    }
-                    _ => {}
-                }
-            }
-
-            Ok(())
-        }
-
         // Expand paths in the configuration for both the `run` and `server`
         // sections
-        self.run.output_dir = expand(&self.run.output_dir)?;
-        self.server.output_dir = expand(&self.server.output_dir)?;
-
-        // Expand the paths in the engine configuration for both `run` and
-        // `server`
-        expand_paths(&mut self.run.engine)?;
-        expand_paths(&mut self.server.engine)?;
+        self.run.engine.for_each_path_mut(expand)?;
+        self.server.engine.for_each_path_mut(expand)?;
 
         // Validate inner configs
         self.server.validate()?;
@@ -1435,6 +1407,7 @@ mod tests {
 
     use schemars::schema_for;
     use toml_spanner::ValueMut;
+    use wdl::engine::config::BackendConfig;
     use wdl::engine::config::BuiltConfig;
 
     use super::*;
@@ -1645,6 +1618,21 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "failed to canonicalize path in `allowed_file_paths`: `does-not-exist`"
+        );
+    }
+
+    #[test]
+    fn zero_shutdown_timeout_is_rejected() {
+        let mut config = ServerConfig {
+            shutdown_timeout_minutes: Some(0),
+            ..Default::default()
+        };
+        let Err(error) = config.validate() else {
+            panic!("a zero shutdown timeout should error");
+        };
+        assert_eq!(
+            error.to_string(),
+            "`shutdown_timeout_minutes` must be at least 1"
         );
     }
 

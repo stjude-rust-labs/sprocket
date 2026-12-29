@@ -16,6 +16,7 @@ use self::runs::*;
 use self::sessions::*;
 use self::tasks::*;
 use super::AppState;
+use crate::system::v1::db::Cursor;
 use crate::system::v1::exec::svc::run_manager::RunManagerCmd;
 
 pub mod error;
@@ -28,6 +29,7 @@ pub mod tasks;
 
 // Re-export enum types for OpenAPI schema.
 pub use crate::system::v1::db::LogSource;
+pub use crate::system::v1::db::RunBackend;
 pub use crate::system::v1::db::RunStatus;
 pub use crate::system::v1::db::SprocketCommand;
 pub use crate::system::v1::db::TaskStatus;
@@ -66,6 +68,7 @@ pub use crate::system::v1::db::TaskStatus;
         ListTasksResponse,
         LogSource,
         Run,
+        RunBackend,
         RunMetricsResponse,
         RunMetrics,
         RunMetricsTotals,
@@ -74,6 +77,7 @@ pub use crate::system::v1::db::TaskStatus;
         RunStatus,
         RunTaskCountsResponse,
         ServerFailureMode,
+        ServerState,
         ServerInfoResponse,
         Session,
         SessionResponse,
@@ -82,6 +86,7 @@ pub use crate::system::v1::db::TaskStatus;
         SubmitRunRequest,
         Task,
         TaskAttemptMetrics,
+        TransferTotals,
         TaskLog,
         TaskStatus,
     )),
@@ -175,14 +180,12 @@ const DEFAULT_PAGE_LIMIT: i64 = 100;
 const MAX_PAGE_LIMIT: i64 = 1000;
 
 /// Validated pagination parameters.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Pagination {
     /// Number of records to return.
     pub(super) limit: i64,
-    /// Number of records to skip.
-    pub(super) offset: i64,
-    /// Offset for the next page.
-    next_offset: i64,
+    /// The cursor to start after, if any.
+    pub(super) after: Option<Cursor>,
 }
 
 impl Pagination {
@@ -195,71 +198,52 @@ impl Pagination {
             )));
         }
 
-        let offset = match next_token {
-            Some(token) => token
-                .parse::<i64>()
-                .map_err(|_| Error::BadRequest(format!("invalid `next_token`: `{token}`")))?,
-            None => 0,
-        };
-        if offset < 0 {
-            return Err(Error::BadRequest(
-                "`next_token` must be non-negative".to_string(),
-            ));
-        }
+        let after = next_token
+            .map(|token| {
+                Cursor::decode(token)
+                    .ok_or_else(|| Error::BadRequest(format!("invalid `next_token`: `{token}`")))
+            })
+            .transpose()?;
 
-        let next_offset = offset
-            .checked_add(limit)
-            .ok_or_else(|| Error::BadRequest("`next_token` is too large".to_string()))?;
-
-        Ok(Self {
-            limit,
-            offset,
-            next_offset,
-        })
+        Ok(Self { limit, after })
     }
+}
 
-    /// Returns a token when another page is available.
-    pub(super) fn next_token(self, total: i64) -> Option<String> {
-        (self.next_offset < total).then(|| self.next_offset.to_string())
-    }
+/// Returns the `next_token` for a page's next cursor.
+pub(super) fn next_token(next: Option<&Cursor>) -> Option<String> {
+    next.map(Cursor::encode)
 }
 
 #[cfg(test)]
 mod tests {
+    use uuid::Uuid;
+
     use super::*;
     use crate::system::v1::exec::svc::run_manager::commands;
 
     #[tokio::test]
     async fn send_command_returns_manager_response() {
+        let id = Uuid::new_v4();
         let (manager_tx, mut manager_rx) = mpsc::channel(1);
         let manager = tokio::spawn(async move {
             // SAFETY: the test sends one command before awaiting this task.
             let command = manager_rx.recv().await.unwrap();
-            let RunManagerCmd::ListSessions { limit, offset, rx } = command else {
-                panic!("expected list sessions command");
+            let RunManagerCmd::Cancel { id: received, rx } = command else {
+                panic!("expected cancel command");
             };
 
-            assert_eq!(limit, Some(10));
-            assert_eq!(offset, Some(20));
-            rx.send(Ok(commands::ListSessionsResponse {
-                sessions: Vec::new(),
-                total: 0,
-            }))
-            // SAFETY: `send_command` is awaiting the response channel.
-            .unwrap();
+            assert_eq!(received, id);
+            rx.send(Ok(commands::CancelRunResponse { id: received }))
+                // SAFETY: `send_command` is awaiting the response channel.
+                .unwrap();
         });
 
-        let response = send_command(&manager_tx, |rx| RunManagerCmd::ListSessions {
-            limit: Some(10),
-            offset: Some(20),
-            rx,
-        })
-        .await
-        // SAFETY: the spawned manager sends a successful response.
-        .unwrap();
+        let response = send_command(&manager_tx, |rx| RunManagerCmd::Cancel { id, rx })
+            .await
+            // SAFETY: the spawned manager sends a successful response.
+            .unwrap();
 
-        assert_eq!(response.total, 0);
-        assert!(response.sessions.is_empty());
+        assert_eq!(response.id, id);
         // SAFETY: the spawned manager task completes after replying.
         manager.await.unwrap();
     }
@@ -269,9 +253,8 @@ mod tests {
         let (manager_tx, manager_rx) = mpsc::channel(1);
         drop(manager_rx);
 
-        let error = send_command(&manager_tx, |rx| RunManagerCmd::ListSessions {
-            limit: None,
-            offset: None,
+        let error = send_command(&manager_tx, |rx| RunManagerCmd::Cancel {
+            id: Uuid::nil(),
             rx,
         })
         .await
@@ -296,20 +279,25 @@ mod tests {
     fn defaults_when_unspecified() {
         let pagination = Pagination::new(None, None).unwrap();
         assert_eq!(pagination.limit, DEFAULT_PAGE_LIMIT);
-        assert_eq!(pagination.offset, 0);
-        assert_eq!(pagination.next_token(101), Some("100".to_string()));
+        assert_eq!(pagination.after, None);
     }
 
     #[test]
-    fn accepts_positive_limit_and_non_negative_token() {
-        let pagination = Pagination::new(Some(50), Some("0")).unwrap();
-        assert_eq!(pagination.limit, 50);
-        assert_eq!(pagination.offset, 0);
+    fn accepts_positive_limit_and_valid_token() {
+        let cursor = Cursor {
+            created_at: "2026-12-07 10:00:00".to_string(),
+            id: 42,
+        };
+        let token = next_token(Some(&cursor)).unwrap();
 
-        let pagination = Pagination::new(Some(1), Some("250")).unwrap();
-        assert_eq!(pagination.limit, 1);
-        assert_eq!(pagination.offset, 250);
-        assert_eq!(pagination.next_token(251), None);
+        let pagination = Pagination::new(Some(50), Some(&token)).unwrap();
+        assert_eq!(pagination.limit, 50);
+        assert_eq!(pagination.after, Some(cursor));
+    }
+
+    #[test]
+    fn no_next_token_without_cursor() {
+        assert_eq!(next_token(None), None);
     }
 
     #[test]
@@ -331,24 +319,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_negative_next_token() {
-        assert_bad_request(
-            Pagination::new(None, Some("-5")),
-            "`next_token` must be non-negative",
-        );
-    }
-
-    #[test]
     fn rejects_unparsable_next_token() {
         assert_bad_request(Pagination::new(None, Some("nope")), "invalid `next_token`");
         assert_bad_request(Pagination::new(None, Some("")), "invalid `next_token`");
-    }
-
-    #[test]
-    fn rejects_next_offset_overflow() {
-        assert_bad_request(
-            Pagination::new(Some(1), Some(&i64::MAX.to_string())),
-            "`next_token` is too large",
-        );
+        // An old offset token is not a valid cursor.
+        assert_bad_request(Pagination::new(None, Some("100")), "invalid `next_token`");
     }
 }

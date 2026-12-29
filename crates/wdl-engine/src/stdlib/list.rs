@@ -233,6 +233,11 @@ async fn list_remote(
             }
         }
 
+        // If the path ends with a slash, it is a directory
+        if path.ends_with('/') {
+            continue;
+        }
+
         let name = path
             .rsplit('/')
             .next()
@@ -417,7 +422,7 @@ mod tests {
             (0, PrimitiveType::File.into()),
             (0, PrimitiveType::Integer.into()),
             (0, ArrayType::new(PrimitiveType::Directory).into()),
-            (1, PrimitiveType::String.into()),
+            (1, PrimitiveType::File.into()),
             (2, PrimitiveType::Integer.into()),
             (3, PrimitiveType::Boolean.into()),
         ] {
@@ -963,7 +968,6 @@ mod tests {
         use wdl_analysis::Analyzer;
         use wdl_analysis::Config as AnalysisConfig;
         use wdl_analysis::DiagnosticsConfig;
-        use wdl_analysis::FeatureFlags;
 
         use crate::Config;
         use crate::Engine;
@@ -1045,9 +1049,7 @@ task list_task {
 "#,
         );
         let analyzer = Analyzer::new(
-            AnalysisConfig::default()
-                .with_diagnostics_config(DiagnosticsConfig::except_all())
-                .with_feature_flags(FeatureFlags::default().with_wdl_1_4()),
+            AnalysisConfig::default().with_diagnostics_config(DiagnosticsConfig::except_all()),
             |(), _, _, _| async {},
         );
         analyzer

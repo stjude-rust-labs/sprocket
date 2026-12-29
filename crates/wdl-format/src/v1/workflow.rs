@@ -164,9 +164,8 @@ pub fn format_workflow_definition(
     stream: &mut TokenStream<PreToken>,
     config: &Config,
 ) {
+    stream.ignore_separating_blanks();
     let mut children = element.children().expect("workflow definition children");
-
-    stream.ignore_trailing_blank_lines();
 
     let workflow_keyword = children.next().expect("workflow keyword");
     assert_eq!(
@@ -233,6 +232,10 @@ pub fn format_workflow_definition(
 
         write_sections(&meta_sections, stream, config);
         write_sections(&parameter_meta_sections, stream, config);
+
+        if !config.sort_inputs {
+            stream.allow_blank_lines();
+        }
         write_sections(&input_sections, stream, config);
 
         stream.allow_blank_lines();
@@ -240,7 +243,6 @@ pub fn format_workflow_definition(
         for child in body {
             child.write(stream, config);
         }
-        stream.ignore_trailing_blank_lines();
         if !body_empty {
             stream.blank_line();
         }
@@ -253,6 +255,7 @@ pub fn format_workflow_definition(
 
         stream.decrement_indent();
         stream.end_line();
+        stream.ignore_separating_blanks();
         close_brace
             .expect("workflow close brace")
             .write(stream, config);
@@ -260,6 +263,12 @@ pub fn format_workflow_definition(
     } else {
         let mut first_written = false;
         for child in children {
+            let allow_blanks = (!config.sort_inputs
+                && matches!(child.element().kind(), SyntaxKind::InputSectionNode))
+                || matches!(
+                    child.element().kind(),
+                    SyntaxKind::OutputSectionNode | SyntaxKind::WorkflowHintsSectionNode
+                );
             match child.element().kind() {
                 SyntaxKind::InputSectionNode
                 | SyntaxKind::MetadataSectionNode
@@ -272,7 +281,11 @@ pub fn format_workflow_definition(
                         });
                         stream.blank_line();
                     }
+                    if allow_blanks {
+                        stream.allow_blank_lines();
+                    }
                     (&child).write(stream, config);
+                    stream.ignore_separating_blanks();
                     stream.blank_line();
                 }
                 SyntaxKind::BoundDeclNode
@@ -281,7 +294,7 @@ pub fn format_workflow_definition(
                 | SyntaxKind::ScatterStatementNode => {
                     stream.allow_blank_lines();
                     (&child).write(stream, config);
-                    stream.ignore_trailing_blank_lines();
+                    stream.ignore_separating_blanks();
                 }
                 SyntaxKind::CloseBrace => {
                     stream.trim_while(|t| {

@@ -471,7 +471,7 @@ impl ShellSplittingRule {
     /// Creates a new instance of the rule.
     pub fn new(config: &Config) -> Self {
         Self {
-            severity: config.shellcheck.diagnostic_severity(),
+            severity: config.shell_splitting.diagnostic_severity(),
             document: Default::default(),
         }
     }

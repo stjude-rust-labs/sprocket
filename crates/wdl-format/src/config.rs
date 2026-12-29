@@ -71,8 +71,9 @@ pub struct Config {
     /// Whether to eagerly upgrade deprecated WDL constructs.
     ///
     /// Currently this includes changing curly brace command sections (`{}`)
-    /// into heredoc command sections (`<<<>>>`) and changing dollar-style
-    /// placeholders (`${}`) into tilde-style placeholders (`~{}`).
+    /// into heredoc command sections (`<<<>>>`), changing dollar-style
+    /// placeholders (`${}`) into tilde-style placeholders (`~{}`), and
+    /// removing the `input:` keyword from call statements in WDL v1.2+.
     #[toml(default = upgrade_deprecations_default())]
     #[schemars(default = "upgrade_deprecations_default")]
     pub upgrade_deprecations: bool,

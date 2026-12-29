@@ -1,5 +1,6 @@
 //! Index creation and management for run outputs.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::Component;
 use std::path::Path;
@@ -16,11 +17,25 @@ use wdl::engine::PrimitiveValue;
 use wdl::engine::Value;
 
 use crate::system::v1::db::Database;
+use crate::system::v1::db::retry_on_lock;
+use crate::system::v1::fs::FileSystemLock;
 use crate::system::v1::fs::OutputDirectory;
 use crate::system::v1::fs::RunDirectory;
 
 /// Files to always symlink from execution directory to index directory.
 const DEFAULT_SYMLINK_FILES: &[&str] = &["outputs.json"];
+
+/// The prefix of the temporary name that a symlink is created under before it
+/// is renamed into place.
+const TEMP_LINK_PREFIX: &str = ".sprocket-";
+
+/// The suffix of the temporary name that a symlink is created under before it
+/// is renamed into place.
+const TEMP_LINK_SUFFIX: &str = ".tmp";
+
+/// The name of the lock file, in the root of an output directory, that
+/// serializes changes to the index.
+pub const INDEX_LOCK_FILE_NAME: &str = ".index.lock";
 
 /// An error encountered while validating a user-supplied index path.
 #[derive(Debug, Error)]
@@ -88,19 +103,13 @@ impl fmt::Display for IndexPath {
 }
 
 /// Create or replace a symlink using relative paths for portability.
+///
+/// The symlink is created under a temporary name in the same directory and
+/// then renamed over `link`, so `link` always refers to either the old target
+/// or the new one.
+///
+/// Fails if `link` exists and is not a symlink.
 pub fn create_or_resymlink(link: &Path, target: &Path) -> Result<()> {
-    if link.exists() && link.is_symlink() {
-        std::fs::remove_file(link)
-            .or_else(|_| std::fs::remove_dir_all(link))
-            .map_err(|e| {
-                anyhow!(
-                    "failed to remove existing symlink `{}` ({})",
-                    link.display(),
-                    e
-                )
-            })?;
-    }
-
     let link_parent = link
         .parent()
         .ok_or_else(|| anyhow!("link path `{}` has no parent directory", link.display()))?;
@@ -113,42 +122,148 @@ pub fn create_or_resymlink(link: &Path, target: &Path) -> Result<()> {
         )
     })?;
 
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(&relative_target, link).map_err(|e| {
+    // The temporary name does not include the link's name so that it stays
+    // within file name length limits
+    let temp = link_parent.join(format!(
+        "{TEMP_LINK_PREFIX}{uuid}{TEMP_LINK_SUFFIX}",
+        uuid = Uuid::new_v4().simple()
+    ));
+
+    create_symlink(&relative_target, target, &temp).map_err(|e| {
+        anyhow!(
+            "failed to create symlink `{}` -> `{}` ({})",
+            temp.display(),
+            relative_target.display(),
+            e
+        )
+    })?;
+
+    // Check right before the rename to leave as little time as possible for a
+    // regular file to replace the link
+    let result = match std::fs::symlink_metadata(link) {
+        Ok(metadata) if !metadata.file_type().is_symlink() => Err(anyhow!(
+            "cannot create symlink `{link}`: the path exists and is not a symlink",
+            link = link.display()
+        )),
+        _ => replace_symlink(&temp, link).map_err(|e| {
             anyhow!(
-                "failed to create symlink `{}` -> `{}` ({})",
+                "failed to replace symlink `{}` -> `{}` ({})",
                 link.display(),
                 relative_target.display(),
                 e
             )
-        })?;
+        }),
+    };
+
+    if result.is_err() {
+        let _ = remove_symlink(&temp);
+    }
+
+    result
+}
+
+/// Creates a symlink at `link` that points to `relative_target`.
+///
+/// `target` is the absolute path of the target; Windows uses it to choose
+/// between a file and a directory symlink.
+#[cfg_attr(unix, allow(unused_variables))]
+fn create_symlink(relative_target: &Path, target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(relative_target, link)
     }
 
     #[cfg(windows)]
     {
         if target.is_dir() {
-            std::os::windows::fs::symlink_dir(&relative_target, link).map_err(|e| {
-                anyhow!(
-                    "failed to create directory symlink `{}` -> `{}` ({})",
-                    link.display(),
-                    relative_target.display(),
-                    e
-                )
-            })?;
+            std::os::windows::fs::symlink_dir(relative_target, link)
         } else {
-            std::os::windows::fs::symlink_file(&relative_target, link).map_err(|e| {
-                anyhow!(
-                    "failed to create file symlink `{}` -> `{}` ({})",
-                    link.display(),
-                    relative_target.display(),
-                    e
-                )
-            })?;
+            std::os::windows::fs::symlink_file(relative_target, link)
         }
     }
+}
 
-    Ok(())
+/// Renames the symlink at `from` over the symlink at `to`.
+///
+/// On Unix the rename atomically replaces `to`. Windows cannot rename over a
+/// directory symlink, so if the first rename fails and `to` is a symlink, it
+/// is removed and the rename is tried again.
+fn replace_symlink(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) => match std::fs::symlink_metadata(to) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                match remove_symlink(to) {
+                    Ok(()) => {}
+                    // Another process removed the symlink first
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+
+                std::fs::rename(from, to)
+            }
+            _ => Err(e),
+        },
+    }
+}
+
+/// Removes a symlink to a file or a directory.
+fn remove_symlink(path: &Path) -> std::io::Result<()> {
+    // Windows removes directory symlinks with `remove_dir`
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+}
+
+/// Acquires the lock on the index of an output directory before changing it.
+///
+/// An index symlink and its database entry are written separately, so
+/// concurrent runs that index to the same name must take turns or the latest
+/// database entry may not match the symlink.
+///
+/// This lock is separate from the one that run setup holds, so new runs do not
+/// wait for index updates. Waiting does not block the thread, so an interrupt
+/// can stop it.
+async fn lock_index(output_dir: &OutputDirectory) -> Result<FileSystemLock> {
+    FileSystemLock::acquire_file(output_dir.root().join(INDEX_LOCK_FILE_NAME))
+        .await
+        .context("failed to acquire lock on the index")
+}
+
+/// Removes temporary symlinks that were left in `dir` when a process exited
+/// between creating a temporary symlink and renaming it into place.
+///
+/// The caller must hold the index lock so that no other process is in the
+/// middle of replacing a symlink in `dir`.
+fn remove_abandoned_temp_links(dir: &Path) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(
+                "failed to read directory `{dir}` to remove temporary symlinks: {e}",
+                dir = dir.display()
+            );
+            return;
+        }
+    };
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let is_temp_name = name.to_str().is_some_and(|name| {
+            name.starts_with(TEMP_LINK_PREFIX) && name.ends_with(TEMP_LINK_SUFFIX)
+        });
+
+        // `DirEntry::file_type` does not follow symlinks
+        if !is_temp_name || !entry.file_type().is_ok_and(|t| t.is_symlink()) {
+            continue;
+        }
+
+        let path = entry.path();
+        if let Err(e) = remove_symlink(&path) {
+            tracing::warn!(
+                "failed to remove temporary symlink `{path}`: {e}",
+                path = path.display()
+            );
+        }
+    }
 }
 
 /// Resolves a run output path to an absolute path.
@@ -210,8 +325,7 @@ async fn symlink_and_log(
         )
     })?;
 
-    db.create_index_log_entry(run_id, &relative_link, relative_target)
-        .await?;
+    retry_on_lock(|| db.create_index_log_entry(run_id, &relative_link, relative_target)).await?;
 
     Ok(())
 }
@@ -241,9 +355,13 @@ pub async fn create_index_entries(
         )
     })?;
 
+    let _lock = lock_index(&output_dir).await?;
+
     let index_dir = output_dir
         .ensure_index_dir(index_path)
         .map_err(|e| anyhow!("failed to create index directory for `{index_path}` ({e})"))?;
+
+    remove_abandoned_temp_links(&index_dir);
 
     let relative_index_dir = output_dir.make_relative_to(&index_dir).ok_or_else(|| {
         anyhow!(
@@ -364,9 +482,12 @@ fn resolve_recorded_path(root: &Path, recorded: &str) -> Option<PathBuf> {
 /// Entries that do not resolve within the output directory are reported and
 /// skipped.
 pub async fn rebuild_index(db: &dyn Database, output_directory: &OutputDirectory) -> Result<()> {
+    let _lock = lock_index(output_directory).await?;
+
     let entries = db.list_latest_index_entries().await?;
 
     let mut had_errors = false;
+    let mut cleaned_dirs = HashSet::new();
 
     for entry in entries {
         let index_path = PathBuf::from(&entry.link_path);
@@ -401,6 +522,12 @@ pub async fn rebuild_index(db: &dyn Database, output_directory: &OutputDirectory
             );
             had_errors = true;
             continue;
+        }
+
+        if let Some(parent) = link.parent()
+            && cleaned_dirs.insert(parent.to_path_buf())
+        {
+            remove_abandoned_temp_links(parent);
         }
 
         // Check if target exists
@@ -479,5 +606,125 @@ mod tests {
             "./project".parse::<IndexPath>(),
             Err(IndexPathError::NotNormalized(_))
         ));
+    }
+
+    /// Returns the names of the entries in `dir`, sorted.
+    #[cfg(unix)]
+    fn entry_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_replaces_existing_and_dangling_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.txt");
+        let second = dir.path().join("second.txt");
+        std::fs::write(&first, "first").unwrap();
+        std::fs::write(&second, "second").unwrap();
+
+        let index = dir.path().join("index");
+        std::fs::create_dir(&index).unwrap();
+        let link = index.join("out.txt");
+
+        create_or_resymlink(&link, &first).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "first");
+
+        create_or_resymlink(&link, &second).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "second");
+
+        // A dangling link is replaced too
+        std::fs::remove_file(&second).unwrap();
+        create_or_resymlink(&link, &first).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "first");
+
+        assert_eq!(entry_names(&index), ["out.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_does_not_replace_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&target, "target").unwrap();
+        std::fs::write(&link, "existing").unwrap();
+
+        let error = create_or_resymlink(&link, &target).unwrap_err();
+        assert!(error.to_string().contains("is not a symlink"), "{error}");
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "existing");
+        assert_eq!(entry_names(dir.path()), ["link.txt", "target.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_supports_long_link_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "target").unwrap();
+
+        // Most file systems limit file names to 255 bytes
+        let link = dir.path().join("a".repeat(250));
+        create_or_resymlink(&link, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "target");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removes_abandoned_temp_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "target").unwrap();
+
+        let index = dir.path().join("index");
+        std::fs::create_dir(&index).unwrap();
+        for name in [".sprocket-abandoned.tmp", ".sprocket-kept.txt", "out.txt"] {
+            std::os::unix::fs::symlink(&target, index.join(name)).unwrap();
+        }
+        std::fs::write(index.join(".sprocket-file.tmp"), "file").unwrap();
+
+        remove_abandoned_temp_links(&index);
+
+        // Only symlinks with a temporary name are removed
+        assert_eq!(
+            entry_names(&index),
+            [".sprocket-file.tmp", ".sprocket-kept.txt", "out.txt"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resymlink_tolerates_concurrent_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let targets: Vec<_> = (0..8)
+            .map(|i| {
+                let target = dir.path().join(format!("target{i}.txt"));
+                std::fs::write(&target, i.to_string()).unwrap();
+                target
+            })
+            .collect();
+
+        let index = dir.path().join("index");
+        std::fs::create_dir(&index).unwrap();
+        let link = index.join("out.txt");
+
+        std::thread::scope(|scope| {
+            for target in &targets {
+                let link = &link;
+                scope.spawn(move || {
+                    for _ in 0..50 {
+                        create_or_resymlink(link, target).unwrap();
+                    }
+                });
+            }
+        });
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(entry_names(&index), ["out.txt"]);
     }
 }

@@ -92,6 +92,7 @@ use wdl_ast::v1::Placeholder;
 use wdl_ast::v1::PlaceholderOption;
 use wdl_ast::v1::StringPart;
 use wdl_ast::v1::StrippedStringPart;
+use wdl_ast::v1::UnwrapExpr;
 use wdl_ast::version::V1;
 use wdl_grammar::SyntaxKind;
 
@@ -121,7 +122,10 @@ use crate::diagnostics::map_key_not_found;
 use crate::diagnostics::multiline_string_requirement;
 use crate::diagnostics::not_an_object_member;
 use crate::diagnostics::numeric_overflow;
+use crate::diagnostics::runtime_argument_type_mismatch;
 use crate::diagnostics::runtime_type_mismatch;
+use crate::diagnostics::unwrap_requirement;
+use crate::diagnostics::unwrapped_none;
 use crate::stdlib::CallArgument;
 use crate::stdlib::CallContext;
 use crate::stdlib::STDLIB;
@@ -141,9 +145,9 @@ pub(crate) struct ExprEvaluator<C> {
     /// If the count is non-zero, special evaluation behavior is enabled for
     /// string interpolation.
     placeholders: usize,
-    /// Tracks whether or not a `None`-resulting expression was evaluated during
-    /// a placeholder evaluation.
-    evaluated_none: bool,
+    /// Tracks whether or not an expression evaluated to `None` instead of
+    /// erroring because of a `None` operand during a placeholder evaluation.
+    none_would_cause_error: bool,
 }
 
 impl<C: EvaluationContext> ExprEvaluator<C> {
@@ -152,7 +156,7 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         Self {
             context,
             placeholders: 0,
-            evaluated_none: false,
+            none_would_cause_error: false,
         }
     }
 
@@ -285,9 +289,14 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 Expr::Call(expr) => self.evaluate_call_expr(expr).await,
                 Expr::Index(expr) => self.evaluate_index_expr(expr).await,
                 Expr::Access(expr) => self.evaluate_access_expr(expr).await,
+                Expr::Unwrap(expr) => {
+                    if self.context.version() < SupportedVersion::V1(V1::Four) {
+                        return Err(unwrap_requirement(expr.span()));
+                    }
+                    self.evaluate_unwrap_expr(expr).await
+                }
             }?;
 
-            self.evaluated_none |= self.placeholders > 0 && value.is_none();
             Ok(value)
         }
         .boxed()
@@ -433,28 +442,29 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         }
 
         async {
-            // Keep track of the start in case there is a `None` evaluated and
-            // an error
+            // Keep track of the start in case the placeholder evaluates to the
+            // empty string because of a `None` value
             let start = buffer.len();
 
             // Bump the placeholder count while evaluating the placeholder
             self.placeholders += 1;
+            let none_would_cause_error = std::mem::take(&mut self.none_would_cause_error);
             let result = imp(self, placeholder, buffer).await;
             self.placeholders -= 1;
 
-            // Reset the evaluated none flag when we're done evaluating
-            // placeholders
-            if self.placeholders == 0 {
-                let evaluated_none = std::mem::replace(&mut self.evaluated_none, false);
-
-                // If a `None` was evaluated and an error occurred, truncate to
-                // the start of the placeholder evaluation
-                if evaluated_none && result.is_err() {
+            // If a `None` would have caused an error, truncate to the start of
+            // the placeholder evaluation
+            let result = match result {
+                Ok(()) if self.none_would_cause_error => {
                     buffer.truncate(start);
-                    return Ok(());
+                    Ok(())
                 }
-            }
+                result => result,
+            };
 
+            // Each placeholder is evaluated with its own flag; restore the
+            // flag of the enclosing placeholder
+            self.none_would_cause_error = none_would_cause_error;
             result
         }
         .boxed()
@@ -513,10 +523,12 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         let (element_ty, values) = match elements.next() {
             Some(expr) => {
                 let mut values = Vec::new();
+                let mut spans = Vec::new();
                 let value = self.evaluate_expr(&expr).await?;
-                let mut expected: Type = value.ty();
+                let mut expected = value.ty();
                 let mut expected_span = expr.span();
                 values.push(value);
+                spans.push(expr.span());
 
                 // Ensure the remaining element types share a common type
                 for expr in elements {
@@ -542,6 +554,19 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                     }
 
                     values.push(value);
+                    spans.push(expr.span());
+                }
+
+                // Coerce all elements to the common type in place, as earlier
+                // elements may not have been coerced to it (e.g. `["1", "2",
+                // 3]`)
+                for (value, span) in values.iter_mut().zip(spans) {
+                    let actual = value.ty();
+                    if !actual.eq(&expected) {
+                        *value = value.coerce(Some(&self.context), &expected).map_err(|e| {
+                            runtime_type_mismatch(e, &expected, expected_span, &actual, span)
+                        })?;
+                    }
                 }
 
                 (expected, values)
@@ -601,6 +626,7 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                     }
                 };
 
+                let mut spans = vec![(expected_key_span, expected_value_span)];
                 elements.push((key, expected_value));
 
                 // Ensure the remaining items types share common types
@@ -669,6 +695,42 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                     };
 
                     elements.push((actual_key, actual_value));
+                    spans.push((key.span(), value.span()));
+                }
+
+                // Coerce all keys and values to the common types in place, as
+                // earlier items may not have been coerced to them (e.g.
+                // `{"a": "1", "b": 2}`)
+                for ((key, value), (key_span, value_span)) in elements.iter_mut().zip(spans) {
+                    let actual_key_ty = key.ty();
+                    if !actual_key_ty.eq(&expected_key_ty) {
+                        *key = key
+                            .coerce(Some(&self.context), &expected_key_ty)
+                            .map_err(|e| {
+                                runtime_type_mismatch(
+                                    e,
+                                    &expected_key_ty,
+                                    expected_key_span,
+                                    &actual_key_ty,
+                                    key_span,
+                                )
+                            })?;
+                    }
+
+                    let actual_value_ty = value.ty();
+                    if !actual_value_ty.eq(&expected_value_ty) {
+                        *value = value
+                            .coerce(Some(&self.context), &expected_value_ty)
+                            .map_err(|e| {
+                                runtime_type_mismatch(
+                                    e,
+                                    &expected_value_ty,
+                                    expected_value_span,
+                                    &actual_value_ty,
+                                    value_span,
+                                )
+                            })?;
+                    }
                 }
 
                 (expected_key_ty, expected_value_ty, elements)
@@ -955,7 +1017,11 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
             }
 
             fn resolve_name(&mut self, name: &str, span: Span) -> Option<Type> {
-                self.context.resolve_name(name, span).map(|v| v.ty()).ok()
+                // Prefer the declared type, as the type of a value doesn't
+                // preserve optionality
+                self.context
+                    .declared_type(name, span)
+                    .or_else(|| self.context.resolve_name(name, span).map(|v| v.ty()).ok())
             }
 
             fn resolve_type_name(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
@@ -991,11 +1057,15 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         // false expression, depending on the result of the conditional
         // expression
         let cond = self.evaluate_expr(&cond_expr).await?;
-        let (value, true_ty, false_ty) = if cond
-            .coerce(Some(&self.context), &PrimitiveType::Boolean.into())
-            .map_err(|_| if_conditional_mismatch(&cond.ty(), cond_expr.span()))?
-            .unwrap_boolean()
-        {
+        let cond = self
+            .coerce_value(
+                cond,
+                &PrimitiveType::Boolean.into(),
+                cond_expr.span(),
+                if_conditional_mismatch,
+            )?
+            .unwrap_boolean();
+        let (value, true_ty, false_ty) = if cond {
             // Evaluate the `true` expression and calculate the type of the
             // `false` expression
             let value = self.evaluate_expr(&true_expr).await?;
@@ -1041,9 +1111,15 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
             type_mismatch(&true_ty, true_expr.span(), &false_ty, false_expr.span())
         })?;
 
-        Ok(value
+        let span = if cond {
+            true_expr.span()
+        } else {
+            false_expr.span()
+        };
+
+        value
             .coerce(Some(&self.context), &ty)
-            .expect("coercion should not fail"))
+            .map_err(|e| Diagnostic::error(format!("{e:#}")).with_highlight(span))
     }
 
     /// Evaluates a `logical not` expression.
@@ -1054,11 +1130,37 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         // The operand should be a boolean
         let operand = expr.operand();
         let value = self.evaluate_expr(&operand).await?;
-        Ok((!value
-            .coerce(Some(&self.context), &PrimitiveType::Boolean.into())
-            .map_err(|_| logical_not_mismatch(&value.ty(), operand.span()))?
-            .unwrap_boolean())
-        .into())
+        if self.evaluates_to_none(&value) {
+            return Ok(value);
+        }
+
+        let value = self
+            .coerce_value(
+                value,
+                &PrimitiveType::Boolean.into(),
+                operand.span(),
+                logical_not_mismatch,
+            )?
+            .unwrap_boolean();
+        Ok((!value).into())
+    }
+
+    /// Evaluates an unwrap expression.
+    async fn evaluate_unwrap_expr(
+        &mut self,
+        expr: &UnwrapExpr<SyntaxNode>,
+    ) -> Result<Value, Diagnostic> {
+        let operand = expr.operand();
+        let value = self.evaluate_expr(&operand).await?;
+        if self.evaluates_to_none(&value) {
+            return Ok(value);
+        }
+
+        if value.is_none() {
+            return Err(unwrapped_none(operand.span()));
+        }
+
+        Ok(value)
     }
 
     /// Evaluates a negation expression.
@@ -1080,6 +1182,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         }
 
         let value = self.evaluate_expr(&operand).await?;
+        if self.evaluates_to_none(&value) {
+            return Ok(value);
+        }
+
         let ty = value.ty();
 
         // If the type is `Int`, treat it as `Int`
@@ -1091,19 +1197,23 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 .into());
         }
 
-        // If the type is `Float`, treat it as `Float`
-        if ty.eq(&PrimitiveType::Float.into()) {
-            let value = value.unwrap_float();
-            return Ok((-value).into());
-        }
-
-        // Expected either `Int` or `Float`
-        Err(multiple_type_mismatch(
-            &[PrimitiveType::Integer.into(), PrimitiveType::Float.into()],
-            operand.span(),
-            &ty,
-            operand.span(),
-        ))
+        // Otherwise, coerce to `Float` if possible
+        let value = self
+            .coerce_value(
+                value,
+                &PrimitiveType::Float.into(),
+                operand.span(),
+                |ty, span| {
+                    multiple_type_mismatch(
+                        &[PrimitiveType::Integer.into(), PrimitiveType::Float.into()],
+                        span,
+                        ty,
+                        span,
+                    )
+                },
+            )?
+            .unwrap_float();
+        Ok((-value).into())
     }
 
     /// Evaluates a `logical or` expression.
@@ -1115,9 +1225,17 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Evaluate the left-hand side first
         let left = self.evaluate_expr(&lhs).await?;
-        if left
-            .coerce(Some(&self.context), &PrimitiveType::Boolean.into())
-            .map_err(|_| logical_or_mismatch(&left.ty(), lhs.span()))?
+        if self.evaluates_to_none(&left) {
+            return Ok(left);
+        }
+
+        if self
+            .coerce_value(
+                left,
+                &PrimitiveType::Boolean.into(),
+                lhs.span(),
+                logical_or_mismatch,
+            )?
             .unwrap_boolean()
         {
             // Short-circuit if the left-hand side is true
@@ -1126,9 +1244,16 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Otherwise, evaluate the right-hand side
         let right = self.evaluate_expr(&rhs).await?;
-        right
-            .coerce(Some(&self.context), &PrimitiveType::Boolean.into())
-            .map_err(|_| logical_or_mismatch(&right.ty(), rhs.span()))
+        if self.evaluates_to_none(&right) {
+            return Ok(right);
+        }
+
+        self.coerce_value(
+            right,
+            &PrimitiveType::Boolean.into(),
+            rhs.span(),
+            logical_or_mismatch,
+        )
     }
 
     /// Evaluates a `logical and` expression.
@@ -1140,9 +1265,17 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Evaluate the left-hand side first
         let left = self.evaluate_expr(&lhs).await?;
-        if !left
-            .coerce(Some(&self.context), &PrimitiveType::Boolean.into())
-            .map_err(|_| logical_and_mismatch(&left.ty(), lhs.span()))?
+        if self.evaluates_to_none(&left) {
+            return Ok(left);
+        }
+
+        if !self
+            .coerce_value(
+                left,
+                &PrimitiveType::Boolean.into(),
+                lhs.span(),
+                logical_and_mismatch,
+            )?
             .unwrap_boolean()
         {
             // Short-circuit if the left-hand side is false
@@ -1151,9 +1284,16 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
 
         // Otherwise, evaluate the right-hand side
         let right = self.evaluate_expr(&rhs).await?;
-        right
-            .coerce(Some(&self.context), &PrimitiveType::Boolean.into())
-            .map_err(|_| logical_and_mismatch(&right.ty(), rhs.span()))
+        if self.evaluates_to_none(&right) {
+            return Ok(right);
+        }
+
+        self.coerce_value(
+            right,
+            &PrimitiveType::Boolean.into(),
+            rhs.span(),
+            logical_and_mismatch,
+        )
     }
 
     /// Evaluates a comparison expression.
@@ -1166,6 +1306,46 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
     ) -> Result<Value, Diagnostic> {
         let left = self.evaluate_expr(lhs).await?;
         let right = self.evaluate_expr(rhs).await?;
+
+        if !matches!(
+            op,
+            ComparisonOperator::Equality | ComparisonOperator::Inequality
+        ) && (self.evaluates_to_none(&left) || self.evaluates_to_none(&right))
+        {
+            return Ok(if left.is_none() { left } else { right });
+        }
+
+        let (left, right) = match (&left, &right) {
+            (
+                Value::Primitive(PrimitiveValue::String(_)),
+                Value::Primitive(
+                    PrimitiveValue::Boolean(_)
+                    | PrimitiveValue::Integer(_)
+                    | PrimitiveValue::Float(_),
+                ),
+            ) => {
+                let target = right.ty();
+                let coerced = left.coerce(Some(&self.context), &target).map_err(|e| {
+                    runtime_type_mismatch(e, &target, rhs.span(), &left.ty(), lhs.span())
+                })?;
+                (coerced, right)
+            }
+            (
+                Value::Primitive(
+                    PrimitiveValue::Boolean(_)
+                    | PrimitiveValue::Integer(_)
+                    | PrimitiveValue::Float(_),
+                ),
+                Value::Primitive(PrimitiveValue::String(_)),
+            ) => {
+                let target = left.ty();
+                let coerced = right.coerce(Some(&self.context), &target).map_err(|e| {
+                    runtime_type_mismatch(e, &target, lhs.span(), &right.ty(), rhs.span())
+                })?;
+                (left, coerced)
+            }
+            _ => (left, right),
+        };
 
         match op {
             ComparisonOperator::Equality => Value::equals(&left, &right),
@@ -1241,8 +1421,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                         return Err(division_by_zero(span, rhs_span));
                     }
 
-                    left.checked_rem(right)
-                        .ok_or_else(|| numeric_overflow(span))
+                    // The only overflowing case is `i64::MIN % -1`, whose exact
+                    // result is zero; `wrapping_rem` returns that value instead
+                    // of overflowing
+                    Ok(left.wrapping_rem(right))
                 }
                 NumericOperator::Exponentiation => left
                     .checked_pow(
@@ -1255,59 +1437,75 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         }
 
         /// Implements numeric operations on floating point operands.
-        fn float_numeric_op(op: NumericOperator, left: f64, right: f64) -> f64 {
-            match op {
+        fn float_numeric_op(
+            op: NumericOperator,
+            left: f64,
+            right: f64,
+            span: Span,
+            rhs_span: Span,
+        ) -> Result<f64, Diagnostic> {
+            let result = match op {
                 NumericOperator::Addition => left + right,
                 NumericOperator::Subtraction => left - right,
                 NumericOperator::Multiplication => left * right,
-                NumericOperator::Division => left / right,
-                NumericOperator::Modulo => left % right,
+                NumericOperator::Division => {
+                    // Also matches negative zero
+                    if right == 0.0 {
+                        return Err(division_by_zero(span, rhs_span));
+                    }
+
+                    left / right
+                }
+                NumericOperator::Modulo => {
+                    // Also matches negative zero
+                    if right == 0.0 {
+                        return Err(division_by_zero(span, rhs_span));
+                    }
+
+                    // Rust's `%` truncates the quotient toward zero, as WDL
+                    // requires
+                    left % right
+                }
                 NumericOperator::Exponentiation => left.pow(right),
+            };
+
+            // If the operation resulted in NaN or +/- infinity, then treat it
+            // like an numerical overflow; WDL has no way of representing these
+            // values
+            if result.is_nan() || result.is_infinite() {
+                return Err(numeric_overflow(span));
             }
+
+            Ok(result)
         }
 
         let left = self.evaluate_expr(lhs).await?;
         let right = self.evaluate_expr(rhs).await?;
+
         match (&left, &right) {
             (
                 Value::Primitive(PrimitiveValue::Integer(left)),
                 Value::Primitive(PrimitiveValue::Integer(right)),
-            ) => Some(int_numeric_op(op, *left, *right, span, rhs.span())?.into()),
-            (
-                Value::Primitive(PrimitiveValue::Float(left)),
-                Value::Primitive(PrimitiveValue::Float(right)),
-            ) => Some(float_numeric_op(op, left.0, right.0).into()),
-            (
-                Value::Primitive(PrimitiveValue::Integer(left)),
-                Value::Primitive(PrimitiveValue::Float(right)),
-            ) => Some(float_numeric_op(op, *left as f64, right.0).into()),
-            (
-                Value::Primitive(PrimitiveValue::Float(left)),
-                Value::Primitive(PrimitiveValue::Integer(right)),
-            ) => Some(float_numeric_op(op, left.0, *right as f64).into()),
+            ) => return Ok(int_numeric_op(op, *left, *right, span, rhs.span())?.into()),
             (Value::Primitive(PrimitiveValue::String(left)), Value::Primitive(right))
                 if op == NumericOperator::Addition
                     && !matches!(right, PrimitiveValue::Boolean(_)) =>
             {
-                Some(
-                    PrimitiveValue::new_string(format!(
-                        "{left}{right}",
-                        right = right.raw(Some(&self.context))
-                    ))
-                    .into(),
-                )
+                return Ok(PrimitiveValue::new_string(format!(
+                    "{left}{right}",
+                    right = right.raw(Some(&self.context))
+                ))
+                .into());
             }
             (Value::Primitive(left), Value::Primitive(PrimitiveValue::String(right)))
                 if op == NumericOperator::Addition
                     && !matches!(left, PrimitiveValue::Boolean(_)) =>
             {
-                Some(
-                    PrimitiveValue::new_string(format!(
-                        "{left}{right}",
-                        left = left.raw(Some(&self.context))
-                    ))
-                    .into(),
-                )
+                return Ok(PrimitiveValue::new_string(format!(
+                    "{left}{right}",
+                    left = left.raw(Some(&self.context))
+                ))
+                .into());
             }
             (Value::Primitive(PrimitiveValue::String(_)), Value::None(_))
             | (Value::None(_), Value::Primitive(PrimitiveValue::String(_)))
@@ -1315,11 +1513,51 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
             {
                 // Allow string concatenation with `None` in placeholders, which
                 // evaluates to `None`
-                Some(Value::new_none(Type::None))
+                return Ok(Value::new_none(Type::None));
             }
-            _ => None,
+            _ => {}
         }
-        .ok_or_else(|| numeric_mismatch(op, span, &left.ty(), lhs.span(), &right.ty(), rhs.span()))
+
+        if self.placeholders > 0 && (left.is_none() || right.is_none()) {
+            if matches!(op, NumericOperator::Division | NumericOperator::Modulo)
+                && match &right {
+                    Value::Primitive(PrimitiveValue::Integer(0)) => true,
+                    // Also matches negative zero
+                    Value::Primitive(PrimitiveValue::Float(v)) => *v == 0.0,
+                    _ => false,
+                }
+            {
+                return Err(division_by_zero(span, rhs.span()));
+            }
+
+            self.none_would_cause_error = true;
+            return Ok(if left.is_none() { left } else { right });
+        }
+
+        let float_ty = Type::from(PrimitiveType::Float);
+        let (left_ty, right_ty) = (left.ty(), right.ty());
+        if left_ty.is_coercible_to(&float_ty) && right_ty.is_coercible_to(&float_ty) {
+            let left = left
+                .coerce(Some(&self.context), &float_ty)
+                .map_err(|e| runtime_type_mismatch(e, &float_ty, rhs.span(), &left_ty, lhs.span()))?
+                .unwrap_float();
+            let right = right
+                .coerce(Some(&self.context), &float_ty)
+                .map_err(|e| {
+                    runtime_type_mismatch(e, &float_ty, lhs.span(), &right_ty, rhs.span())
+                })?
+                .unwrap_float();
+            return Ok(float_numeric_op(op, left, right, span, rhs.span())?.into());
+        }
+
+        Err(numeric_mismatch(
+            op,
+            span,
+            &left_ty,
+            lhs.span(),
+            &right_ty,
+            rhs.span(),
+        ))
     }
 
     /// Evaluates a call expression.
@@ -1348,10 +1586,63 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                 // First bind the function based on the argument types, then
                 // dispatch the call
                 let types = &types[..count.min(MAX_PARAMETERS)];
-                let arguments = &arguments[..count.min(MAX_PARAMETERS)];
+                let arguments = &mut arguments[..count.min(MAX_PARAMETERS)];
                 if count <= MAX_PARAMETERS {
                     match f.bind(self.context.version(), types) {
                         Ok(binding) => {
+                            // `select_first` is currently the only WDL
+                            // function that raises an error due to being
+                            // passed `None` values, so it is treated as
+                            // evaluating to `None` in placeholders
+                            if self.placeholders > 0
+                                && target.text() == "select_first"
+                                && arguments.len() == 1
+                                && arguments[0].value.as_array().is_some_and(|array| {
+                                    !array.as_slice().is_empty()
+                                        && array.as_slice().iter().all(Value::is_none)
+                                })
+                            {
+                                self.none_would_cause_error = true;
+                                return Ok(Value::new_none(Type::None));
+                            }
+
+                            // Coerce `String` arguments to `Int`, `Float`, or
+                            // `Boolean` parameters up front so that an invalid
+                            // value reports an error and implementations
+                            // receive the coerced value
+                            for (argument, ty) in arguments
+                                .iter_mut()
+                                .zip(binding.signature().realize_parameter_types(types))
+                            {
+                                let Some(ty) = ty else { continue };
+                                if argument.value.as_string().is_none()
+                                    || !matches!(
+                                        ty.as_primitive(),
+                                        Some(
+                                            PrimitiveType::Integer
+                                                | PrimitiveType::Float
+                                                | PrimitiveType::Boolean
+                                        )
+                                    )
+                                {
+                                    continue;
+                                }
+
+                                let actual = argument.value.ty();
+                                argument.value = argument
+                                    .value
+                                    .coerce(Some(&self.context), &ty)
+                                    .map_err(|e| {
+                                        runtime_argument_type_mismatch(
+                                            e,
+                                            target.text(),
+                                            &ty,
+                                            &actual,
+                                            argument.span,
+                                        )
+                                    })?;
+                            }
+
                             let context = CallContext::new(
                                 &mut self.context,
                                 target.span(),
@@ -1429,26 +1720,32 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
         expr: &IndexExpr<SyntaxNode>,
     ) -> Result<Value, Diagnostic> {
         let (target, index) = expr.operands();
-        match self.evaluate_expr(&target).await? {
-            Value::Compound(CompoundValue::Array(array)) => match self.evaluate_expr(&index).await?
-            {
-                Value::Primitive(PrimitiveValue::Integer(i)) => {
-                    match i.try_into().map(|i: usize| array.as_slice().get(i)) {
-                        Ok(Some(value)) => Ok(value.clone()),
-                        _ => Err(array_index_out_of_range(
-                            i,
-                            array.len(),
-                            index.span(),
-                            target.span(),
-                        )),
-                    }
+        let target_value = self.evaluate_expr(&target).await?;
+        if self.evaluates_to_none(&target_value) {
+            self.evaluate_expr(&index).await?;
+            return Ok(target_value);
+        }
+
+        match target_value {
+            Value::Compound(CompoundValue::Array(array)) => {
+                let index_ty = Type::from(PrimitiveType::Integer);
+                let index_value = self.evaluate_expr(&index).await?;
+                let i = self
+                    .coerce_value(index_value, &index_ty, index.span(), |ty, span| {
+                        index_type_mismatch(&index_ty, ty, span)
+                    })?
+                    .unwrap_integer();
+
+                match i.try_into().map(|i: usize| array.as_slice().get(i)) {
+                    Ok(Some(value)) => Ok(value.clone()),
+                    _ => Err(array_index_out_of_range(
+                        i,
+                        array.len(),
+                        index.span(),
+                        target.span(),
+                    )),
                 }
-                value => Err(index_type_mismatch(
-                    &PrimitiveType::Integer.into(),
-                    &value.ty(),
-                    index.span(),
-                )),
-            },
+            }
             Value::Compound(CompoundValue::Map(map)) => {
                 let key_type = map
                     .ty()
@@ -1458,16 +1755,15 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                     .as_primitive()
                     .ok_or_else(|| map_key_not_found(index.span()))?;
 
-                let key = match self.evaluate_expr(&index).await? {
-                    Value::Primitive(key) if key.ty().is_coercible_to(&key_type.into()) => key,
-                    value => {
-                        return Err(index_type_mismatch(
-                            &key_type.into(),
-                            &value.ty(),
-                            index.span(),
-                        ));
-                    }
-                };
+                let key_ty = Type::from(key_type);
+                let key_value = self.evaluate_expr(&index).await?;
+                let key =
+                    match self.coerce_value(key_value, &key_ty, index.span(), |ty, span| {
+                        index_type_mismatch(&key_ty, ty, span)
+                    })? {
+                        Value::Primitive(key) => key,
+                        _ => unreachable!("coerced map key should be primitive"),
+                    };
 
                 match map.get(&key) {
                     Some(value) => Ok(value.clone()),
@@ -1485,6 +1781,10 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
     ) -> Result<Value, Diagnostic> {
         let (target, name) = expr.operands();
         let target_value = self.evaluate_expr(&target).await?;
+        if self.evaluates_to_none(&target_value) {
+            return Ok(target_value);
+        }
+
         match target_value {
             Value::Compound(CompoundValue::Pair(pair)) => match name.text() {
                 "left" => Ok(pair.left().clone()),
@@ -1513,10 +1813,12 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                     None => Err(not_a_task_member(&name)),
                 }
             }
-            Value::Hidden(HiddenValue::PreviousTaskData(prev)) => match prev.field(name.text()) {
-                Some(value) => Ok(value),
-                None => Err(not_a_previous_task_data_member(&name)),
-            },
+            Value::Hidden(HiddenValue::PreviousTaskData(prev)) => {
+                match prev.field(self.context.version(), name.text()) {
+                    Some(value) => Ok(value),
+                    None => Err(not_a_previous_task_data_member(&name)),
+                }
+            }
             Value::Call(call) => match call.outputs().get(name.text()) {
                 Some(value) => Ok(value.clone()),
                 None => Err(unknown_call_io(call.ty(), &name, Io::Output)),
@@ -1526,7 +1828,13 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
                     let value = self
                         .context()
                         .enum_choice_value(v.name(), name.text())
-                        .map_err(|_| not_an_enum_choice(v.name(), &name))?;
+                        .map_err(|e| {
+                            if enum_ty.choices().iter().any(|c| c == name.text()) {
+                                e.with_highlight(name.span())
+                            } else {
+                                not_an_enum_choice(v.name(), &name)
+                            }
+                        })?;
 
                     let choice = EnumChoice::new(enum_ty.clone(), name.text(), value);
                     Ok(Value::Compound(CompoundValue::EnumChoice(choice)))
@@ -1536,6 +1844,36 @@ impl<C: EvaluationContext> ExprEvaluator<C> {
             }
             value => Err(cannot_access(&value.ty(), target.span())),
         }
+    }
+
+    /// Treats a `None` operand as evaluating to `None` instead of erroring
+    /// while evaluating a placeholder.
+    fn evaluates_to_none(&mut self, operand: &Value) -> bool {
+        if self.placeholders > 0 && operand.is_none() {
+            self.none_would_cause_error = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Coerces a value to `target`, returning `mismatch` for incompatible types
+    /// or a runtime type mismatch diagnostic if a runtime coercion fails.
+    fn coerce_value(
+        &self,
+        value: Value,
+        target: &Type,
+        span: Span,
+        mismatch: impl FnOnce(&Type, Span) -> Diagnostic,
+    ) -> Result<Value, Diagnostic> {
+        let actual = value.ty();
+        if !actual.is_coercible_to(target) {
+            return Err(mismatch(&actual, span));
+        }
+
+        value
+            .coerce(Some(&self.context), target)
+            .map_err(|e| runtime_type_mismatch(e, target, span, &actual, span))
     }
 }
 
@@ -1558,42 +1896,28 @@ macro_rules! match_literal_value {
 
 /// Parses a constant value from an AST expression and target type.
 ///
-/// Returns `None` if the value cannot be parsed as a constant value.
+/// Returns `None` if the value cannot be parsed as a constant value or if it
+/// cannot be coerced to the target type (e.g. a `String` that does not contain
+/// a valid `Int`).
 ///
 /// # Panics
 ///
-/// Panics if any of the expressions do not match their expected literal type
-/// _or_ if the provided value does not coerce to the inner enum type. Both of
-/// these issues should be caught at analysis time.
+/// Panics if any of the expressions do not match their expected literal type.
+/// This should be caught at analysis time.
 pub(super) fn parse_constant_value(target_ty: &Type, expr: &Expr) -> Option<Value> {
     let value = match target_ty {
-        Type::Primitive(PrimitiveType::Boolean, _) => {
-            match_literal_value!(expr, Boolean(b), PrimitiveType::Boolean);
-            Some(Value::Primitive(PrimitiveValue::Boolean(b.value())))
-        }
-        Type::Primitive(PrimitiveType::Integer, _) => {
-            match_literal_value!(expr, Integer(i), PrimitiveType::Integer);
-            Some(Value::Primitive(PrimitiveValue::Integer(i.value()?)))
-        }
-        Type::Primitive(PrimitiveType::Float, _) => {
-            match_literal_value!(expr, Float(f), PrimitiveType::Float);
-            Some(Value::Primitive(PrimitiveValue::Float(f.value()?.into())))
-        }
-        Type::Primitive(PrimitiveType::String, _) => {
-            match_literal_value!(expr, String(s), PrimitiveType::String);
-            Some(Value::Primitive(PrimitiveValue::new_string(
-                s.text()?.text(),
-            )))
-        }
-        Type::Primitive(PrimitiveType::File, _) => {
-            match_literal_value!(expr, String(s), PrimitiveType::File);
-            Some(Value::Primitive(PrimitiveValue::new_file(s.text()?.text())))
-        }
-        Type::Primitive(PrimitiveType::Directory, _) => {
-            match_literal_value!(expr, String(s), PrimitiveType::Directory);
-            Some(Value::Primitive(PrimitiveValue::new_directory(
-                s.text()?.text(),
-            )))
+        Type::Primitive(..) => {
+            let Expr::Literal(literal) = expr else {
+                panic!("expected a literal expression for {target_ty:#}");
+            };
+
+            Some(Value::Primitive(match literal {
+                LiteralExpr::Boolean(b) => PrimitiveValue::Boolean(b.value()),
+                LiteralExpr::Integer(i) => PrimitiveValue::Integer(i.value()?),
+                LiteralExpr::Float(f) => PrimitiveValue::Float(f.value()?.into()),
+                LiteralExpr::String(s) => PrimitiveValue::new_string(s.text()?.text()),
+                _ => panic!("expected a primitive literal expression for {target_ty:#}"),
+            }))
         }
         Type::Compound(CompoundType::Array(array_ty), _) => {
             match_literal_value!(expr, Array(arr), CompoundType::Array);
@@ -1676,8 +2000,7 @@ pub(super) fn parse_constant_value(target_ty: &Type, expr: &Expr) -> Option<Valu
         _ => None,
     }?;
 
-    // SAFETY: see the panic notice for this function.
-    Some(value.coerce(None, target_ty).unwrap())
+    value.coerce(None, target_ty).ok()
 }
 
 #[cfg(test)]
@@ -1864,11 +2187,29 @@ pub(crate) mod tests {
 
         fn exists<'a>(
             &'a self,
-            _: &'a Url,
-            _: &'a CancellationToken,
-            _: &'a Cache<Url, bool>,
+            url: &'a Url,
+            token: &'a CancellationToken,
+            cache: &'a Cache<Url, bool>,
         ) -> BoxFuture<'a, Result<bool>> {
-            unimplemented!()
+            async move {
+                assert_eq!(url.authority(), "example.com");
+                // Use the cache like the default client so tests observe
+                // caching
+                cache
+                    .get_by_ref(url, token, async || {
+                        if url.path().starts_with("/error") {
+                            anyhow::bail!("failed to determine existence of `{url}`");
+                        }
+
+                        Ok(self
+                            .0
+                            .join(url.path().strip_prefix('/').unwrap_or(url.path()))
+                            .exists())
+                    })
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("operation was cancelled"))
+            }
+            .boxed()
         }
 
         fn digest<'a>(
@@ -1916,6 +2257,11 @@ pub(crate) mod tests {
                 stdout: None,
                 stderr: None,
             }
+        }
+
+        /// Gets the HTTP client used by the evaluation context.
+        pub fn http_client(&self) -> &EvaluationHttpClient {
+            &self.client
         }
 
         /// Sets the stdout to use for the evaluation context.
@@ -2036,7 +2382,7 @@ pub(crate) mod tests {
         .await
     }
 
-    async fn eval_v1_expr_with_context(
+    pub async fn eval_v1_expr_with_context(
         context: TestEvaluationContext<'_>,
         source: &str,
     ) -> Result<Value, Diagnostic> {
@@ -2099,8 +2445,26 @@ pub(crate) mod tests {
         let value = eval_v1_expr(&env, V1::Two, "0xdeadbeef").await.unwrap();
         assert_eq!(value.unwrap_integer(), 0xDEADBEEF);
 
-        let value = eval_v1_expr(&env, V1::Two, "0777").await.unwrap();
+        // Legacy octal literals are only valid in WDL 1.0
+        let value = eval_v1_expr(&env, V1::Zero, "0777").await.unwrap();
         assert_eq!(value.unwrap_integer(), 0o777);
+
+        let value = eval_v1_expr(&env, V1::Two, "0o777").await.unwrap();
+        assert_eq!(value.unwrap_integer(), 0o777);
+
+        let value = eval_v1_expr(&env, V1::Two, "0O17").await.unwrap();
+        assert_eq!(value.unwrap_integer(), 0o17);
+
+        let value = eval_v1_expr(&env, V1::Two, "0b101010").await.unwrap();
+        assert_eq!(value.unwrap_integer(), 42);
+
+        let value = eval_v1_expr(&env, V1::Two, "-0B1").await.unwrap();
+        assert_eq!(value.unwrap_integer(), -1);
+
+        let value = eval_v1_expr(&env, V1::Two, "-0o1000000000000000000000")
+            .await
+            .unwrap();
+        assert_eq!(value.unwrap_integer(), i64::MIN);
 
         let value = eval_v1_expr(&env, V1::Two, "-9223372036854775808")
             .await
@@ -2321,6 +2685,228 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(value.unwrap_string().as_str(), "406 != 1000");
+    }
+
+    #[tokio::test]
+    async fn placeholder_unrelated_error() {
+        let mut env = TestEnv::default();
+        env.insert_name("opt", Value::new_none(Type::None));
+        env.insert_name("sopt", Value::new_none(Type::None));
+        env.insert_name("aopt", Value::new_none(Type::None));
+        env.insert_name(
+            "a",
+            Array::new(
+                ArrayType::new(PrimitiveType::Integer),
+                vec![Value::from(1), Value::from(2), Value::from(3)],
+            )
+            .unwrap(),
+        );
+
+        for version in [V1::Zero, V1::One, V1::Two, V1::Three, V1::Four] {
+            for (source, expected) in [
+                (r#""~{a[10]}""#, "array index 10 is out of range"),
+                (
+                    r#""~{select_first([opt, 5]) + a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{select_first([opt]) + a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{select_first([opt, 5]) / 0}""#,
+                    "attempt to divide by zero",
+                ),
+                (r#""~{opt / 0}""#, "attempt to divide by zero"),
+                (r#""~{opt / 0.0}""#, "attempt to divide by zero"),
+                (r#""~{opt / -0.0}""#, "attempt to divide by zero"),
+                (r#""~{opt % 0}""#, "attempt to divide by zero"),
+                (r#""~{opt % 0.0}""#, "attempt to divide by zero"),
+                (
+                    r#""~{length([opt, 5]) + a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{select_all([opt, 5])[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{length([opt, 5, a[10]])}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{if opt == None then a[10] else 0}""#,
+                    "array index 10 is out of range",
+                ),
+                (r#""~{[opt, 1][5]}""#, "array index 5 is out of range"),
+                (
+                    r#""~{a[opt]}""#,
+                    "type mismatch: expected index to be type `Int`, but found built-in type \
+                     `None`",
+                ),
+                (
+                    r#""~{length(select_first([opt]))}""#,
+                    "type mismatch: argument to function `length` expects type `Object`, type \
+                     `String`, generic type `Array[X]`, or generic type `Map[K, V]`, but found \
+                     built-in type `None`",
+                ),
+                (
+                    r#""~{select_first([])}""#,
+                    "call to function `select_first` failed: array is empty",
+                ),
+                (
+                    r#""~{sopt + ("a" + select_first([]))}""#,
+                    "call to function `select_first` failed: array is empty",
+                ),
+                (
+                    r#""~{select_first([opt, 5]) + select_first([])}""#,
+                    "call to function `select_first` failed: array is empty",
+                ),
+                (r#""~{opt} ~{a[10]}""#, "array index 10 is out of range"),
+                (
+                    r#""~{select_first([opt])} ~{a[10]}""#,
+                    "array index 10 is out of range",
+                ),
+                (r#""~{aopt[a[10]]}""#, "array index 10 is out of range"),
+                (r#""~{aopt[1 / 0]}""#, "attempt to divide by zero"),
+                (r#""~{"~{opt}x" + 1 / 0}""#, "attempt to divide by zero"),
+                (
+                    r#""~{"~{a[10]}" + select_first([opt])}""#,
+                    "array index 10 is out of range",
+                ),
+                (
+                    r#""~{(if defined(select_first([opt])) then "a" else "b") + "~{a[10]}"}""#,
+                    "array index 10 is out of range",
+                ),
+            ] {
+                let diagnostic = match eval_v1_expr(&env, version, source).await {
+                    Ok(_) => panic!("{source} should fail on WDL {version}"),
+                    Err(diagnostic) => diagnostic,
+                };
+                assert_eq!(diagnostic.message(), expected, "{source} on WDL {version}");
+            }
+        }
+
+        let diagnostic = eval_v1_expr(&env, V1::Four, r#""~{opt! + a[10]}""#)
+            .await
+            .expect_err("should fail with array index out of range");
+        assert_eq!(diagnostic.message(), "array index 10 is out of range");
+    }
+
+    #[tokio::test]
+    async fn placeholder_none_would_cause_error() {
+        let mut env = TestEnv::default();
+        env.insert_name("opt", Value::new_none(Type::None));
+        env.insert_name("sopt", Value::new_none(Type::None));
+        env.insert_name("bopt", Value::new_none(Type::None));
+        env.insert_name("aopt", Value::new_none(Type::None));
+        env.insert_name("popt", Value::new_none(Type::None));
+
+        for version in [V1::Zero, V1::One, V1::Two, V1::Three, V1::Four] {
+            for source in [
+                r#""~{select_first([opt])}""#,
+                r#""~{defined(select_first([opt]))}""#,
+                r#""~{select_first([select_first([opt]), 5])}""#,
+                r#""~{select_first([opt]) == None}""#,
+                r#""~{if true then select_first([opt]) else 0}""#,
+                r#""~{sopt + select_first([opt, 5])}""#,
+                r#""~{"~{select_first([opt])}"}""#,
+                r#""~{default="d" select_first([opt])}""#,
+                r#""~{(if defined(select_first([opt])) then "a" else "b") + "~{5}"}""#,
+                r#""~{opt + 5}""#,
+                r#""~{opt - 5}""#,
+                r#""~{opt * 5}""#,
+                r#""~{opt / 5}""#,
+                r#""~{opt % 5}""#,
+                r#""~{5 + opt}""#,
+                r#""~{5 - opt}""#,
+                r#""~{5 * opt}""#,
+                r#""~{5 / opt}""#,
+                r#""~{5 % opt}""#,
+                r#""~{opt < 5}""#,
+                r#""~{opt >= 5}""#,
+                r#""~{5 <= opt}""#,
+                r#""~{-opt}""#,
+                r#""~{!bopt}""#,
+                r#""~{bopt || true}""#,
+                r#""~{bopt && false}""#,
+                r#""~{false || bopt}""#,
+                r#""~{true && bopt}""#,
+                r#""~{aopt[0]}""#,
+                r#""~{popt.left}""#,
+            ] {
+                let value = eval_v1_expr(&env, version, source)
+                    .await
+                    .unwrap_or_else(|_| panic!("{source} should evaluate on WDL {version}"));
+                assert_eq!(
+                    value.unwrap_string().as_str(),
+                    "",
+                    "{source} on WDL {version}"
+                );
+            }
+
+            for (source, expected) in [
+                (r#""~{opt}""#, ""),
+                (r#""x~{opt}y""#, "xy"),
+                (r#""~{defined(opt)}""#, "false"),
+                (r#""~{opt == None}""#, "true"),
+                (r#""~{opt != 5}""#, "true"),
+                (r#""~{true || bopt}""#, "true"),
+                (r#""~{false && bopt}""#, "false"),
+                (r#""~{defined("x" + sopt)}""#, "false"),
+                (r#""~{select_first(["x" + sopt, "d"])}""#, "d"),
+                (r#""~{select_first([opt, 5])}""#, "5"),
+                (r#""~{sep="," select_all([opt, 5])}""#, "5"),
+                (r#""~{select_first([opt])} ~{5}""#, " 5"),
+                (r#""~{defined("~{select_first([opt])}")}""#, "true"),
+                (r#""~{"~{select_first([opt])}" + "bar"}""#, "bar"),
+                (r#""a~{"~{select_first([opt])}b"}c""#, "abc"),
+            ] {
+                let value = eval_v1_expr(&env, version, source)
+                    .await
+                    .unwrap_or_else(|_| panic!("{source} should evaluate on WDL {version}"));
+                assert_eq!(
+                    value.unwrap_string().as_str(),
+                    expected,
+                    "{source} on WDL {version}"
+                );
+            }
+        }
+
+        for version in [V1::Two, V1::Three, V1::Four] {
+            for source in [r#""~{opt ** 5}""#, r#""~{5 ** opt}""#] {
+                let value = eval_v1_expr(&env, version, source)
+                    .await
+                    .unwrap_or_else(|_| panic!("{source} should evaluate on WDL {version}"));
+                assert_eq!(
+                    value.unwrap_string().as_str(),
+                    "",
+                    "{source} on WDL {version}"
+                );
+            }
+        }
+
+        for source in [
+            r#""~{opt!}""#,
+            r#""~{defined(opt!)}""#,
+            r#""~{opt! == None}""#,
+            r#""~{select_first([opt!], 5)}""#,
+        ] {
+            let value = eval_v1_expr(&env, V1::Four, source)
+                .await
+                .unwrap_or_else(|_| panic!("{source} should evaluate"));
+            assert_eq!(value.unwrap_string().as_str(), "", "{source}");
+        }
+
+        let value = eval_v1_expr(&env, V1::Four, r#""x~{opt!}y""#)
+            .await
+            .unwrap();
+        assert_eq!(value.unwrap_string().as_str(), "xy");
+
+        let value = eval_v1_expr(&env, V1::Four, r#""~{"~{"foo" + sopt!}" + "bar"}""#)
+            .await
+            .unwrap();
+        assert_eq!(value.unwrap_string().as_str(), "bar");
     }
 
     #[tokio::test]
@@ -2574,6 +3160,72 @@ pub(crate) mod tests {
 
         let value = eval_v1_expr(&env, V1::Zero, r#"!false"#).await.unwrap();
         assert!(value.unwrap_boolean());
+    }
+
+    #[tokio::test]
+    async fn unwrap_expr() {
+        let mut env = TestEnv::default();
+        env.insert_name("maybe_five", 5);
+        env.insert_name("none", Value::new_none(Type::None));
+        env.insert_name("salutation", PrimitiveValue::new_string("hello"));
+        env.insert_name("name1", Value::new_none(Type::None));
+        env.insert_name("name2", PrimitiveValue::new_string("Fred"));
+
+        let value = eval_v1_expr(&env, V1::Four, "maybe_five!").await.unwrap();
+        assert_eq!(value.unwrap_integer(), 5);
+
+        let value = eval_v1_expr(&env, V1::Four, "maybe_five! + 10")
+            .await
+            .unwrap();
+        assert_eq!(value.unwrap_integer(), 15);
+
+        let value = eval_v1_expr(&env, V1::Four, "-maybe_five!").await.unwrap();
+        assert_eq!(value.unwrap_integer(), -5);
+
+        let value = eval_v1_expr(&env, V1::Four, "[1, None][0]!").await.unwrap();
+        assert_eq!(value.unwrap_integer(), 1);
+
+        let value = eval_v1_expr(&env, V1::Four, "maybe_five! == 5")
+            .await
+            .unwrap();
+        assert!(value.unwrap_boolean());
+
+        let diagnostic = eval_v1_expr(&env, V1::Four, "none!").await.unwrap_err();
+        assert_eq!(diagnostic.message(), "cannot unwrap a `None` value");
+
+        let diagnostic = eval_v1_expr(&env, V1::Four, "[1, None][1]!")
+            .await
+            .unwrap_err();
+        assert_eq!(diagnostic.message(), "cannot unwrap a `None` value");
+
+        let value = eval_v1_expr(
+            &env,
+            V1::Four,
+            r#""~{salutation + ' ' + name1! + ' '}nice to meet you!""#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value.unwrap_string().as_str(), "nice to meet you!");
+
+        let value = eval_v1_expr(
+            &env,
+            V1::Four,
+            r#""~{salutation + ' ' + name2! + ', '}nice to meet you!""#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            value.unwrap_string().as_str(),
+            "hello Fred, nice to meet you!"
+        );
+
+        let diagnostic = eval_v1_expr(&env, V1::Three, "maybe_five!")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "use of the unwrap operator requires WDL version 1.4"
+        );
     }
 
     #[tokio::test]
@@ -3421,6 +4073,18 @@ pub(crate) mod tests {
             "evaluation of arithmetic expression resulted in overflow"
         );
 
+        let diagnostic = eval_v1_expr(
+            &env,
+            V1::Zero,
+            &format!(r#"{max:?} + {max:?}"#, max = f64::MAX),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
+
         let value = eval_v1_expr(&env, V1::Zero, r#""foo" + 1234"#)
             .await
             .unwrap();
@@ -3502,6 +4166,18 @@ pub(crate) mod tests {
             diagnostic.message(),
             "evaluation of arithmetic expression resulted in overflow"
         );
+
+        let diagnostic = eval_v1_expr(
+            &env,
+            V1::Zero,
+            &format!(r#"{min:?} - {max:?}"#, min = f64::MIN, max = f64::MAX),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
     }
 
     #[tokio::test]
@@ -3534,6 +4210,14 @@ pub(crate) mod tests {
             diagnostic.message(),
             "evaluation of arithmetic expression resulted in overflow"
         );
+
+        let diagnostic = eval_v1_expr(&env, V1::Zero, &format!(r#"{max:?} * 2"#, max = f64::MAX))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
     }
 
     #[tokio::test]
@@ -3560,9 +4244,26 @@ pub(crate) mod tests {
         let diagnostic = eval_v1_expr(&env, V1::Zero, r#"10 / 0"#).await.unwrap_err();
         assert_eq!(diagnostic.message(), "attempt to divide by zero");
 
+        let diagnostic = eval_v1_expr(&env, V1::Zero, r#"10.0 / 0.0"#)
+            .await
+            .unwrap_err();
+        assert_eq!(diagnostic.message(), "attempt to divide by zero");
+
         let diagnostic = eval_v1_expr(&env, V1::Zero, &format!(r#"{min} / -1"#, min = i64::MIN))
             .await
             .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
+
+        let diagnostic = eval_v1_expr(
+            &env,
+            V1::Zero,
+            &format!(r#"{max:?} / ( 1 / {max:?})"#, max = f64::MAX),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             diagnostic.message(),
             "evaluation of arithmetic expression resulted in overflow"
@@ -3584,16 +4285,37 @@ pub(crate) mod tests {
         let value = eval_v1_expr(&env, V1::Zero, r#"5.25 % 1.3"#).await.unwrap();
         approx::assert_relative_eq!(value.unwrap_float(), 0.04999999999999982);
 
-        let diagnostic = eval_v1_expr(&env, V1::Zero, r#"5 % 0"#).await.unwrap_err();
-        assert_eq!(diagnostic.message(), "attempt to divide by zero");
+        // The quotient is truncated toward zero, so the result takes the sign
+        // of the left-hand operand
+        let value = eval_v1_expr(&env, V1::Zero, r#"-5 % 2"#).await.unwrap();
+        assert_eq!(value.unwrap_integer(), -1);
 
-        let diagnostic = eval_v1_expr(&env, V1::Zero, &format!(r#"{min} % -1"#, min = i64::MIN))
+        let value = eval_v1_expr(&env, V1::Zero, r#"5 % -2"#).await.unwrap();
+        assert_eq!(value.unwrap_integer(), 1);
+
+        let value = eval_v1_expr(&env, V1::Zero, r#"-5 % -2"#).await.unwrap();
+        assert_eq!(value.unwrap_integer(), -1);
+
+        let value = eval_v1_expr(&env, V1::Zero, r#"5.5 % 2.0"#).await.unwrap();
+        approx::assert_relative_eq!(value.unwrap_float(), 1.5);
+
+        let value = eval_v1_expr(&env, V1::Zero, r#"-5.5 % 2.0"#).await.unwrap();
+        approx::assert_relative_eq!(value.unwrap_float(), -1.5);
+
+        let value = eval_v1_expr(&env, V1::Zero, r#"5.5 % -2.0"#).await.unwrap();
+        approx::assert_relative_eq!(value.unwrap_float(), 1.5);
+
+        // The exact result is zero even though the intermediate quotient
+        // overflows
+        let value = eval_v1_expr(&env, V1::Zero, &format!(r#"{min} % -1"#, min = i64::MIN))
             .await
-            .unwrap_err();
-        assert_eq!(
-            diagnostic.message(),
-            "evaluation of arithmetic expression resulted in overflow"
-        );
+            .unwrap();
+        assert_eq!(value.unwrap_integer(), 0);
+
+        for expr in ["5 % 0", "5.5 % 0", "5 % 0.0", "5.5 % 0.0", "5.5 % -0.0"] {
+            let diagnostic = eval_v1_expr(&env, V1::Zero, expr).await.unwrap_err();
+            assert_eq!(diagnostic.message(), "attempt to divide by zero", "{expr}");
+        }
     }
 
     #[tokio::test]
@@ -3626,6 +4348,14 @@ pub(crate) mod tests {
         approx::assert_relative_eq!(value.unwrap_float(), 625.0);
 
         let diagnostic = eval_v1_expr(&env, V1::Two, &format!(r#"{max} ** 2"#, max = i64::MAX))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "evaluation of arithmetic expression resulted in overflow"
+        );
+
+        let diagnostic = eval_v1_expr(&env, V1::Two, &format!(r#"{max:?} ** 2"#, max = f64::MAX))
             .await
             .unwrap_err();
         assert_eq!(
@@ -3675,13 +4405,13 @@ pub(crate) mod tests {
             "function `min` requires no more than 2 arguments but 10 were supplied"
         );
 
-        let diagnostic = eval_v1_expr(&env, V1::One, "min('1', 2)")
+        let diagnostic = eval_v1_expr(&env, V1::One, "min(true, 2)")
             .await
             .unwrap_err();
         assert_eq!(
             diagnostic.message(),
             "type mismatch: argument to function `min` expects type `Int` or type `Float`, but \
-             found type `String`"
+             found type `Boolean`"
         );
     }
 
@@ -3718,12 +4448,29 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(diagnostic.message(), "array index 10 is out of range");
 
+        let value = eval_v1_expr(&env, V1::Zero, r#"foo["1"]"#).await.unwrap();
+        assert_eq!(value.unwrap_integer(), 2);
+
         let diagnostic = eval_v1_expr(&env, V1::Zero, r#"foo["10"]"#)
+            .await
+            .unwrap_err();
+        assert_eq!(diagnostic.message(), "array index 10 is out of range");
+
+        let diagnostic = eval_v1_expr(&env, V1::Zero, r#"foo[true]"#)
             .await
             .unwrap_err();
         assert_eq!(
             diagnostic.message(),
-            "type mismatch: expected index to be type `Int`, but found type `String`"
+            "type mismatch: expected index to be type `Int`, but found type `Boolean`"
+        );
+
+        let diagnostic = eval_v1_expr(&env, V1::Zero, r#"foo["abc"]"#)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "type mismatch: expected type `Int`, but found type `String`: cannot coerce type \
+             `String` to type `Int`: `abc` is not a valid integer"
         );
 
         let value = eval_v1_expr(&env, V1::Zero, r#"bar["foo"]"#).await.unwrap();
@@ -3844,6 +4591,113 @@ pub(crate) mod tests {
         assert_eq!(
             diagnostic.message(),
             "the map does not contain an entry for the specified key"
+        );
+    }
+
+    #[tokio::test]
+    async fn string_operator_coercions() {
+        let env = TestEnv::default();
+
+        approx::assert_relative_eq!(
+            eval_v1_expr(&env, V1::Two, r#"-"1.5""#)
+                .await
+                .unwrap()
+                .unwrap_float(),
+            -1.5
+        );
+        assert!(eval_v1_expr(&env, V1::Two, r#"-"bad""#).await.is_err());
+
+        approx::assert_relative_eq!(
+            eval_v1_expr(&env, V1::Two, r#""5" - 2"#)
+                .await
+                .unwrap()
+                .unwrap_float(),
+            3.0
+        );
+        approx::assert_relative_eq!(
+            eval_v1_expr(&env, V1::Two, r#""2" * "3""#)
+                .await
+                .unwrap()
+                .unwrap_float(),
+            6.0
+        );
+        assert!(eval_v1_expr(&env, V1::Two, r#""5" - "bad""#).await.is_err());
+        assert_eq!(
+            eval_v1_expr(&env, V1::Two, r#""1" + 2"#)
+                .await
+                .unwrap()
+                .unwrap_string()
+                .as_str(),
+            "12"
+        );
+        assert_eq!(
+            eval_v1_expr(&env, V1::Two, r#""1" + "2""#)
+                .await
+                .unwrap()
+                .unwrap_string()
+                .as_str(),
+            "12"
+        );
+
+        assert!(
+            eval_v1_expr(&env, V1::Two, r#"1 == "1""#)
+                .await
+                .unwrap()
+                .unwrap_boolean()
+        );
+        assert!(
+            eval_v1_expr(&env, V1::Two, r#""1" < 2"#)
+                .await
+                .unwrap()
+                .unwrap_boolean()
+        );
+        assert!(
+            eval_v1_expr(&env, V1::Two, r#"true == "TRUE""#)
+                .await
+                .unwrap()
+                .unwrap_boolean()
+        );
+        assert!(
+            !eval_v1_expr(&env, V1::Two, r#""a" == "b""#)
+                .await
+                .unwrap()
+                .unwrap_boolean()
+        );
+        assert!(eval_v1_expr(&env, V1::Two, r#"1 == "bad""#).await.is_err());
+
+        assert_eq!(
+            eval_v1_expr(&env, V1::Two, r#"{ 1: "one" }["1"]"#)
+                .await
+                .unwrap()
+                .unwrap_string()
+                .as_str(),
+            "one"
+        );
+        assert!(
+            eval_v1_expr(&env, V1::Two, r#"{ 1: "one" }["bad"]"#)
+                .await
+                .is_err()
+        );
+
+        let diagnostic = eval_v1_expr(&env, V1::Two, r#"!"bad""#).await.unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "type mismatch: expected type `Boolean`, but found type `String`: cannot coerce type \
+             `String` to type `Boolean`: `bad` is not a valid boolean"
+        );
+        let diagnostic = eval_v1_expr(&env, V1::Two, r#"if "bad" then 1 else 2"#)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "type mismatch: expected type `Boolean`, but found type `String`: cannot coerce type \
+             `String` to type `Boolean`: `bad` is not a valid boolean"
+        );
+        assert!(
+            eval_v1_expr(&env, V1::Two, r#""true" && !"false""#)
+                .await
+                .unwrap()
+                .unwrap_boolean()
         );
     }
 }

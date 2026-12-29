@@ -1,0 +1,14 @@
+Sprocket test result summary:
+
+Passed main::same::basic: 1 successful execution
+Passed main::same::BASIC: 1 successful execution
+Passed main::same::CON: 1 successful execution
+Passed main::same::NUL: 1 successful execution
+Passed main::same::basic: 1 successful execution
+Passed main::same::BASIC: 1 successful execution
+Passed main::same::CON: 1 successful execution
+Passed main::same::NUL: 1 successful execution
+Passed other::same::basic: 1 successful execution
+Passed other::same::BASIC: 1 successful execution
+Passed other::same::CON: 1 successful execution
+Passed other::same::NUL: 1 successful execution

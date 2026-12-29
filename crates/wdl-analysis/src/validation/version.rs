@@ -6,6 +6,7 @@ use wdl_ast::Diagnostic;
 use wdl_ast::Span;
 use wdl_ast::SupportedVersion;
 use wdl_ast::v1;
+use wdl_ast::v1::Exclamation;
 use wdl_ast::v1::Exponentiation;
 use wdl_ast::v1::Expr;
 use wdl_ast::v1::HintsKeyword;
@@ -81,6 +82,14 @@ fn env_var_requirement(span: Span) -> Diagnostic {
         .with_highlight(span)
 }
 
+/// Creates a "prefixed integer literal requirement" diagnostic.
+fn prefixed_integer_requirement(kind: &str, prefix: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!(
+        "use of {kind} (`{prefix}`) integer literal requires WDL version 1.1 or later"
+    ))
+    .with_highlight(span)
+}
+
 /// Creates a deprecation warning for a deprecated version feature flag.
 fn deprecated_version_feature_flag(flag_name: &str, span: Span) -> Diagnostic {
     Diagnostic::warning(format!(
@@ -95,15 +104,6 @@ fn unsupported_version(version: SupportedVersion, span: Span) -> Diagnostic {
     Diagnostic::error(format!("unsupported version {version}")).with_highlight(span)
 }
 
-/// Creates an "unstable WDL 1.4" diagnostic.
-fn unstable_wdl_1_4(span: Span) -> Diagnostic {
-    Diagnostic::error(
-        "WDL version 1.4 is unstable; set `feature_flags.wdl_1_4 = true` in your configuration to \
-         opt in",
-    )
-    .with_highlight(span)
-}
-
 /// Creates a "symbolic module path requires WDL 1.4" diagnostic.
 fn symbolic_path_requires_wdl_1_4(span: Span) -> Diagnostic {
     Diagnostic::error("use of a symbolic module path requires WDL version 1.4").with_highlight(span)
@@ -113,6 +113,16 @@ fn symbolic_path_requires_wdl_1_4(span: Span) -> Diagnostic {
 fn from_selection_requires_wdl_1_4(span: Span) -> Diagnostic {
     Diagnostic::error("use of a `from` selection clause requires WDL version 1.4")
         .with_highlight(span)
+}
+
+/// Creates an "unwrap operator requirement" diagnostic.
+fn unwrap_requirement(span: Span) -> Diagnostic {
+    Diagnostic::error("use of the unwrap operator requires WDL version 1.4").with_highlight(span)
+}
+
+/// Creates a "validation block requires WDL 1.4" diagnostic.
+fn validation_block_requires_wdl_1_4(span: Span) -> Diagnostic {
+    Diagnostic::error("use of a `validation` block requires WDL version 1.4").with_highlight(span)
 }
 
 /// Tracks the state of a deprecated version feature flag.
@@ -130,8 +140,8 @@ struct DeprecatedVersionFeatureFlag {
 pub struct VersionVisitor {
     /// The state of the deprecated `wdl_1_3` feature flag.
     wdl_1_3_ff: DeprecatedVersionFeatureFlag,
-    /// Whether the `wdl_1_4` feature flag is enabled.
-    wdl_1_4_enabled: bool,
+    /// The state of the deprecated `wdl_1_4` feature flag.
+    wdl_1_4_ff: DeprecatedVersionFeatureFlag,
     /// Stores the supported version of the WDL document we're visiting.
     version: Option<SupportedVersion>,
 }
@@ -139,15 +149,15 @@ pub struct VersionVisitor {
 impl Visitor for VersionVisitor {
     fn register(&mut self, config: &Config) {
         self.wdl_1_3_ff.explicitly_disabled = !config.feature_flags().wdl_1_3();
-        self.wdl_1_4_enabled = config.feature_flags().wdl_1_4();
+        self.wdl_1_4_ff.explicitly_disabled = !config.feature_flags().wdl_1_4();
     }
 
     fn reset(&mut self) {
         let wdl_1_3_ff = self.wdl_1_3_ff;
-        let wdl_1_4_enabled = self.wdl_1_4_enabled;
+        let wdl_1_4_ff = self.wdl_1_4_ff;
         *self = Default::default();
         self.wdl_1_3_ff = wdl_1_3_ff;
-        self.wdl_1_4_enabled = wdl_1_4_enabled;
+        self.wdl_1_4_ff = wdl_1_4_ff;
     }
 
     fn document(
@@ -174,12 +184,14 @@ impl Visitor for VersionVisitor {
             return;
         }
 
-        // Emit a deprecation warning if the user explicitly disabled WDL 1.3
-        // and we encounter a WDL 1.3 document.
+        // Emit a deprecation warning if the user explicitly disabled a version
+        // feature flag and we encounter a document declaring that version.
         if let Some(version) = self.version {
             match version {
                 SupportedVersion::V1(V1::Three)
-                    if self.wdl_1_3_ff.explicitly_disabled && !self.wdl_1_3_ff.warning_emitted =>
+                    if self.wdl_1_3_ff.explicitly_disabled
+                        && !self.wdl_1_3_ff.warning_emitted
+                        && stmt.version().text() == "1.3" =>
                 {
                     diagnostics.add(deprecated_version_feature_flag(
                         "wdl_1_3",
@@ -187,8 +199,16 @@ impl Visitor for VersionVisitor {
                     ));
                     self.wdl_1_3_ff.warning_emitted = true;
                 }
-                SupportedVersion::V1(V1::Four) if !self.wdl_1_4_enabled => {
-                    diagnostics.add(unstable_wdl_1_4(stmt.version().span()));
+                SupportedVersion::V1(V1::Four)
+                    if self.wdl_1_4_ff.explicitly_disabled
+                        && !self.wdl_1_4_ff.warning_emitted
+                        && stmt.version().text() == "1.4" =>
+                {
+                    diagnostics.add(deprecated_version_feature_flag(
+                        "wdl_1_4",
+                        stmt.version().span(),
+                    ));
+                    self.wdl_1_4_ff.warning_emitted = true;
                 }
                 // TODO ACF 2025-10-21: This is an unfortunate consequence of
                 // using `#[non_exhaustive]` on the version enums. We should
@@ -224,6 +244,23 @@ impl Visitor for VersionVisitor {
             diagnostics.add(from_selection_requires_wdl_1_4(from.span()));
         } else if let v1::ImportSource::ModulePath(path) = stmt.source() {
             diagnostics.add(symbolic_path_requires_wdl_1_4(path.span()));
+        }
+    }
+
+    fn validation_block(
+        &mut self,
+        diagnostics: &mut Diagnostics,
+        reason: VisitReason,
+        block: &v1::ValidationBlock,
+    ) {
+        if reason == VisitReason::Exit {
+            return;
+        }
+
+        if let Some(version) = self.version
+            && version < SupportedVersion::V1(V1::Four)
+        {
+            diagnostics.add(validation_block_requires_wdl_1_4(block.keyword().span()));
         }
     }
 
@@ -307,11 +344,37 @@ impl Visitor for VersionVisitor {
                             .span(),
                     ));
                 }
+                Expr::Unwrap(e) if version < SupportedVersion::V1(V1::Four) => {
+                    diagnostics.add(unwrap_requirement(
+                        e.token::<Exclamation<_>>()
+                            .expect("should have operator")
+                            .span(),
+                    ));
+                }
                 v1::Expr::Literal(v1::LiteralExpr::String(s))
                     if version < SupportedVersion::V1(V1::Two)
                         && s.kind() == v1::LiteralStringKind::Multiline =>
                 {
                     diagnostics.add(multiline_string_requirement(s.span()));
+                }
+                v1::Expr::Literal(v1::LiteralExpr::Integer(i))
+                    if version < SupportedVersion::V1(V1::One) =>
+                {
+                    let token = i.integer();
+                    let text = token.text();
+                    if text.starts_with("0o") || text.starts_with("0O") {
+                        diagnostics.add(prefixed_integer_requirement(
+                            "an octal",
+                            "0o",
+                            token.span(),
+                        ));
+                    } else if text.starts_with("0b") || text.starts_with("0B") {
+                        diagnostics.add(prefixed_integer_requirement(
+                            "a binary",
+                            "0b",
+                            token.span(),
+                        ));
+                    }
                 }
                 _ => {}
             }

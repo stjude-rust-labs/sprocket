@@ -1,22 +1,29 @@
 //! SQLite database implementation.
 
 use std::path::Path;
-use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::DateTime;
 use chrono::Utc;
+use sqlx::FromRow;
+use sqlx::Row as _;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::sqlite::SqliteJournalMode;
+use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::sqlite::SqliteRow;
 use sqlx::sqlite::SqliteSynchronous;
 use uuid::Uuid;
 
+use super::Cursor;
 use super::Database;
 use super::DatabaseError;
+use super::ListPage;
 use super::NewTask;
 use super::Result;
+use super::RunBackend;
+use super::TaskWrite;
 use super::models::IndexLogEntry;
 use super::models::LogSource;
 use super::models::Run;
@@ -30,20 +37,63 @@ use super::models::TaskStatus;
 /// Default page size for pagination.
 const DEFAULT_PAGE_SIZE: i64 = 100;
 
-/// Default offset for pagination.
-const DEFAULT_OFFSET: i64 = 0;
+/// Column alias for the cursor's `created_at` text in list queries.
+const CURSOR_CREATED_AT: &str = "cursor_created_at";
 
-/// SQLite connection string prefix.
-const SQLITE_CONNECTION_PREFIX: &str = "sqlite:";
+/// Column alias for the cursor's row ID in list queries.
+const CURSOR_ID: &str = "cursor_id";
+
+/// Returns the number of rows to fetch for a page of `limit` records.
+///
+/// One extra row is fetched to learn whether another page exists without
+/// counting the remaining rows.
+fn fetch_limit(limit: Option<i64>) -> (i64, i64) {
+    let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE).max(0);
+    (limit, limit.saturating_add(1))
+}
+
+/// Converts rows fetched with [`fetch_limit`] into a page.
+///
+/// Each row must include the [`CURSOR_CREATED_AT`] and [`CURSOR_ID`]
+/// columns. When more than `limit` rows were fetched, the extra row is
+/// dropped and the page's cursor points at the last kept record.
+fn into_page<T>(mut rows: Vec<SqliteRow>, limit: i64) -> Result<ListPage<T>>
+where
+    T: for<'r> FromRow<'r, SqliteRow>,
+{
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let next = if rows.len() > limit {
+        rows.truncate(limit);
+        match rows.last() {
+            Some(row) => Some(Cursor {
+                created_at: row.try_get(CURSOR_CREATED_AT)?,
+                id: row.try_get(CURSOR_ID)?,
+            }),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let records = rows
+        .iter()
+        .map(T::from_row)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(ListPage { records, next })
+}
 
 /// Store temporary tables and indices in memory for faster operations.
 const SQLITE_TEMP_STORE: &str = "memory";
 
-/// Set memory-mapped I/O size to 4GiB for improved read performance.
-const SQLITE_MMAP_SIZE: &str = "4294967296";
+/// Disable memory-mapped I/O to avoid mapping faults on shared filesystems.
+const SQLITE_MMAP_SIZE: &str = "0";
 
 /// Set page size to 32KB to reduce I/O operations for sequential scans.
 const SQLITE_PAGE_SIZE: &str = "32768";
+
+/// Allocate SQLite's page cache: `page_size` (32KB) x `cache_size` (2000
+/// pages) is ~62.5MB.
+const SQLITE_CACHE_SIZE: &str = "2000";
 
 /// Enable foreign key constraint enforcement for referential integrity.
 const SQLITE_FOREIGN_KEYS: &str = "on";
@@ -56,11 +106,11 @@ const EXPECTED_VERSION: &str = "1";
 
 /// Configure 30-second timeout when database is locked to allow concurrent
 /// processes time to complete their writes under heavy parallel access.
-const SQLITE_BUSY_TIMEOUT: &str = "30000";
+const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Allocate approximately 8MB for SQLite page cache for improved query
-/// performance.
-const SQLITE_CACHE_SIZE: &str = "2000";
+/// Limit competing connections because SQLite permits only one writer at a
+/// time.
+const SQLITE_MAX_CONNECTIONS: u32 = 5;
 
 /// SQLite database implementation.
 #[derive(Debug, Clone)]
@@ -80,19 +130,27 @@ impl SqliteDatabase {
             std::fs::create_dir_all(parent)?;
         }
 
-        let database_url = format!("{}//{}", SQLITE_CONNECTION_PREFIX, path.display());
-        let options = SqliteConnectOptions::from_str(&database_url)?
+        // Pass the path directly: in a URL, characters such as `?` and `#` (for
+        // example, in a Windows `\\?\` path) would be read as URL syntax.
+        let options = SqliteConnectOptions::new()
+            .filename(path)
             .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Delete)
+            .busy_timeout(SQLITE_BUSY_TIMEOUT)
+            // Keep the rollback journal between commits to reduce filesystem
+            // metadata operations. Avoid WAL because independent processes
+            // previously encountered recovery errors.
+            .journal_mode(SqliteJournalMode::Persist)
             .synchronous(SqliteSynchronous::Normal)
             .pragma("temp_store", SQLITE_TEMP_STORE)
             .pragma("mmap_size", SQLITE_MMAP_SIZE)
             .pragma("page_size", SQLITE_PAGE_SIZE)
             .pragma("foreign_keys", SQLITE_FOREIGN_KEYS)
-            .pragma("busy_timeout", SQLITE_BUSY_TIMEOUT)
             .pragma("cache_size", SQLITE_CACHE_SIZE);
 
-        let pool = SqlitePool::connect_with(options).await?;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(SQLITE_MAX_CONNECTIONS)
+            .connect_with(options)
+            .await?;
         Self::from_pool(pool).await
     }
 
@@ -176,20 +234,29 @@ impl Database for SqliteDatabase {
         Ok(session)
     }
 
-    async fn list_sessions(&self, limit: Option<i64>, offset: Option<i64>) -> Result<Vec<Session>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+    async fn list_sessions(
+        &self,
+        limit: Option<i64>,
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Session>> {
+        let (limit, fetch) = fetch_limit(limit);
 
-        let sessions: Vec<Session> = sqlx::query_as(
-            "select uuid, subcommand, created_by, created_at, heartbeat_at from sessions order by \
-             created_at desc limit ? offset ?",
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
+        let mut query = String::from(
+            "select uuid, subcommand, created_by, created_at, heartbeat_at, cast(created_at as \
+             text) as cursor_created_at, id as cursor_id from sessions",
+        );
+        if after.is_some() {
+            query.push_str(" where (created_at, id) < (?, ?)");
+        }
+        query.push_str(" order by created_at desc, id desc limit ?");
 
-        Ok(sessions)
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
+
+        into_page(rows, limit)
     }
 
     async fn count_sessions(&self) -> Result<i64> {
@@ -216,8 +283,8 @@ impl Database for SqliteDatabase {
             "insert into runs (uuid, session_id, name, source, target, status, inputs) select ?, \
              s.id, ?, ?, ?, ?, ? from sessions s where s.uuid = ? returning uuid, (select uuid \
              from sessions where id = session_id) as session_uuid, name, source, target, status, \
-             inputs, outputs, error, directory, index_directory, started_at, completed_at, \
-             created_at",
+             inputs, outputs, error, directory, index_directory, backend, transfer_totals, \
+             started_at, completed_at, created_at",
         )
         .bind(id.to_string())
         .bind(name)
@@ -304,6 +371,76 @@ impl Database for SqliteDatabase {
         Ok(())
     }
 
+    // Overrides the trait's default two-write implementation (status, then
+    // started_at) with a single statement/commit; every run takes this
+    // path, so halving its commit count matters on slow/contended storage.
+    async fn start_run(&self, id: Uuid, started_at: DateTime<Utc>) -> Result<()> {
+        sqlx::query("update runs set status = ?, started_at = ? where uuid = ?")
+            .bind(RunStatus::Running)
+            .bind(started_at)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    // See the note on `start_run` above
+    async fn complete_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()> {
+        sqlx::query("update runs set status = ?, completed_at = ? where uuid = ?")
+            .bind(RunStatus::Completed)
+            .bind(completed_at)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    // See the note on `start_run` above
+    async fn fail_run(&self, id: Uuid, error: &str, completed_at: DateTime<Utc>) -> Result<()> {
+        sqlx::query("update runs set status = ?, error = ?, completed_at = ? where uuid = ?")
+            .bind(RunStatus::Failed)
+            .bind(error)
+            .bind(completed_at)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    // See the note on `start_run` above
+    async fn cancel_run(&self, id: Uuid, completed_at: DateTime<Utc>) -> Result<()> {
+        sqlx::query("update runs set status = ?, completed_at = ? where uuid = ?")
+            .bind(RunStatus::Canceled)
+            .bind(completed_at)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    // Combines `update_run_outputs` + `complete_run` into one statement/
+    // commit
+    async fn complete_run_with_outputs(
+        &self,
+        id: Uuid,
+        completed_at: DateTime<Utc>,
+        outputs: &str,
+    ) -> Result<()> {
+        sqlx::query("update runs set status = ?, completed_at = ?, outputs = ? where uuid = ?")
+            .bind(RunStatus::Completed)
+            .bind(completed_at)
+            .bind(outputs)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
     async fn update_run_error(&self, id: Uuid, error: &str) -> Result<()> {
         sqlx::query("update runs set error = ? where uuid = ?")
             .bind(error)
@@ -334,12 +471,32 @@ impl Database for SqliteDatabase {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn update_run_backend(&self, id: Uuid, backend: &RunBackend) -> Result<bool> {
+        let result = sqlx::query("update runs set backend = ? where uuid = ?")
+            .bind(backend.to_json())
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn update_run_transfer_totals(&self, id: Uuid, transfer_totals: &str) -> Result<bool> {
+        let result = sqlx::query("update runs set transfer_totals = ? where uuid = ?")
+            .bind(transfer_totals)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn get_run(&self, id: Uuid) -> Result<Option<Run>> {
         let run: Option<Run> = sqlx::query_as(
             "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
-             r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.started_at, \
-             r.completed_at, r.created_at from runs r join sessions s on r.session_id = s.id \
-             where r.uuid = ?",
+             r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.backend, \
+             r.transfer_totals, r.started_at, r.completed_at, r.created_at from runs r join \
+             sessions s on r.session_id = s.id where r.uuid = ?",
         )
         .bind(id.to_string())
         .fetch_optional(&self.pool)
@@ -352,37 +509,35 @@ impl Database for SqliteDatabase {
         &self,
         status: Option<RunStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<Run>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Run>> {
+        let (limit, fetch) = fetch_limit(limit);
 
-        let runs: Vec<Run> = if let Some(status) = status {
-            sqlx::query_as(
-                "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
-                 r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.started_at, \
-                 r.completed_at, r.created_at from runs r join sessions s on r.session_id = s.id \
-                 where r.status = ? order by r.created_at desc limit ? offset ?",
-            )
-            .bind(status)
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as(
-                "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
-                 r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.started_at, \
-                 r.completed_at, r.created_at from runs r join sessions s on r.session_id = s.id \
-                 order by r.created_at desc limit ? offset ?",
-            )
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.pool)
-            .await?
-        };
+        let mut query = String::from(
+            "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
+             r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.backend, \
+             r.transfer_totals, r.started_at, r.completed_at, r.created_at, cast(r.created_at as \
+             text) as cursor_created_at, r.id as cursor_id from runs r join sessions s on \
+             r.session_id = s.id where 1=1",
+        );
+        if status.is_some() {
+            query.push_str(" and r.status = ?");
+        }
+        if after.is_some() {
+            query.push_str(" and (r.created_at, r.id) < (?, ?)");
+        }
+        query.push_str(" order by r.created_at desc, r.id desc limit ?");
 
-        Ok(runs)
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
+        if let Some(status) = status {
+            q = q.bind(status);
+        }
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
+
+        into_page(rows, limit)
     }
 
     async fn count_runs(&self, status: Option<RunStatus>) -> Result<i64> {
@@ -403,9 +558,9 @@ impl Database for SqliteDatabase {
     async fn list_runs_by_session(&self, session_id: Uuid) -> Result<Vec<Run>> {
         let runs: Vec<Run> = sqlx::query_as(
             "select r.uuid, s.uuid as session_uuid, r.name, r.source, r.target, r.status, \
-             r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.started_at, \
-             r.completed_at, r.created_at from runs r join sessions s on r.session_id = s.id \
-             where s.uuid = ? order by r.created_at",
+             r.inputs, r.outputs, r.error, r.directory, r.index_directory, r.backend, \
+             r.transfer_totals, r.started_at, r.completed_at, r.created_at from runs r join \
+             sessions s on r.session_id = s.id where s.uuid = ? order by r.created_at",
         )
         .bind(session_id.to_string())
         .fetch_all(&self.pool)
@@ -534,17 +689,19 @@ impl Database for SqliteDatabase {
         // missing call id and raises the attempt number to the larger of the
         // two rather than discarding them.
         let task: Task = sqlx::query_as(
-            "insert into tasks (name, run_id, status, call_id, attempt) select ?, r.id, ?, ?, ? \
-             from runs r where r.uuid = ? on conflict(\"name\") do update set call_id = \
-             coalesce(tasks.call_id, excluded.call_id), attempt = max(tasks.attempt, \
+            "insert into tasks (name, run_id, status, call_id, attempt, created_at) select ?, \
+             r.id, ?, ?, ?, ? from runs r where r.uuid = ? on conflict(\"name\") do update set \
+             call_id = coalesce(tasks.call_id, excluded.call_id), attempt = max(tasks.attempt, \
              excluded.attempt) returning name, (select uuid from runs where id = run_id) as \
-             run_uuid, status, exit_status, error, call_id, attempt, \"constraints\", \
-             retry_cause, created_at, started_at, completed_at",
+             run_uuid, status, exit_status, exit_signal, termination_reason, error, call_id, \
+             attempt, \"constraints\", retry_cause, utilization, submitted_at, external_id, \
+             hosts, created_at, started_at, completed_at",
         )
         .bind(task.name)
         .bind(task.status)
         .bind(task.call_id)
         .bind(task.attempt)
+        .bind(task.created_at)
         .bind(task.run_id.to_string())
         .fetch_one(&self.pool)
         .await?;
@@ -582,6 +739,71 @@ impl Database for SqliteDatabase {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn update_task_external_id(&self, name: &str, external_id: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "update tasks
+             set external_id = ?
+             where name = ?",
+        )
+        .bind(external_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn update_task_hosts(&self, name: &str, hosts: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "update tasks
+             set hosts = ?
+             where name = ?",
+        )
+        .bind(hosts)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn update_task_termination_reason(&self, name: &str, reason: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "update tasks
+             set termination_reason = ?
+             where name = ?",
+        )
+        .bind(reason)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn update_task_utilization(&self, name: &str, patch: &str) -> Result<bool> {
+        // No status guard: utilization is recorded at the attempt's
+        // termination, which races the completion event on the other channel,
+        // so the row is usually already in a terminal status.
+        //
+        // `json_patch` merges `patch` into the existing column server-side,
+        // avoiding a separate `SELECT` + Rust-side merge + `UPDATE` round
+        // trip; `coalesce(utilization, '{}')` treats a never-set column the
+        // same as an empty object so the first patch simply becomes the
+        // stored value.
+        let result = sqlx::query(
+            "update tasks
+             set utilization = json_patch(coalesce(utilization, '{}'), ?)
+             where name = ?",
+        )
+        .bind(patch)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn update_task_localizing(&self, name: &str) -> Result<bool> {
         let result = sqlx::query(
             "update tasks
@@ -596,13 +818,16 @@ impl Database for SqliteDatabase {
         Ok(result.rows_affected() > 0)
     }
 
-    async fn update_task_pending(&self, name: &str) -> Result<bool> {
+    async fn update_task_pending(&self, name: &str, submitted_at: DateTime<Utc>) -> Result<bool> {
+        // `coalesce` keeps the first observed submission time if the update
+        // is ever repeated.
         let result = sqlx::query(
             "update tasks
-             set status = ?
-             where name = ? and status in ('initializing', 'localizing')",
+             set status = ?, submitted_at = coalesce(submitted_at, ?)
+             where name = ? and status in ('initializing', 'localizing', 'pending')",
         )
         .bind(TaskStatus::Pending)
+        .bind(submitted_at)
         .bind(name)
         .execute(&self.pool)
         .await?;
@@ -645,16 +870,18 @@ impl Database for SqliteDatabase {
         &self,
         name: &str,
         exit_status: Option<i32>,
+        exit_signal: Option<i32>,
         completed_at: DateTime<Utc>,
     ) -> Result<bool> {
         let result = sqlx::query(
             "update tasks
-             set status = ?, exit_status = ?, completed_at = ?
+             set status = ?, exit_status = ?, exit_signal = ?, completed_at = ?
              where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
              'cached')",
         )
         .bind(TaskStatus::Completed)
         .bind(exit_status)
+        .bind(exit_signal)
         .bind(completed_at)
         .bind(name)
         .execute(&self.pool)
@@ -719,8 +946,10 @@ impl Database for SqliteDatabase {
 
     async fn get_task(&self, name: &str) -> Result<Task> {
         let task: Option<Task> = sqlx::query_as(
-            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
-                    t.call_id, t.attempt, t.\"constraints\", t.retry_cause,
+            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, \
+             t.termination_reason, t.error,
+                    t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
+             t.submitted_at, t.external_id, t.hosts,
                     t.created_at, t.started_at, t.completed_at
              from tasks t join runs r on t.run_id = r.id
              where t.name = ?",
@@ -737,15 +966,18 @@ impl Database for SqliteDatabase {
         run_id: Option<Uuid>,
         status: Option<TaskStatus>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<Task>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<Task>> {
+        let (limit, fetch) = fetch_limit(limit);
 
+        // Tasks have a text primary key, so the implicit `rowid` breaks ties.
         let mut query = String::from(
-            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.error,
-                    t.call_id, t.attempt, t.\"constraints\", t.retry_cause,
-                    t.created_at, t.started_at, t.completed_at
+            "select t.name, r.uuid as run_uuid, t.status, t.exit_status, t.exit_signal, \
+             t.termination_reason, t.error,
+                    t.call_id, t.attempt, t.\"constraints\", t.retry_cause, t.utilization, \
+             t.submitted_at, t.external_id, t.hosts,
+                    t.created_at, t.started_at, t.completed_at,
+                    cast(t.created_at as text) as cursor_created_at, t.rowid as cursor_id
              from tasks t join runs r on t.run_id = r.id where 1=1",
         );
 
@@ -755,9 +987,12 @@ impl Database for SqliteDatabase {
         if status.is_some() {
             query.push_str(" and t.status = ?");
         }
-        query.push_str(" order by t.created_at desc limit ? offset ?");
+        if after.is_some() {
+            query.push_str(" and (t.created_at, t.rowid) < (?, ?)");
+        }
+        query.push_str(" order by t.created_at desc, t.rowid desc limit ?");
 
-        let mut q = sqlx::query_as(sqlx::AssertSqlSafe(query));
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
 
         if let Some(run_id) = run_id {
             q = q.bind(run_id.to_string());
@@ -765,10 +1000,12 @@ impl Database for SqliteDatabase {
         if let Some(status) = status {
             q = q.bind(status);
         }
-        q = q.bind(limit).bind(offset);
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
 
-        let tasks: Vec<Task> = q.fetch_all(&self.pool).await?;
-        Ok(tasks)
+        into_page(rows, limit)
     }
 
     async fn count_tasks(&self, run_id: Option<Uuid>, status: Option<TaskStatus>) -> Result<i64> {
@@ -833,13 +1070,13 @@ impl Database for SqliteDatabase {
         task_name: &str,
         source: Option<LogSource>,
         limit: Option<i64>,
-        offset: Option<i64>,
-    ) -> Result<Vec<TaskLog>> {
-        let limit = limit.unwrap_or(DEFAULT_PAGE_SIZE);
-        let offset = offset.unwrap_or(DEFAULT_OFFSET);
+        after: Option<&Cursor>,
+    ) -> Result<ListPage<TaskLog>> {
+        let (limit, fetch) = fetch_limit(limit);
 
         let mut query = String::from(
-            "select id, task_name, source, chunk, created_at
+            "select id, task_name, source, chunk, created_at,
+                    cast(created_at as text) as cursor_created_at, id as cursor_id
              from task_logs
              where task_name = ?",
         );
@@ -847,18 +1084,23 @@ impl Database for SqliteDatabase {
         if source.is_some() {
             query.push_str(" and source = ?");
         }
-        query.push_str(" order by created_at asc limit ? offset ?");
+        if after.is_some() {
+            query.push_str(" and (created_at, id) > (?, ?)");
+        }
+        query.push_str(" order by created_at asc, id asc limit ?");
 
-        let mut q = sqlx::query_as(sqlx::AssertSqlSafe(query));
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
         q = q.bind(task_name);
 
         if let Some(source) = source {
             q = q.bind(source);
         }
-        q = q.bind(limit).bind(offset);
+        if let Some(after) = after {
+            q = q.bind(after.created_at.as_str()).bind(after.id);
+        }
+        let rows = q.bind(fetch).fetch_all(&self.pool).await?;
 
-        let logs: Vec<TaskLog> = q.fetch_all(&self.pool).await?;
-        Ok(logs)
+        into_page(rows, limit)
     }
 
     async fn count_task_logs(&self, task_name: &str, source: Option<LogSource>) -> Result<i64> {
@@ -881,11 +1123,301 @@ impl Database for SqliteDatabase {
         let count: i64 = q.fetch_one(&self.pool).await?;
         Ok(count)
     }
+
+    async fn apply_task_writes(&self, writes: Vec<TaskWrite>) -> Result<()> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+
+        // Every buffered write is applied against the same open transaction,
+        // so a batch that may represent dozens of logically-separate task
+        // events shares a single commit instead of paying its cost once per
+        // event.
+        let mut tx = self.pool.begin().await?;
+        for write in &writes {
+            apply_task_write(&mut *tx, write).await?;
+        }
+        tx.commit().await?;
+
+        Ok(())
+    }
+}
+
+/// Applies a single buffered task write using the given executor.
+///
+/// Generic over the executor so the exact same statements run whether
+/// applying one write directly against the pool or applying many as part of
+/// an open transaction (see [`SqliteDatabase::apply_task_writes`]).
+///
+/// Unlike the corresponding per-operation trait methods, task creation here
+/// does not `returning` the created row. `TaskMonitorSvc` tracks the state it
+/// needs about a task, such as its call id and attempt number, in memory as it
+/// buffers writes, rather than reading it back from the database.
+async fn apply_task_write<'e, E>(executor: E, write: &TaskWrite) -> Result<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    match write {
+        TaskWrite::Create {
+            name,
+            run_id,
+            status,
+            call_id,
+            attempt,
+            created_at,
+        } => {
+            sqlx::query(
+                "insert into tasks (name, run_id, status, call_id, attempt, created_at) select ?, \
+                 r.id, ?, ?, ?, ? from runs r where r.uuid = ? on conflict(\"name\") do update \
+                 set call_id = coalesce(tasks.call_id, excluded.call_id), attempt = \
+                 max(tasks.attempt, excluded.attempt)",
+            )
+            .bind(name)
+            .bind(*status)
+            .bind(call_id.as_deref())
+            .bind(*attempt)
+            .bind(*created_at)
+            .bind(run_id.to_string())
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Localizing { name } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?
+                 where name = ? and status = 'initializing'",
+            )
+            .bind(TaskStatus::Localizing)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Constraints { name, constraints } => {
+            sqlx::query(
+                "update tasks
+                 set \"constraints\" = ?
+                 where name = ?",
+            )
+            .bind(constraints)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::RetryCause { name, cause } => {
+            sqlx::query(
+                "update tasks
+                 set retry_cause = ?
+                 where name = ?",
+            )
+            .bind(cause)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::ExternalId { name, external_id } => {
+            sqlx::query(
+                "update tasks
+                 set external_id = ?
+                 where name = ?",
+            )
+            .bind(external_id)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Hosts { name, hosts } => {
+            sqlx::query(
+                "update tasks
+                 set hosts = ?
+                 where name = ?",
+            )
+            .bind(hosts)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::TerminationReason { name, reason } => {
+            sqlx::query(
+                "update tasks
+                 set termination_reason = ?
+                 where name = ?",
+            )
+            .bind(reason)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Utilization { name, patch } => {
+            sqlx::query(
+                "update tasks
+                 set utilization = json_patch(coalesce(utilization, '{}'), ?)
+                 where name = ?",
+            )
+            .bind(patch)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Pending { name, submitted_at } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?, submitted_at = coalesce(submitted_at, ?)
+                 where name = ? and status in ('initializing', 'localizing', 'pending')",
+            )
+            .bind(TaskStatus::Pending)
+            .bind(submitted_at)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Cached { name, completed_at } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?, completed_at = ?
+                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
+                 'cached')",
+            )
+            .bind(TaskStatus::Cached)
+            .bind(completed_at)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Started { name, started_at } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?, started_at = ?
+                 where name = ? and status in ('initializing', 'localizing', 'pending')",
+            )
+            .bind(TaskStatus::Running)
+            .bind(started_at)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Completed {
+            name,
+            exit_status,
+            exit_signal,
+            completed_at,
+        } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?, exit_status = ?, exit_signal = ?, completed_at = ?
+                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
+                 'cached')",
+            )
+            .bind(TaskStatus::Completed)
+            .bind(exit_status)
+            .bind(exit_signal)
+            .bind(completed_at)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Failed {
+            name,
+            error,
+            completed_at,
+        } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?, error = ?, completed_at = ?
+                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
+                 'cached')",
+            )
+            .bind(TaskStatus::Failed)
+            .bind(error)
+            .bind(completed_at)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Canceled { name, completed_at } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?, completed_at = ?
+                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
+                 'cached')",
+            )
+            .bind(TaskStatus::Canceled)
+            .bind(completed_at)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Preempted { name, completed_at } => {
+            sqlx::query(
+                "update tasks
+                 set status = ?, completed_at = ?
+                 where name = ? and status not in ('completed', 'failed', 'canceled', 'preempted', \
+                 'cached')",
+            )
+            .bind(TaskStatus::Preempted)
+            .bind(completed_at)
+            .bind(name)
+            .execute(executor)
+            .await?;
+        }
+        TaskWrite::Log {
+            name,
+            source,
+            chunk,
+        } => {
+            sqlx::query(
+                "insert into task_logs (task_name, source, chunk)
+                 values (?, ?, ?)",
+            )
+            .bind(name)
+            .bind(*source)
+            .bind(chunk.as_slice())
+            .execute(executor)
+            .await?;
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn new_connections_wait_for_locks_during_initialization() {
+        use sqlx::ConnectOptions as _;
+
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let db = SqliteDatabase::new(dir.path().join("startup.db"))
+            .await
+            .expect("failed to create database");
+        let lock = db
+            .pool()
+            .begin_with("BEGIN EXCLUSIVE")
+            .await
+            .expect("failed to lock database");
+        let options = db.pool().connect_options();
+        let mut connecting = std::pin::pin!(options.connect());
+
+        // Hold the lock beyond SQLx's five-second default startup timeout.
+        let while_locked = tokio::time::timeout(Duration::from_secs(6), connecting.as_mut()).await;
+        lock.rollback().await.expect("failed to unlock database");
+        assert!(
+            while_locked.is_err(),
+            "connection initialization stopped waiting while locked: {while_locked:?}"
+        );
+
+        let mut connection = tokio::time::timeout(Duration::from_secs(30), connecting)
+            .await
+            .expect("connection initialization did not resume after unlocking")
+            .expect("failed to initialize connection after unlocking");
+        let version: String =
+            sqlx::query_scalar("select value from metadata where key = 'version'")
+                .fetch_one(&mut connection)
+                .await
+                .expect("failed to read from initialized connection");
+        assert_eq!(version, EXPECTED_VERSION);
+    }
 
     #[sqlx::test]
     async fn connect_with_correct_version(pool: SqlitePool) {
@@ -997,21 +1529,29 @@ mod tests {
         let sessions = db
             .list_sessions(None, None)
             .await
-            .expect("failed to list sessions");
+            .expect("failed to list sessions")
+            .records;
         assert_eq!(sessions.len(), 3);
 
         // Test with limit
         let sessions = db
             .list_sessions(Some(2), None)
             .await
-            .expect("failed to list sessions");
+            .expect("failed to list sessions")
+            .records;
         assert_eq!(sessions.len(), 2);
 
-        // Test with offset
-        let sessions = db
-            .list_sessions(Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .list_sessions(Some(1), None)
             .await
             .expect("failed to list sessions");
+        assert_eq!(first.records.len(), 1);
+        let sessions = db
+            .list_sessions(Some(10), first.next.as_ref())
+            .await
+            .expect("failed to list sessions")
+            .records;
         assert_eq!(sessions.len(), 2);
     }
 
@@ -1239,20 +1779,23 @@ mod tests {
         let runs = db
             .list_runs(None, None, None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 3);
 
         // Test filtering by status
         let runs = db
             .list_runs(Some(RunStatus::Queued), None, None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 2);
 
         let runs = db
             .list_runs(Some(RunStatus::Running), None, None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].uuid, run2_id);
 
@@ -1260,14 +1803,21 @@ mod tests {
         let runs = db
             .list_runs(None, Some(2), None)
             .await
-            .expect("failed to list runs");
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 2);
 
-        // Test with offset
-        let runs = db
-            .list_runs(None, Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .list_runs(None, Some(1), None)
             .await
             .expect("failed to list runs");
+        assert_eq!(first.records.len(), 1);
+        let runs = db
+            .list_runs(None, Some(10), first.next.as_ref())
+            .await
+            .expect("failed to list runs")
+            .records;
         assert_eq!(runs.len(), 2);
     }
 
@@ -1294,18 +1844,16 @@ mod tests {
         .await
         .expect("failed to create run");
 
+        let new_task = NewTask::from_backend_event("my_task", run_id, TaskStatus::Pending);
         let task = db
-            .create_task(NewTask::from_backend_event(
-                "my_task",
-                run_id,
-                TaskStatus::Pending,
-            ))
+            .create_task(new_task)
             .await
             .expect("failed to create task");
 
         assert_eq!(task.name, "my_task");
         assert_eq!(task.run_uuid, run_id);
         assert_eq!(task.status, TaskStatus::Pending);
+        assert_eq!(task.created_at, new_task.created_at);
     }
 
     #[sqlx::test]
@@ -1324,13 +1872,14 @@ mod tests {
             .await
             .expect("failed to create run");
 
-        db.create_task(NewTask::from_backend_event(
-            "t",
-            run_id,
-            TaskStatus::Initializing,
-        ))
-        .await
-        .expect("failed to create task");
+        let original = db
+            .create_task(NewTask::from_backend_event(
+                "t",
+                run_id,
+                TaskStatus::Initializing,
+            ))
+            .await
+            .expect("failed to create task");
         assert!(
             db.update_task_started("t", Utc::now())
                 .await
@@ -1349,6 +1898,7 @@ mod tests {
             .expect("failed to create task");
 
         assert_eq!(task.status, TaskStatus::Running);
+        assert_eq!(task.created_at, original.created_at);
     }
 
     #[sqlx::test]
@@ -1388,6 +1938,7 @@ mod tests {
                 status: TaskStatus::Initializing,
                 call_id: Some("wf-t"),
                 attempt: 2,
+                created_at: Utc::now(),
             })
             .await
             .expect("failed to create task");
@@ -1434,7 +1985,7 @@ mod tests {
         .expect("failed to create task");
 
         assert!(
-            db.update_task_completed("t", Some(0), Utc::now())
+            db.update_task_completed("t", Some(0), None, Utc::now())
                 .await
                 .expect("failed to complete task")
         );
@@ -1484,7 +2035,7 @@ mod tests {
         // The failed attempt has typically already reached a terminal status
         // when its retry is announced; the cause must still be recorded.
         assert!(
-            db.update_task_completed("t", Some(137), Utc::now())
+            db.update_task_completed("t", Some(137), None, Utc::now())
                 .await
                 .expect("failed to complete task")
         );
@@ -1509,6 +2060,539 @@ mod tests {
             !db.update_task_retry_cause("missing", cause)
                 .await
                 .expect("failed to update retry cause")
+        );
+    }
+
+    #[sqlx::test]
+    async fn submission_times_are_recorded_once(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        for (name, status) in [
+            ("engine-first", TaskStatus::Initializing),
+            ("backend-first", TaskStatus::Pending),
+        ] {
+            db.create_task(NewTask::from_backend_event(name, run_id, status))
+                .await
+                .expect("failed to create task");
+
+            let submitted_at = Utc::now();
+            assert!(
+                db.update_task_pending(name, submitted_at)
+                    .await
+                    .expect("failed to update task")
+            );
+            assert!(
+                db.update_task_pending(name, submitted_at + chrono::Duration::seconds(1))
+                    .await
+                    .expect("failed to repeat submission")
+            );
+
+            let task = db.get_task(name).await.expect("failed to get task");
+            assert_eq!(task.status, TaskStatus::Pending);
+            assert_eq!(task.submitted_at, Some(submitted_at));
+
+            db.update_task_started(name, Utc::now())
+                .await
+                .expect("failed to start task");
+            assert!(
+                !db.update_task_pending(name, submitted_at + chrono::Duration::seconds(2))
+                    .await
+                    .expect("failed to repeat submission after start")
+            );
+
+            let task = db.get_task(name).await.expect("failed to get task");
+            assert_eq!(task.status, TaskStatus::Running);
+            assert_eq!(task.submitted_at, Some(submitted_at));
+        }
+    }
+
+    #[sqlx::test]
+    async fn run_backend_and_transfer_totals_are_recorded(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        let backend = RunBackend::new(
+            "hpc",
+            &wdl::engine::config::BackendConfig::LsfApptainer {
+                config: Default::default(),
+            },
+        );
+        assert!(
+            db.update_run_backend(run_id, &backend)
+                .await
+                .expect("failed to update backend")
+        );
+        let totals = r#"{"downloaded_bytes":1024,"uploaded_bytes":2048}"#;
+        assert!(
+            db.update_run_transfer_totals(run_id, totals)
+                .await
+                .expect("failed to update transfer totals")
+        );
+
+        let run = db
+            .get_run(run_id)
+            .await
+            .expect("failed to get run")
+            .expect("run should exist");
+        assert_eq!(run.backend, Some(backend.to_json()));
+        assert_eq!(run.transfer_totals.as_deref(), Some(totals));
+
+        // Unknown runs are reported as not updated.
+        assert!(
+            !db.update_run_backend(Uuid::new_v4(), &backend)
+                .await
+                .expect("failed to update backend")
+        );
+    }
+
+    #[sqlx::test]
+    async fn utilization_is_recorded_on_terminal_rows(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        db.create_task(NewTask::from_backend_event(
+            "t",
+            run_id,
+            TaskStatus::Initializing,
+        ))
+        .await
+        .expect("failed to create task");
+
+        // Utilization arrives at termination, racing the completion event on
+        // the other channel; it must be recordable on a terminal row.
+        assert!(
+            db.update_task_completed("t", Some(0), None, Utc::now())
+                .await
+                .expect("failed to complete task")
+        );
+
+        let utilization = r#"{"max_memory":241172480,"cpu_time_ms":324000}"#;
+        assert!(
+            db.update_task_utilization("t", utilization)
+                .await
+                .expect("failed to update utilization")
+        );
+        assert_eq!(
+            db.get_task("t")
+                .await
+                .expect("failed to get task")
+                .utilization
+                .as_deref(),
+            Some(utilization)
+        );
+
+        // A later patch merges new fields in and overwrites fields it shares
+        // with the existing value, but leaves fields it doesn't mention.
+        let second_source = r#"{"cpu_time_ms":331000,"max_disk":1073741824}"#;
+        assert!(
+            db.update_task_utilization("t", second_source)
+                .await
+                .expect("failed to update utilization")
+        );
+        assert_eq!(
+            db.get_task("t")
+                .await
+                .expect("failed to get task")
+                .utilization
+                .as_deref(),
+            Some(r#"{"max_memory":241172480,"cpu_time_ms":331000,"max_disk":1073741824}"#)
+        );
+
+        // An unknown task is reported as not updated.
+        assert!(
+            !db.update_task_utilization("missing", utilization)
+                .await
+                .expect("failed to update utilization")
+        );
+    }
+
+    #[sqlx::test]
+    async fn hosts_are_recorded_on_terminal_rows(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        db.create_task(NewTask::from_backend_event(
+            "t",
+            run_id,
+            TaskStatus::Initializing,
+        ))
+        .await
+        .expect("failed to create task");
+
+        // Hosts may arrive after the task has already reached a terminal
+        // status.
+        assert!(
+            db.update_task_completed("t", Some(0), None, Utc::now())
+                .await
+                .expect("failed to complete task")
+        );
+        assert!(
+            db.update_task_hosts("t", r#"["node03"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+
+        // A later report, such as after a requeue, replaces the earlier one.
+        assert!(
+            db.update_task_hosts("t", r#"["node11","node12"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+        assert_eq!(
+            db.get_task("t")
+                .await
+                .expect("failed to get task")
+                .hosts
+                .as_deref(),
+            Some(r#"["node11","node12"]"#)
+        );
+
+        // An unknown task is reported as not updated.
+        assert!(
+            !db.update_task_hosts("missing", r#"["node03"]"#)
+                .await
+                .expect("failed to update hosts")
+        );
+    }
+
+    #[sqlx::test]
+    async fn apply_task_writes_applies_a_batch(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        // A representative batch spanning several tasks and operations, as
+        // `TaskMonitorSvc` would build one: two tasks created (one directly
+        // by the engine, one from a backend event, folded together with its
+        // own `pending` transition), a log chunk, and a final status
+        // transition, none of which have been applied yet.
+        let started_at = Utc::now();
+        db.apply_task_writes(vec![
+            TaskWrite::Create {
+                name: "t1".to_string(),
+                run_id,
+                status: TaskStatus::Initializing,
+                call_id: Some("call.t1".to_string()),
+                attempt: 0,
+                created_at: started_at,
+            },
+            TaskWrite::Create {
+                name: "t2".to_string(),
+                run_id,
+                status: TaskStatus::Initializing,
+                call_id: None,
+                attempt: 0,
+                created_at: started_at,
+            },
+            TaskWrite::Pending {
+                name: "t2".to_string(),
+                submitted_at: started_at,
+            },
+            TaskWrite::Log {
+                name: "t2".to_string(),
+                source: LogSource::Stdout,
+                chunk: b"hello".to_vec(),
+            },
+            TaskWrite::Started {
+                name: "t1".to_string(),
+                started_at,
+            },
+        ])
+        .await
+        .expect("failed to apply task writes");
+
+        let t1 = db.get_task("t1").await.expect("failed to get t1");
+        assert_eq!(t1.status, TaskStatus::Running);
+        assert_eq!(t1.call_id.as_deref(), Some("call.t1"));
+
+        let t2 = db.get_task("t2").await.expect("failed to get t2");
+        assert_eq!(t2.status, TaskStatus::Pending);
+
+        let logs = db
+            .get_task_logs("t2", None, None, None)
+            .await
+            .expect("failed to get task logs")
+            .records;
+        assert_eq!(logs.len(), 1);
+        assert_eq!(&*logs[0].chunk, b"hello");
+    }
+
+    #[sqlx::test]
+    async fn apply_task_writes_records_constraints_after_completion(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        db.apply_task_writes(vec![
+            TaskWrite::Create {
+                name: "t".to_string(),
+                run_id,
+                status: TaskStatus::Initializing,
+                call_id: Some("wf.t".to_string()),
+                attempt: 0,
+                created_at: Utc::now(),
+            },
+            TaskWrite::Completed {
+                name: "t".to_string(),
+                exit_status: Some(0),
+                exit_signal: None,
+                completed_at: Utc::now(),
+            },
+            TaskWrite::Constraints {
+                name: "t".to_string(),
+                constraints: r#"{"cpu":4.0}"#.to_string(),
+            },
+        ])
+        .await
+        .expect("failed to apply task writes");
+
+        assert_eq!(
+            db.get_task("t")
+                .await
+                .expect("failed to get task")
+                .constraints
+                .as_deref(),
+            Some(r#"{"cpu":4.0}"#)
+        );
+    }
+
+    #[sqlx::test]
+    async fn apply_task_writes_is_all_or_nothing(pool: SqlitePool) {
+        // A batch that fails partway through must not leave earlier writes
+        // in the batch applied: they share a single transaction, so a
+        // failure rolls the whole batch back rather than leaving the
+        // database in a state no non-batched caller could ever have
+        // produced.
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        db.create_task(NewTask::from_backend_event(
+            "t",
+            run_id,
+            TaskStatus::Initializing,
+        ))
+        .await
+        .expect("failed to create task");
+
+        let result = db
+            .apply_task_writes(vec![
+                TaskWrite::Started {
+                    name: "t".to_string(),
+                    started_at: Utc::now(),
+                },
+                // Malformed JSON: `json_patch` fails to parse this, which
+                // fails the whole transaction.
+                TaskWrite::Utilization {
+                    name: "t".to_string(),
+                    patch: "not json".to_string(),
+                },
+            ])
+            .await;
+        assert!(result.is_err());
+
+        // The `Started` write earlier in the same batch was rolled back
+        // along with the failing one.
+        let task = db.get_task("t").await.expect("failed to get task");
+        assert_eq!(task.status, TaskStatus::Initializing);
+        assert!(task.started_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn new_opens_path_with_url_characters() {
+        // A canonical Windows path starts with `\\?\`. Windows file names can't
+        // contain `?`, so only Unix uses one in a directory name.
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let name = if cfg!(windows) { "a#b" } else { "a?b#c" };
+        let path = dir
+            .path()
+            .canonicalize()
+            .expect("failed to canonicalize temp dir")
+            .join(name)
+            .join("sprocket.db");
+        SqliteDatabase::new(&path)
+            .await
+            .expect("failed to create database");
+        assert!(path.exists(), "database should be at `{}`", path.display());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_task_writers_do_not_hit_lock_errors() {
+        use std::sync::Arc;
+
+        // Exercises the real, file-backed connection pool (with production
+        // pragmas: `PERSIST` journal mode, `busy_timeout`, and the
+        // right-sized `max_connections`) under many concurrent writers, each
+        // flushing its own batch of task writes for a different task, plus
+        // concurrent readers polling task status. This should
+        // complete quickly and without any `SQLITE_BUSY`/"database is
+        // locked" error on local disk.
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        let db: Arc<dyn Database> = Arc::new(
+            SqliteDatabase::new(dir.path().join("concurrency.db"))
+                .await
+                .expect("failed to create database"),
+        );
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", Some("t"), "{}")
+            .await
+            .expect("failed to create run");
+
+        const TASKS: usize = 40;
+
+        let writers = (0..TASKS).map(|i| {
+            let db = db.clone();
+            let name = format!("task-{i}");
+            tokio::spawn(async move {
+                db.apply_task_writes(vec![
+                    TaskWrite::Create {
+                        name: name.clone(),
+                        run_id,
+                        status: TaskStatus::Initializing,
+                        call_id: Some(name.clone()),
+                        attempt: 0,
+                        created_at: Utc::now(),
+                    },
+                    TaskWrite::Started {
+                        name: name.clone(),
+                        started_at: Utc::now(),
+                    },
+                    TaskWrite::Log {
+                        name: name.clone(),
+                        source: LogSource::Stdout,
+                        chunk: b"line one\n".to_vec(),
+                    },
+                    TaskWrite::Log {
+                        name: name.clone(),
+                        source: LogSource::Stdout,
+                        chunk: b"line two\n".to_vec(),
+                    },
+                    TaskWrite::Completed {
+                        name: name.clone(),
+                        exit_status: Some(0),
+                        exit_signal: None,
+                        completed_at: Utc::now(),
+                    },
+                ])
+                .await
+            })
+        });
+
+        let readers = (0..TASKS).map(|i| {
+            let db = db.clone();
+            tokio::spawn(async move {
+                // Readers race writers rather than waiting on them: a
+                // not-yet-created task is a normal, expected outcome here,
+                // not a failure.
+                let _ = db.get_task(&format!("task-{i}")).await;
+                let _ = db.count_tasks(Some(run_id), None).await;
+            })
+        });
+
+        let writer_handles: Vec<_> = writers.collect();
+        let reader_handles: Vec<_> = readers.collect();
+
+        let deadline = Duration::from_secs(30);
+        let (write_results, _) = tokio::time::timeout(deadline, async {
+            (
+                futures::future::join_all(writer_handles).await,
+                futures::future::join_all(reader_handles).await,
+            )
+        })
+        .await
+        .expect("concurrent task writes/reads did not complete within the deadline");
+
+        for outcome in write_results {
+            let write_result = outcome.expect("a spawned task panicked");
+            write_result.expect("a concurrent task write hit a database error");
+        }
+
+        assert_eq!(
+            db.count_tasks(Some(run_id), Some(TaskStatus::Completed))
+                .await
+                .expect("failed to count tasks"),
+            TASKS as i64
         );
     }
 
@@ -1542,7 +2626,7 @@ mod tests {
                 .expect("failed to update task")
         );
         assert!(
-            db.update_task_pending("t")
+            db.update_task_pending("t", Utc::now())
                 .await
                 .expect("failed to update task")
         );
@@ -1564,7 +2648,7 @@ mod tests {
                 .expect("failed to update task")
         );
         assert!(
-            !db.update_task_pending("t")
+            !db.update_task_pending("t", Utc::now())
                 .await
                 .expect("failed to update task")
         );
@@ -1572,7 +2656,7 @@ mod tests {
         // The first terminal status wins; reconciliation of a finished task is
         // a no-op.
         assert!(
-            db.update_task_completed("t", Some(0), Utc::now())
+            db.update_task_completed("t", Some(0), None, Utc::now())
                 .await
                 .expect("failed to update task")
         );
@@ -1672,6 +2756,137 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn list_tasks_pages_through_equal_timestamps(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", None, "{}")
+            .await
+            .expect("failed to create run");
+
+        // Every task has the same `created_at`, so only the row ID orders them.
+        let created_at = Utc::now();
+        let names: Vec<String> = (0..5).map(|i| format!("task{i}")).collect();
+        for name in &names {
+            db.create_task(NewTask {
+                created_at,
+                ..NewTask::from_backend_event(name, run_id, TaskStatus::Pending)
+            })
+            .await
+            .expect("failed to create task");
+        }
+
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = db
+                .list_tasks(Some(run_id), None, Some(2), after.as_ref())
+                .await
+                .expect("failed to list tasks");
+            paged.extend(page.records.into_iter().map(|t| t.name));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        // Newest first: the last inserted task has the highest row ID.
+        let expected: Vec<String> = names.into_iter().rev().collect();
+        assert_eq!(paged, expected);
+    }
+
+    #[sqlx::test]
+    async fn list_skips_no_rows_when_new_rows_arrive(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        for _ in 0..3 {
+            db.create_session(Uuid::new_v4(), SprocketCommand::Run, "test-user")
+                .await
+                .expect("failed to create session");
+        }
+
+        let first = db
+            .list_sessions(Some(2), None)
+            .await
+            .expect("failed to list sessions");
+        assert_eq!(first.records.len(), 2);
+
+        // A new session is newer than every listed one, so it must not shift
+        // the next page the way an offset would.
+        db.create_session(Uuid::new_v4(), SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+
+        let second = db
+            .list_sessions(Some(2), first.next.as_ref())
+            .await
+            .expect("failed to list sessions");
+        assert_eq!(second.records.len(), 1);
+        assert!(second.next.is_none());
+        assert!(
+            first
+                .records
+                .iter()
+                .all(|s| s.uuid != second.records[0].uuid)
+        );
+    }
+
+    #[sqlx::test]
+    async fn get_task_logs_pages_in_order(pool: SqlitePool) {
+        let db = SqliteDatabase::from_pool(pool)
+            .await
+            .expect("failed to create database");
+
+        let session_id = Uuid::new_v4();
+        db.create_session(session_id, SprocketCommand::Run, "test-user")
+            .await
+            .expect("failed to create session");
+        let run_id = Uuid::new_v4();
+        db.create_run(run_id, session_id, "test-run", "test.wdl", None, "{}")
+            .await
+            .expect("failed to create run");
+        db.create_task(NewTask::from_backend_event(
+            "my_task",
+            run_id,
+            TaskStatus::Running,
+        ))
+        .await
+        .expect("failed to create task");
+
+        for i in 0..5u8 {
+            db.insert_task_log("my_task", LogSource::Stdout, &[i])
+                .await
+                .expect("failed to insert log");
+        }
+
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = db
+                .get_task_logs("my_task", None, Some(2), after.as_ref())
+                .await
+                .expect("failed to get task logs");
+            paged.extend(page.records.into_iter().map(|l| l.chunk[0]));
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+
+        // Oldest first.
+        assert_eq!(paged, vec![0, 1, 2, 3, 4]);
+    }
+
+    #[sqlx::test]
     async fn list_tasks(pool: SqlitePool) {
         let db = SqliteDatabase::from_pool(pool)
             .await
@@ -1739,54 +2954,67 @@ mod tests {
         let tasks = db
             .list_tasks(None, None, None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 3);
 
         // Test filtering by run_id
         let tasks = db
             .list_tasks(Some(run1_id), None, None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
 
         let tasks = db
             .list_tasks(Some(run2_id), None, None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 1);
 
         // Test filtering by status
         let tasks = db
             .list_tasks(None, Some(TaskStatus::Pending), None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
 
         let tasks = db
             .list_tasks(None, Some(TaskStatus::Running), None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 1);
 
         // Test filtering by both run_id and status
         let tasks = db
             .list_tasks(Some(run1_id), Some(TaskStatus::Pending), None, None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 1);
 
         // Test with limit
         let tasks = db
             .list_tasks(None, None, Some(2), None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
 
-        // Test with offset
-        let tasks = db
-            .list_tasks(None, None, Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .list_tasks(None, None, Some(1), None)
             .await
             .expect("failed to list tasks");
+        assert_eq!(first.records.len(), 1);
+        let tasks = db
+            .list_tasks(None, None, Some(10), first.next.as_ref())
+            .await
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(tasks.len(), 2);
     }
 
@@ -1831,7 +3059,7 @@ mod tests {
         db.update_task_started("t3", Utc::now())
             .await
             .expect("failed to update task");
-        db.update_task_completed("t4", Some(0), Utc::now())
+        db.update_task_completed("t4", Some(0), None, Utc::now())
             .await
             .expect("failed to update task");
 
@@ -1904,7 +3132,8 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", None, None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
 
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].task_name, "my_task");
@@ -1959,14 +3188,16 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", None, None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 3);
 
         // Test filtering by source
         let logs = db
             .get_task_logs("my_task", Some(LogSource::Stdout), None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].source, LogSource::Stdout);
         assert_eq!(logs[1].source, LogSource::Stdout);
@@ -1974,7 +3205,8 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", Some(LogSource::Stderr), None, None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].source, LogSource::Stderr);
 
@@ -1982,14 +3214,21 @@ mod tests {
         let logs = db
             .get_task_logs("my_task", None, Some(2), None)
             .await
-            .expect("failed to get task logs");
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 2);
 
-        // Test with offset
-        let logs = db
-            .get_task_logs("my_task", None, Some(10), Some(1))
+        // Test with a cursor
+        let first = db
+            .get_task_logs("my_task", None, Some(1), None)
             .await
             .expect("failed to get task logs");
+        assert_eq!(first.records.len(), 1);
+        let logs = db
+            .get_task_logs("my_task", None, Some(10), first.next.as_ref())
+            .await
+            .expect("failed to get task logs")
+            .records;
         assert_eq!(logs.len(), 2);
     }
 
@@ -2357,6 +3596,7 @@ mod tests {
             .list_tasks(None, Some(TaskStatus::Running), None, None)
             .await
             .expect("failed to list tasks")
+            .records
             .into_iter()
             .map(|t| t.name)
             .collect();
@@ -2373,7 +3613,8 @@ mod tests {
         let orphaned_tasks = db
             .list_tasks(None, Some(TaskStatus::Orphaned), Some(1000), None)
             .await
-            .expect("failed to list tasks");
+            .expect("failed to list tasks")
+            .records;
         assert_eq!(orphaned_tasks.len(), orphaned_running_count + 1);
 
         // Running it again is a no-op: nothing left to sweep.

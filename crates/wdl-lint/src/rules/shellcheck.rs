@@ -40,6 +40,7 @@ use wdl_ast::v1::Expr;
 use wdl_ast::v1::LiteralExpr;
 use wdl_ast::v1::Placeholder;
 use wdl_ast::v1::StrippedCommandPart;
+use wdl_ast::v1::TaskDefinition;
 
 use crate::Config;
 use crate::Rule;
@@ -515,6 +516,30 @@ fn sanitize_command(
     }
 }
 
+/// Gets the names of the `env` declarations in the task that contains the
+/// given command section.
+///
+/// These become environment variables when the command runs, but
+/// ShellCheck has no way of knowing that.
+fn env_decl_names(section: &CommandSection) -> HashSet<String> {
+    let Some(task) = section.inner().parent().and_then(TaskDefinition::cast) else {
+        return HashSet::new();
+    };
+
+    let inputs = task
+        .input()
+        .into_iter()
+        .flat_map(|input| input.declarations().collect::<Vec<_>>())
+        .filter(|decl| decl.env().is_some())
+        .map(|decl| decl.name().text().to_string());
+    let privates = task
+        .declarations()
+        .filter(|decl| decl.env().is_some())
+        .map(|decl| decl.name().text().to_string());
+
+    inputs.chain(privates).collect()
+}
+
 /// Converts a 1-based ShellCheck line and column into a byte offset in the
 /// checked script.
 ///
@@ -686,6 +711,7 @@ impl Visitor for ShellCheckRule {
             // the mixed indentation lint to report this.
             return;
         };
+        let env_decls = env_decl_names(section);
         let line_map = map_shellcheck_lines(section, amount_stripped);
 
         // create a Fenwick tree where each index is a line number
@@ -701,16 +727,18 @@ impl Visitor for ShellCheckRule {
         match run_shellcheck(&sanitized_command) {
             Ok(sc_diagnostics) => {
                 for sc_diagnostic in sc_diagnostics {
-                    // Skip declarations that shellcheck is unaware of.
-                    // ShellCheck's message always starts with the variable name
-                    // that is unassigned.
+                    // Skip declarations that shellcheck is unaware of: the
+                    // variables that replaced placeholders and the task's
+                    // `env` declarations. ShellCheck's message always starts
+                    // with the variable name that is unassigned.
                     let target_variable = sc_diagnostic
                         .message
                         .split_whitespace()
                         .next()
                         .unwrap_or("");
                     if sc_diagnostic.code == SHELLCHECK_REFERENCED_UNASSIGNED
-                        && cmd_decls.contains(target_variable)
+                        && (cmd_decls.contains(target_variable)
+                            || env_decls.contains(target_variable))
                     {
                         continue;
                     }

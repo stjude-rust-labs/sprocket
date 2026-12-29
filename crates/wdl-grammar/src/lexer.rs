@@ -222,10 +222,6 @@ struct Peeked<T> {
     result: LexerResult<T>,
     /// The span of the result.
     span: Span,
-    /// The offset *before* the peek.
-    ///
-    /// This is used to discard the peek for morphing lexers.
-    offset: usize,
 }
 
 /// Implements a WDL lexer.
@@ -276,11 +272,9 @@ where
     /// Peeks at the next token.
     pub fn peek(&mut self) -> Option<(LexerResult<T>, Span)> {
         if self.peeked.is_none() {
-            let offset = self.lexer.span().start;
             self.peeked = self.lexer.next().map(|r| Peeked {
                 result: r,
                 span: self.lexer.span().into(),
-                offset,
             });
         }
 
@@ -289,23 +283,21 @@ where
 
     /// Morph this lexer into a lexer for a new token type.
     ///
-    /// The returned lexer continues to point at the same span
-    /// as the current lexer.
+    /// If a token has been peeked, the returned lexer is rewound so that the
+    /// next [`next`][Self::next] or [`peek`][Self::peek] starts at
+    /// `peeked.span.start()`. Before pulling the next token from a rewound
+    /// lexer, [`span`][Self::span] reports `0..start`.
     pub fn morph<T2>(self) -> Lexer<'a, T2>
     where
         T2: Logos<'a, Source = str, Error = (), Extras = ()> + Copy,
     {
-        // If the lexer has peeked, we need to "reset" the lexer so that it is
-        // no longer peeked; this allows the morphed lexer to lex the
-        // previously peeked span
+        // If the lexer has peeked, rewind a fresh lexer to the start of the
+        // peeked token so the morphed lexer re-lexes from
+        // `peeked.span.start()`.
         let lexer = match self.peeked {
             Some(peeked) => {
                 let mut lexer = T2::lexer(self.lexer.source());
-                if peeked.offset > 0 {
-                    lexer.bump(peeked.offset);
-                    lexer.next();
-                }
-
+                lexer.bump(peeked.span.start());
                 lexer
             }
             None => self.lexer.morph(),
@@ -323,10 +315,7 @@ where
         // Reset the lexer if we've peeked
         if let Some(peeked) = self.peeked.take() {
             self.lexer = T::lexer(self.lexer.source());
-            if peeked.offset > 0 {
-                self.lexer.bump(peeked.offset);
-                self.lexer.next();
-            }
+            self.lexer.bump(peeked.span.start());
         }
 
         // Bump the remaining source
@@ -476,5 +465,116 @@ version draft-3",
             lexer.next().map(map).unwrap(),
             (Ok(VersionStatementToken::Version), 38..45)
         );
+    }
+
+    #[test]
+    fn test_peek_then_morph_after_byte_zero_token() {
+        // Consume a token starting at byte 0 (`version`), peek the next token,
+        // and morph into a different token enum. The morphed lexer must start
+        // at the peeked token's byte offset (7), not byte 0.
+        let mut lexer = Lexer::<PreambleToken>::new("version 1.4");
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(PreambleToken::VersionKeyword), 0..7))
+        );
+        assert_eq!(
+            lexer.peek().map(map),
+            Some((Ok(PreambleToken::Whitespace), 7..8))
+        );
+
+        let mut lexer: Lexer<'_, VersionStatementToken> = lexer.morph();
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(VersionStatementToken::Whitespace), 7..8))
+        );
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(VersionStatementToken::Version), 8..11))
+        );
+        assert_eq!(lexer.next(), None);
+    }
+
+    #[test]
+    fn test_peek_then_morph_token_and_symbolic_module_path() {
+        use v1::SymbolicModulePathToken;
+        use v1::Token;
+
+        // Morph from `Token` to `SymbolicModulePathToken` while peeked at the
+        // first identifier of a module path, then morph back while peeked at an
+        // adjacent `#comment`.
+        let source = "import openwdl/csvkit#comment\ntask";
+        let mut lexer = Lexer::<Token>::new(source);
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(Token::ImportKeyword), 0..6))
+        );
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 6..7)));
+        assert_eq!(lexer.peek().map(map), Some((Ok(Token::Ident), 7..14)));
+
+        let mut lexer: Lexer<'_, SymbolicModulePathToken> = lexer.morph();
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(SymbolicModulePathToken::Path), 7..21))
+        );
+
+        let mut lexer: Lexer<'_, Token> = lexer.morph();
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 21..29)));
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 29..30)));
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(Token::TaskKeyword), 30..34))
+        );
+        assert_eq!(lexer.next(), None);
+    }
+
+    #[test]
+    fn test_peek_then_morph_after_comment() {
+        use v1::SymbolicModulePathToken;
+        use v1::Token;
+
+        let source = "# lead\nfoo/bar";
+        let mut lexer = Lexer::<Token>::new(source);
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 0..6)));
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 6..7)));
+        assert_eq!(lexer.peek().map(map), Some((Ok(Token::Ident), 7..10)));
+
+        let mut lexer: Lexer<'_, SymbolicModulePathToken> = lexer.morph();
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(SymbolicModulePathToken::Path), 7..14))
+        );
+        assert_eq!(lexer.peek(), None);
+
+        let mut lexer: Lexer<'_, Token> = lexer.morph();
+        assert_eq!(lexer.next(), None);
+    }
+
+    #[test]
+    fn test_peek_then_morph_on_err() {
+        use v1::Token;
+
+        let source = "# lead\n_foo";
+        let mut lexer = Lexer::<Token>::new(source);
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Comment), 0..6)));
+        assert_eq!(lexer.next().map(map), Some((Ok(Token::Whitespace), 6..7)));
+        assert_eq!(lexer.peek().map(map), Some((Err(()), 7..8)));
+
+        let mut lexer: Lexer<'_, PreambleToken> = lexer.morph();
+        assert_eq!(lexer.next().map(map), Some((Ok(PreambleToken::Any), 7..8)));
+    }
+
+    #[test]
+    fn test_peek_then_consume_remainder() {
+        let mut lexer = Lexer::<PreambleToken>::new("version 1.4\nfoo");
+        assert_eq!(
+            lexer.next().map(map),
+            Some((Ok(PreambleToken::VersionKeyword), 0..7))
+        );
+        assert_eq!(
+            lexer.peek().map(map),
+            Some((Ok(PreambleToken::Whitespace), 7..8))
+        );
+        let remainder = lexer.consume_remainder().unwrap();
+        assert_eq!(remainder.start()..remainder.end(), 7..15);
     }
 }

@@ -7,6 +7,46 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+* `BashSetSyntax` now highlights only the `command` keyword when a `command` section is missing a
+  `set` command, instead of the entire section
+  ([#1522](https://github.com/stjude-rust-labs/sprocket/pull/1522)).
+
+### Fixed
+
+* `ShellSplitting` now uses its own configured severity instead of the `ShellCheck` rule's severity
+  ([#1525](https://github.com/stjude-rust-labs/sprocket/pull/1525)).
+* `ShellCheck` no longer reports SC2154 for variables declared with the `env` keyword
+  ([#1545](https://github.com/stjude-rust-labs/sprocket/pull/1545)).
+
+## 0.30.2 - 2026-12-09
+
+### Added
+
+* `Linter` forwards the new `validation_block` and `validation_clause` visitor callbacks to lint
+  rules ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Changed
+
+* Bumped the default severity of `StructOverMap` from `off` to `note`
+  ([#1472](https://github.com/stjude-rust-labs/sprocket/pull/1472)).
+
+## 0.30.1 - 2026-11-18
+
+### Changed
+
+* Highlight the first out-of-order element in `ParameterMetaOrder` diagnostics and provide
+  contextual labels pointing to its definition and declaration
+  ([#1284](https://github.com/stjude-rust-labs/sprocket/issues/1284)).
+
+### Fixed
+
+* Fixed `ParameterMetaOrder` diagnostic messages referring to `struct` members as "inputs" instead
+  of "fields" ([#1284](https://github.com/stjude-rust-labs/sprocket/issues/1284)).
+
+## 0.30.0 - 2026-10-29
+
 ### Added
 
 * Added `MixedDocSources` lint to enforce consistent usage of documentation sources project-wide

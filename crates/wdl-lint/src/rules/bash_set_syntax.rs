@@ -328,7 +328,7 @@ impl Rule for BashSetSyntax {
         &[Example {
             negative: LabeledSnippet {
                 label: None,
-                snippet: r#"version 1.3
+                snippet: r#"version 1.4
 
 task say_hello {
     command <<<
@@ -536,9 +536,13 @@ impl Visitor for BashSetSyntax {
             return;
         }
 
+        // Only highlight the `command` keyword rather than the entire section,
+        // which is very noisy for large command blocks.
+        let keyword_span = section.keyword().span();
+
         let Some(CommandPart::Text(first_chunk)) = section.parts().next() else {
             diagnostics.exceptable_add(
-                missing_set(self.severity, section.span()),
+                missing_set(self.severity, keyword_span),
                 section.inner(),
                 &self.exceptable_nodes(),
             );
@@ -585,7 +589,7 @@ impl Visitor for BashSetSyntax {
         }
 
         diagnostics.exceptable_add(
-            missing_set(self.severity, section.span()),
+            missing_set(self.severity, keyword_span),
             section.inner(),
             &self.exceptable_nodes(),
         );

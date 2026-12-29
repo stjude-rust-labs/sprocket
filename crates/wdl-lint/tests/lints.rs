@@ -218,7 +218,7 @@ async fn assert_lint_diagnostic_severity(
             continue;
         };
 
-        if !ALL_RULE_IDS.iter().any(|id| id == rule) {
+        if !ALL_RULE_IDS.contains(&rule) {
             continue;
         }
 

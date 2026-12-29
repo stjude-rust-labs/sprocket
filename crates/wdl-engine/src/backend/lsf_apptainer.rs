@@ -3,12 +3,6 @@
 //! This experimental backend submits each task as an LSF job which invokes
 //! Apptainer to provide the appropriate container environment for the WDL
 //! command to execute.
-//!
-//! Due to the proprietary nature of LSF, and limited ability to install
-//! Apptainer locally or in CI, this is currently tested by hand; expect (and
-//! report) bugs! In follow-up work, we hope to build a limited test suite based
-//! on mocking CLI invocations and/or golden testing of generated
-//! `bsub`/`apptainer` scripts.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -29,9 +23,9 @@ use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
 use bytesize::ByteSize;
-use cloud_copy::Alphanumeric;
 use crankshaft::events::Event as CrankshaftEvent;
 use crankshaft::events::TaskId;
+use crankshaft::events::TaskResourceUsage;
 use crankshaft::events::send_event;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -50,7 +44,9 @@ use tracing::error;
 use tracing::trace;
 use tracing::warn;
 
+use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
+use super::output_with_timeout;
 use crate::ContainerImageOverrides;
 use crate::EvaluationPath;
 use crate::Events;
@@ -62,17 +58,18 @@ use crate::backend::ApptainerRuntime;
 use crate::backend::ExecuteTaskRequest;
 use crate::backend::TaskExecutionConstraints;
 use crate::backend::TaskExecutionResult;
+use crate::backend::apptainer::merge_hosts;
+use crate::backend::apptainer::record_hosts;
+use crate::backend::apptainer::record_job_id;
+use crate::backend::apptainer::report_termination_reason;
 use crate::config::Config;
 use crate::config::LsfApptainerBackendConfig;
 use crate::config::TaskResourceLimitBehavior;
+use crate::slow::warn_if_slow;
 use crate::v1::requirements;
 
 /// The name of the file where the Apptainer command invocation will be written.
 const APPTAINER_COMMAND_FILE_NAME: &str = "apptainer_command";
-
-/// The name of the file which stores the id of the job that was submitted to
-/// LSF.
-const JOB_ID_FILE_NAME: &str = "job_id";
 
 /// The name of the file which stores the full command used to enqueue the task.
 const BSUB_COMMAND_FILE_NAME: &str = "bsub_command";
@@ -88,8 +85,8 @@ const DEFAULT_MONITOR_INTERVAL: u64 = 30;
 /// The default maximum concurrency for `bsub` and `bkill` operations.
 const DEFAULT_MAX_CONCURRENCY: u32 = 10;
 
-/// The length, in bytes, of the generated monitor tag.
-const MONITOR_TAG_LENGTH: usize = 10;
+/// The maximum number of jobs to request per `bjobs` invocation.
+const MAX_JOBS_PER_QUERY: usize = 1000;
 
 /// Truncates an LSF job name if the size of the job name exceeds the maximum.
 ///
@@ -121,17 +118,6 @@ async fn write_bsub_command_file(dir: &Path, command: &Command) -> Result<()> {
         .await
         .with_context(|| format!("failed to write file `{path}`", path = path.display()))?;
     Ok(())
-}
-
-/// Writes a `job_id` file with the given job identifier.
-///
-/// If a failure to write the file occurs, an error is logged instead of
-/// returned so that the engine can continue to monitor the task.
-async fn write_job_id_file(dir: &Path, job_id: u64) {
-    let path = dir.join(JOB_ID_FILE_NAME);
-    if let Err(e) = fs::write(&path, format!("{job_id}\n")).await {
-        error!("failed to write file `{path}`: {e}", path = path.display());
-    }
 }
 
 /// Represents an LSF job state.
@@ -179,23 +165,31 @@ impl FromStr for JobState {
             "DONE" => Ok(Self::Done),
             "PSUSP" | "USUSP" | "SSUSP" => Ok(Self::Suspended),
             "EXIT" => Ok(Self::Exited),
-            _ => bail!("unknown LSF job state `{s}"),
+            _ => bail!("unknown LSF job state `{s}`"),
         }
     }
 }
 
 /// The expected job record structure output by `bjobs`.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct JobRecord {
     /// The LSF job id.
     #[serde(rename = "JOBID")]
     job_id: String,
+    /// The error message for the record.
+    #[serde(default, rename = "ERROR")]
+    error: String,
     /// The job state.
-    #[serde(rename = "STAT")]
+    #[serde(default, rename = "STAT")]
     state: String,
     /// The job exit code (may be empty).
     #[serde(default, rename = "EXIT_CODE")]
     exit_code: String,
+    /// Why LSF ended the job, such as
+    /// `TERM_MEMLIMIT: job killed after reaching LSF memory usage limit` (may
+    /// be empty).
+    #[serde(default, rename = "EXIT_REASON")]
+    exit_reason: String,
     /// The average amount of memory used by the job.
     #[serde(default, rename = "AVG_MEM")]
     avg_memory: String,
@@ -211,34 +205,139 @@ struct JobRecord {
     /// CPU system time cost by executing the job.
     #[serde(default, rename = "RU_STIME")]
     system_cpu_time: String,
+    /// The hosts executing the job (e.g. `4*hostA:2*hostB`); empty or `-`
+    /// until the job is dispatched.
+    #[serde(default, rename = "EXEC_HOST")]
+    exec_host: String,
+}
+
+impl JobRecord {
+    /// Gets the code of the reason LSF gave for ending the job, such as
+    /// `TERM_MEMLIMIT`, if any.
+    ///
+    /// LSF reports a code followed by a description; only the code is kept.
+    /// Text that does not start with a `TERM_` code is not a termination
+    /// reason, and is ignored.
+    fn exit_reason(&self) -> Option<&str> {
+        let reason = self.exit_reason.trim();
+        let end = reason
+            .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+            .unwrap_or(reason.len());
+        let code = &reason[..end];
+
+        if !code.starts_with("TERM_") {
+            if !reason.is_empty() && reason != "-" {
+                debug!("ignoring LSF exit reason `{reason}` without a `TERM_` code");
+            }
+            return None;
+        }
+
+        Some(code)
+    }
+
+    /// Builds a utilization snapshot from the record's measurement fields.
+    ///
+    /// Fields that are empty or unparsable contribute nothing to the
+    /// snapshot.
+    // `TaskResourceUsage` is `#[non_exhaustive]`, which prohibits both struct
+    // literal construction and functional update syntax from another crate.
+    #[allow(clippy::field_reassign_with_default)]
+    fn utilization(&self) -> TaskResourceUsage {
+        let mut usage = TaskResourceUsage::default();
+        usage.max_memory = parse_lsf_memory(&self.max_memory);
+        usage.avg_memory = parse_lsf_memory(&self.avg_memory);
+        usage.cpu_time_ms = parse_lsf_seconds(&self.cpu_used);
+        usage.user_cpu_time_ms = parse_lsf_seconds(&self.user_cpu_time);
+        usage.system_cpu_time_ms = parse_lsf_seconds(&self.system_cpu_time);
+        usage
+    }
+}
+
+/// Parses an LSF `exec_host` value (e.g. `4*hostA:2*hostB`) into ordered,
+/// de-duplicated plain hostnames.
+///
+/// Slot-count prefixes are dropped; empty and `-` values yield no hosts.
+/// Entries that still contain `*` once any slot count is dropped are kept
+/// as-is, with a warning.
+fn parse_lsf_exec_host(value: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for token in value.split(|c: char| c == ':' || c.is_whitespace()) {
+        let host = match token.split_once('*') {
+            Some((count, host)) if count.chars().all(|c| c.is_ascii_digit()) => host,
+            _ => token,
+        };
+        if host.is_empty() || host == "-" || hosts.iter().any(|h| h == host) {
+            continue;
+        }
+        if host.contains('*') {
+            warn!("keeping unrecognized LSF execution host `{host}`");
+        }
+        hosts.push(host.to_string());
+    }
+    hosts
+}
+
+/// Parses an LSF memory measurement (e.g. `12.5 Gbytes`) into bytes.
+///
+/// Returns `None` for empty or unrecognized values, since utilization is
+/// advisory.
+fn parse_lsf_memory(value: &str) -> Option<u64> {
+    let mut parts = value.split_whitespace();
+    let amount: f64 = parts.next()?.parse().ok()?;
+    let multiplier = match parts.next()? {
+        u if u.eq_ignore_ascii_case("bytes") => 1.0,
+        u if u.eq_ignore_ascii_case("kbytes") => 1024.0,
+        u if u.eq_ignore_ascii_case("mbytes") => 1024.0 * 1024.0,
+        u if u.eq_ignore_ascii_case("gbytes") => 1024.0 * 1024.0 * 1024.0,
+        u if u.eq_ignore_ascii_case("tbytes") => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        unit => {
+            debug!("unrecognized LSF memory unit `{unit}` in `{value}`");
+            return None;
+        }
+    };
+    let bytes = amount * multiplier;
+    (bytes.is_finite() && bytes >= 0.0).then_some(bytes as u64)
+}
+
+/// Parses an LSF CPU time measurement (e.g. `324.00 second(s)` or a bare
+/// number of seconds) into milliseconds.
+///
+/// Returns `None` for empty or unrecognized values, since utilization is
+/// advisory.
+fn parse_lsf_seconds(value: &str) -> Option<u64> {
+    let seconds: f64 = value.split_whitespace().next()?.parse().ok()?;
+    let ms = seconds * 1_000.0;
+    (ms.is_finite() && ms >= 0.0).then_some(ms as u64)
 }
 
 /// Represents information about an LSF job.
 #[derive(Debug)]
 struct Job {
-    /// The current tick count of the job.
-    tick: u64,
     /// The Crankshaft identifier for the job.
     crankshaft_id: TaskId,
+    /// The unique name of the task attempt the job runs.
+    name: String,
     /// The last known state of the job.
     state: JobState,
     /// The events associated with the job.
     events: Events,
+    /// The `exec_host` value LSF last reported for the job, so an unchanged
+    /// value is not parsed (or warned about) again.
+    exec_host: String,
+    /// Every execution host reported for the job, in first-seen order; empty
+    /// until reported.
+    ///
+    /// A requeued job keeps its job ID, so the hosts it ran on before a
+    /// requeue are kept, as one of them may be at fault.
+    hosts: Vec<String>,
     /// The channel to notify of the completion of the job; provides the job's
     /// exit code.
     completed: oneshot::Sender<Result<u8>>,
 }
 
 /// State used by the LSF task monitor.
-#[derive(Debug)]
+#[derive(Default, Debug)]
 struct MonitorState {
-    /// The current tick count of the monitor.
-    ///
-    /// This is used to cheaply keep track of jobs that aren't in `bjobs`
-    /// output.
-    tick: u64,
-    /// The current tag used for grouping tasks being monitored together.
-    tag: String,
     /// The map of jobs being monitored.
     ///
     /// The key is the LSF job identifier.
@@ -246,43 +345,24 @@ struct MonitorState {
 }
 
 impl MonitorState {
-    /// Constructs a new monitor state.
-    fn new() -> Self {
-        Self {
-            tick: 0,
-            tag: String::new(),
-            jobs: HashMap::new(),
-        }
-    }
-
-    /// Gets the current tag to use for jobs.
-    ///
-    /// If there is no tag currently, a new tag is created.
-    fn current_tag(&mut self) -> &str {
-        // Create a new tag if there isn't one
-        if self.tag.is_empty() {
-            self.tag = Alphanumeric::new(MONITOR_TAG_LENGTH).to_string();
-        }
-
-        &self.tag
-    }
-
     /// Adds a new job to the monitor state.
     fn add_job(
         &mut self,
         job_id: u64,
         crankshaft_id: u64,
+        name: &str,
         events: &Events,
         completed: oneshot::Sender<Result<u8>>,
     ) {
-        let tick = self.tick;
         let prev = self.jobs.insert(
             job_id,
             Job {
-                tick,
                 crankshaft_id,
+                name: name.to_string(),
                 state: JobState::Pending,
                 events: events.clone(),
+                exec_host: String::new(),
+                hosts: Vec::new(),
                 completed,
             },
         );
@@ -298,8 +378,6 @@ impl MonitorState {
     ///
     /// This is also responsible for sending "task started" events.
     fn update_jobs(&mut self, records: Vec<JobRecord>) {
-        let tick = self.tick;
-
         for record in records {
             let Ok(job_id) = record.job_id.parse() else {
                 warn!(
@@ -313,6 +391,28 @@ impl MonitorState {
                 // Ignore unknown jobs
                 continue;
             };
+
+            if !record.error.is_empty() {
+                let job = self.jobs.remove(&job_id).unwrap();
+                let _ = job.completed.send(Err(anyhow!(
+                    "LSF job `{id}` encountered an error: {error}",
+                    id = record.job_id,
+                    error = record.error
+                )));
+                continue;
+            }
+
+            // Report the execution hosts when LSF first reports them, and again
+            // when a requeue adds a host; this must precede the removal of a
+            // terminated job below. Only a changed value is parsed, so an
+            // unrecognized entry is warned about once
+            if record.exec_host != job.exec_host {
+                job.exec_host = record.exec_host.clone();
+                let hosts = parse_lsf_exec_host(&record.exec_host);
+                if merge_hosts(&mut job.hosts, hosts) {
+                    record_hosts(&job.events, &job.name, job.hosts.clone());
+                }
+            }
 
             match record.state.parse::<JobState>() {
                 Ok(job_state) => {
@@ -341,7 +441,7 @@ impl MonitorState {
                                 );
                             }
 
-                            let exit_code: u8 = record.exit_code.parse().unwrap_or_default();
+                            let exit_code = job_exit_code(job_state, &record.exit_code);
 
                             debug!(
                                 "LSF job `{job_id}` has exited with code `{exit_code}`: average \
@@ -357,6 +457,25 @@ impl MonitorState {
                             );
 
                             let job = self.jobs.remove(&job_id).unwrap();
+
+                            // Report the utilization measured by LSF for the
+                            // attempt; this occurs for any termination —
+                            // successful, failed, or canceled alike.
+                            let usage = record.utilization();
+                            if !usage.is_empty() {
+                                send_event!(
+                                    job.events.crankshaft(),
+                                    CrankshaftEvent::TaskResourceUsage {
+                                        id: job.crankshaft_id,
+                                        usage,
+                                    },
+                                );
+                            }
+
+                            if let Some(reason) = record.exit_reason() {
+                                report_termination_reason(&job.events, &job.name, reason);
+                            }
+
                             let _ = job.completed.send(Ok(exit_code));
                             continue;
                         } else {
@@ -365,26 +484,12 @@ impl MonitorState {
 
                         job.state = job_state;
                     }
-
-                    job.tick = tick;
                 }
                 Err(e) => {
                     let job = self.jobs.remove(&job_id).unwrap();
                     let _ = job.completed.send(Err(e));
                 }
             }
-        }
-
-        // Every job must have been updated otherwise we cannot monitor it
-        for (id, job) in self.jobs.extract_if(|_, j| j.tick != tick) {
-            let _ = job.completed.send(Err(anyhow!(
-                "LSF job `{id}` was missing from `bjobs` output: cannot monitor associated task"
-            )));
-        }
-
-        // Reset the current tag if there are no more jobs being monitored
-        if self.jobs.is_empty() {
-            self.tag.clear();
         }
     }
 }
@@ -410,10 +515,10 @@ struct Monitor {
 
 impl Monitor {
     /// Constructs a new LSF monitor using the given update interval.
-    fn new(interval: Duration, job_name_prefix: Option<String>) -> Self {
+    fn new(interval: Duration) -> Self {
         let (tx, rx) = oneshot::channel();
-        let state = Arc::new(Mutex::new(MonitorState::new()));
-        tokio::spawn(Self::monitor(state.clone(), interval, job_name_prefix, rx));
+        let state = Arc::new(Mutex::new(MonitorState::default()));
+        tokio::spawn(Self::monitor(state.clone(), interval, rx));
 
         Self {
             state,
@@ -421,24 +526,12 @@ impl Monitor {
         }
     }
 
-    /// Submits a new LSF job with the monitor by spawning `bsub`.
-    ///
-    /// Upon success, returns information about the submitted job.
-    async fn submit_job(
-        &self,
+    /// Builds the submission command without contacting LSF.
+    async fn build_bsub_command(
         config: &LsfApptainerBackendConfig,
         request: &ExecuteTaskRequest<'_>,
-        crankshaft_id: TaskId,
         command_path: &Path,
-    ) -> Result<SubmittedJob> {
-        let task_name = request.name.to_string();
-        let tag = self
-            .state
-            .lock()
-            .expect("failed to lock state")
-            .current_tag()
-            .to_string();
-
+    ) -> Result<Command> {
         let mut command = Command::new("bsub");
 
         // Set the queue to use if specified in configuration
@@ -464,9 +557,10 @@ impl Monitor {
         }
 
         // Format a name for the LSF job; job names do not have to be unique,
-        // but we should not truncate the prefix or tag
+        // but we should not truncate the prefix
         let job_name = format!(
-            "{prefix}{sep}{tag}-{task_name}",
+            "{prefix}{sep}{task_name}",
+            task_name = request.name,
             prefix = config.job_name_prefix.as_deref().unwrap_or(""),
             sep = if config.job_name_prefix.is_some() {
                 "-"
@@ -508,6 +602,21 @@ impl Monitor {
             ))
             .arg(command_path);
 
+        Ok(command)
+    }
+
+    /// Submits a new LSF job with the monitor by spawning `bsub`.
+    ///
+    /// Upon success, returns information about the submitted job.
+    async fn submit_job(
+        &self,
+        config: &LsfApptainerBackendConfig,
+        request: &ExecuteTaskRequest<'_>,
+        crankshaft_id: TaskId,
+        command_path: &Path,
+    ) -> Result<SubmittedJob> {
+        let task_name = request.name;
+        let mut command = Self::build_bsub_command(config, request, command_path).await?;
         trace!(
             "spawning `bsub` to queue task: `{command:?}`",
             command = command.as_std()
@@ -516,11 +625,14 @@ impl Monitor {
         // Write the full `bsub` command to the attempt directory
         write_bsub_command_file(request.attempt_dir, &command).await?;
 
+        // `bsub` is not given a timeout as killing it may leave a submitted
+        // job running that is not being monitored; instead, warn if it is slow
         let child = command.spawn().context("failed to spawn `bsub`")?;
-        let output = child
-            .wait_with_output()
-            .await
-            .context("failed to wait for `bsub` to exit")?;
+        let output = warn_if_slow(child.wait_with_output(), || {
+            format!("submitting task `{task_name}` with `bsub`")
+        })
+        .await
+        .context("failed to wait for `bsub` to exit")?;
         if !output.status.success() {
             bail!(
                 "failed to submit LSF job with `bsub` ({status})\n{stderr}",
@@ -549,11 +661,23 @@ impl Monitor {
 
         // Write out the job id to the attempt directory
         debug!("task `{task_name}` was queued as LSF job `{job_id}`");
-        write_job_id_file(request.attempt_dir, job_id).await;
+        record_job_id(
+            request.context.events(),
+            request.attempt_dir,
+            task_name,
+            job_id,
+        )
+        .await;
 
         let (tx, rx) = oneshot::channel();
         let mut state = self.state.lock().expect("failed to lock state");
-        state.add_job(job_id, crankshaft_id, request.context.events(), tx);
+        state.add_job(
+            job_id,
+            crankshaft_id,
+            task_name,
+            request.context.events(),
+            tx,
+        );
         drop(state);
 
         Ok(SubmittedJob {
@@ -566,7 +690,6 @@ impl Monitor {
     async fn monitor(
         state: Arc<Mutex<MonitorState>>,
         interval: Duration,
-        job_name_prefix: Option<String>,
         mut drop: oneshot::Receiver<()>,
     ) {
         debug!(
@@ -582,36 +705,25 @@ impl Monitor {
             select! {
                 _ = &mut drop => break,
                 _ = timer.tick() => {
-                    let search_prefix = {
-                        let mut state = state.lock().expect("failed to lock state");
+                    let jobs: Vec<u64> = {
+                        let state = state.lock().expect("failed to lock state");
 
                         // If there are no jobs to monitor, do nothing
                         if state.jobs.is_empty() {
                             continue;
                         }
 
-                        // Increment the tick count
-                        state.tick = state.tick.wrapping_add(1);
-
-                        // Format the search prefix for reading the jobs
-                        assert!(!state.tag.is_empty(), "tag should not be empty");
-                        format!(
-                            "{prefix}{sep}{tag}*",
-                            prefix = job_name_prefix.as_deref().unwrap_or(""),
-                            sep = if job_name_prefix.is_some() {
-                                "-"
-                            } else {
-                                ""
-                            },
-                            tag = state.tag
-                        )
+                        // Collect the current set of job ids
+                        state.jobs.keys().copied().collect()
                     };
 
-                    // Read the records using `bjobs` and then update the state
-                    Self::handle_query_result(
-                        state.as_ref(),
-                        Self::read_job_records(&search_prefix).await,
-                    );
+                    // Read the records in chunks using `bjobs` and then update the state
+                    for ids in jobs.chunks(MAX_JOBS_PER_QUERY) {
+                        Self::handle_query_result(
+                            state.as_ref(),
+                            Self::read_job_records(ids).await,
+                        );
+                    }
                 }
             }
         }
@@ -633,7 +745,7 @@ impl Monitor {
     }
 
     /// Reads the current job records using `bjobs`.
-    async fn read_job_records(search_prefix: &str) -> Result<Vec<JobRecord>> {
+    async fn read_job_records(jobs: &[u64]) -> Result<Vec<JobRecord>> {
         /// The expected output of `bjobs`.
         #[derive(Deserialize)]
         struct Output {
@@ -643,28 +755,27 @@ impl Monitor {
         }
 
         let mut command = Command::new("bjobs");
-        let command = command
-            .arg("-a") // all jobs
-            .arg("-J")
-            .arg(search_prefix)
+        let mut command = command
             .arg("-json") // JSON output
             .arg("-o") // output specified fields
-            .arg("jobid stat exit_code max_mem avg_mem cpu_used ru_utime ru_stime")
+            .arg(
+                "jobid stat exit_code exit_reason max_mem avg_mem cpu_used ru_utime ru_stime \
+                 exec_host",
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+
+        for id in jobs {
+            command = command.arg(id.to_string());
+        }
 
         trace!(
             "spawning `bjobs` to monitor tasks: `{command:?}`",
             command = command.as_std()
         );
 
-        let child = command.spawn().context("failed to spawn `bjobs` command")?;
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("failed to wait for `bjobs` to exit")?;
+        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT).await?;
         if !output.status.success() {
             bail!(
                 "`bjobs` failed: {status}: {stderr}",
@@ -712,10 +823,9 @@ impl LsfApptainerBackend {
             .as_lsf_apptainer()
             .context("configured backend is not LSF Apptainer")?;
 
-        let monitor = Monitor::new(
-            Duration::from_secs(backend_config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL)),
-            backend_config.job_name_prefix.clone(),
-        );
+        let monitor = Monitor::new(Duration::from_secs(
+            backend_config.interval.unwrap_or(DEFAULT_MONITOR_INTERVAL),
+        ));
 
         let permits = Semaphore::new(
             backend_config
@@ -723,7 +833,9 @@ impl LsfApptainerBackend {
                 .unwrap_or(DEFAULT_MAX_CONCURRENCY) as usize,
         );
 
-        let apptainer = ApptainerRuntime::new(backend_config.apptainer.image_cache_dir()?).await?;
+        let apptainer =
+            ApptainerRuntime::new(backend_config.apptainer.image_cache_dir(&config.output_dir))
+                .await?;
 
         Ok(Self {
             config,
@@ -755,10 +867,14 @@ impl LsfApptainerBackend {
             command = command.as_std()
         );
 
-        let mut child = command.spawn().context("failed to spawn `bkill` command")?;
-        let status = child.wait().await.context("failed to wait for `bkill`")?;
-        if !status.success() {
-            bail!("`bkill` failed: {status}");
+        let output = output_with_timeout(command, SCHEDULER_COMMAND_TIMEOUT)
+            .await
+            .with_context(|| format!("failed to run `bkill` for LSF job `{job_id}`"))?;
+        if !output.status.success() {
+            bail!(
+                "`bkill` failed for LSF job `{job_id}`: {status}",
+                status = output.status
+            );
         }
 
         Ok(())
@@ -991,32 +1107,21 @@ impl TaskExecutionBackend for LsfApptainerBackend {
                 let exit_code = tokio::select! {
                     _ = task_token.cancelled() => {
                         if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}` (LSF job `{job_id}`): {e:#}");
+                            error!("failed to cancel task `{name}`: {e:#}");
                         }
 
                         return Ok(None);
                     }
                     _ = token.cancelled() => {
                         if let Err(e) = cancelled.await {
-                            error!("failed to cancel task `{name}` (LSF job `{job_id}`): {e:#}");
+                            error!("failed to cancel task `{name}`: {e:#}");
                         }
 
                         return Ok(None);
                     }
                     result = job.completed => match result.context("failed to wait for task to complete")? {
                         Ok(exit_code) => {
-                            // See WEXITSTATUS from wait(2) to explain the shift and masking here
-                            #[cfg(unix)]
-                            let status = if exit_code >= 128 {
-                                // Treat it as a signal
-                                ExitStatus::from_raw((exit_code as i32 - 128) & 0x7f)
-                            } else {
-                                ExitStatus::from_raw((exit_code as i32) << 8)
-                            };
-
-                            #[cfg(windows)]
-                            let status = ExitStatus::from_raw(exit_code as u32);
-
+                            let status = exit_status_from_code(exit_code);
                             send_event!(
                                 request.context.events().crankshaft(),
                                 CrankshaftEvent::TaskCompleted {
@@ -1052,6 +1157,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
                             .expect("path should be UTF-8"),
                     )
                         .into(),
+                    preemptions: 0,
                 }))
             };
 
@@ -1071,19 +1177,186 @@ impl TaskExecutionBackend for LsfApptainerBackend {
     }
 }
 
+/// Gets the exit code of a terminated LSF job from its `EXIT_CODE` field.
+///
+/// LSF may leave the field empty for a job in the `EXIT` state, such as one
+/// killed before it started. Since `EXIT` means the job did not succeed, a
+/// missing, invalid, or zero exit code is reported as exit code 1.
+fn job_exit_code(state: JobState, exit_code: &str) -> u8 {
+    let parsed = exit_code.trim().parse::<u8>().ok();
+    match (state, parsed) {
+        (JobState::Exited, None | Some(0)) => 1,
+        (_, code) => code.unwrap_or_default(),
+    }
+}
+
+/// Converts an LSF job exit code into an `ExitStatus`.
+///
+/// LSF reports only an exit code. Shells report a process terminated by a
+/// signal with an exit code of 128 plus the signal number, so a code from 129
+/// to 254 is treated as that signal. This is a guess: the job's command may
+/// have exited with that code itself.
+///
+/// Codes 128 and 255 are kept as normal exits, as they map to no signal
+/// (128 would be signal 0, and 255 would be signal 127, which `wait(2)`
+/// reads as a stopped process).
+fn exit_status_from_code(exit_code: u8) -> ExitStatus {
+    // See WEXITSTATUS and WTERMSIG from wait(2) to explain the encoding here
+    #[cfg(unix)]
+    let status = if (129..=254).contains(&exit_code) {
+        ExitStatus::from_raw(exit_code as i32 - 128)
+    } else {
+        ExitStatus::from_raw((exit_code as i32) << 8)
+    };
+
+    #[cfg(windows)]
+    let status = ExitStatus::from_raw(exit_code as u32);
+
+    status
+}
+
+#[cfg(all(test, unix))]
+mod command_tests;
+
 #[cfg(test)]
 mod tests {
+    use pretty_assertions::assert_eq;
     use tokio::sync::oneshot::error::TryRecvError;
     use tracing_test::traced_test;
 
     use super::*;
+    use crate::EngineEvent;
+
+    /// Builds a job record with the given state and execution hosts.
+    fn host_record(state: &str, exec_host: &str) -> JobRecord {
+        JobRecord {
+            job_id: "42".to_string(),
+            state: state.to_string(),
+            exit_code: "0".to_string(),
+            exec_host: exec_host.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// Drains the engine events, returning the reported `TaskHosts` events.
+    fn reported_hosts(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::EngineEvent>,
+    ) -> Vec<(String, Vec<String>)> {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter_map(|event| match event {
+                crate::EngineEvent::TaskHosts { name, hosts } => Some((name, hosts)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn exec_hosts_parse_to_plain_hostnames() {
+        assert_eq!(parse_lsf_exec_host("nodeA"), ["nodeA"]);
+        assert_eq!(parse_lsf_exec_host("4*nodeA:2*nodeB"), ["nodeA", "nodeB"]);
+        assert_eq!(parse_lsf_exec_host("nodeA:nodeA:nodeB"), ["nodeA", "nodeB"]);
+        assert!(parse_lsf_exec_host("").is_empty());
+        assert!(parse_lsf_exec_host("-").is_empty());
+    }
+
+    #[test]
+    fn hosts_are_reported_once_when_the_job_starts() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("PEND", "")]);
+        assert!(reported_hosts(&mut receiver).is_empty());
+
+        state.update_jobs(vec![host_record("RUN", "2*node07")]);
+        state.update_jobs(vec![host_record("RUN", "2*node07")]);
+        state.update_jobs(vec![host_record("DONE", "2*node07")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["node07".to_string()])]
+        );
+    }
+
+    #[test]
+    fn hosts_are_reported_for_jobs_first_seen_terminated() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("DONE", "node09")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["node09".to_string()])]
+        );
+    }
+
+    #[test]
+    fn hosts_are_reported_again_when_a_requeued_job_moves() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        // A requeue keeps the job ID; the job is redispatched elsewhere, and
+        // the host it left is kept, as it may be the one at fault
+        state.update_jobs(vec![host_record("RUN", "node03")]);
+        state.update_jobs(vec![host_record("PEND", "")]);
+        state.update_jobs(vec![host_record("RUN", "node11")]);
+        state.update_jobs(vec![host_record("RUN", "node11")]);
+        state.update_jobs(vec![host_record("PEND", "")]);
+        state.update_jobs(vec![host_record("RUN", "node03")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [
+                ("task-0".to_string(), vec!["node03".to_string()]),
+                (
+                    "task-0".to_string(),
+                    vec!["node03".to_string(), "node11".to_string()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    #[traced_test]
+    fn unrecognized_exec_hosts_are_kept_and_warned_about_once() {
+        assert_eq!(parse_lsf_exec_host("-*nodeA:2*nodeB"), ["-*nodeA", "nodeB"]);
+
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.subscribe_engine().unwrap();
+        let mut state = MonitorState::default();
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task-0", &events, completed_tx);
+
+        state.update_jobs(vec![host_record("RUN", "x*nodeC")]);
+        state.update_jobs(vec![host_record("RUN", "x*nodeC")]);
+        assert_eq!(
+            reported_hosts(&mut receiver),
+            [("task-0".to_string(), vec!["x*nodeC".to_string()])]
+        );
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("unrecognized LSF execution host `x*nodeC`"))
+                .count()
+            {
+                1 => Ok(()),
+                n => Err(format!("expected one warning, found {n}")),
+            }
+        });
+    }
 
     #[test]
     #[traced_test]
     fn monitor_continues_after_bjobs_error() {
-        let mut state = MonitorState::new();
+        let mut state = MonitorState::default();
         let (completed_tx, mut completed_rx) = oneshot::channel();
-        state.add_job(42, 0, &Events::default(), completed_tx);
+        state.add_job(42, 0, "task", &Events::default(), completed_tx);
         let state = Mutex::new(state);
 
         Monitor::handle_query_result(
@@ -1111,11 +1384,7 @@ mod tests {
                 job_id: "42".to_string(),
                 state: "DONE".to_string(),
                 exit_code: "0".to_string(),
-                avg_memory: String::new(),
-                max_memory: String::new(),
-                cpu_used: String::new(),
-                user_cpu_time: String::new(),
-                system_cpu_time: String::new(),
+                ..Default::default()
             }]),
         );
 
@@ -1134,5 +1403,193 @@ mod tests {
         assert_eq!(name.len(), 8188);
         let name = truncate_job_name(&name);
         assert!(name.len() < LSF_JOB_NAME_MAX_LENGTH);
+    }
+
+    #[test]
+    fn lsf_memory_measurements_parse_to_bytes() {
+        assert_eq!(parse_lsf_memory("512 bytes"), Some(512));
+        assert_eq!(parse_lsf_memory("100 Kbytes"), Some(100 * 1024));
+        assert_eq!(parse_lsf_memory("230 Mbytes"), Some(230 * 1024 * 1024));
+        assert_eq!(
+            parse_lsf_memory("12.5 Gbytes"),
+            Some((12.5 * 1024.0 * 1024.0 * 1024.0) as u64)
+        );
+        assert_eq!(parse_lsf_memory("1 Tbytes"), Some(1024u64.pow(4)));
+
+        // Empty and unrecognized values are advisory and yield nothing.
+        assert_eq!(parse_lsf_memory(""), None);
+        assert_eq!(parse_lsf_memory("-"), None);
+        assert_eq!(parse_lsf_memory("12.5 parsecs"), None);
+        assert_eq!(parse_lsf_memory("lots"), None);
+    }
+
+    #[test]
+    fn lsf_cpu_time_measurements_parse_to_milliseconds() {
+        assert_eq!(parse_lsf_seconds("324.00 second(s)"), Some(324_000));
+        assert_eq!(parse_lsf_seconds("0.098000"), Some(98));
+        assert_eq!(parse_lsf_seconds("1.5"), Some(1_500));
+
+        assert_eq!(parse_lsf_seconds(""), None);
+        assert_eq!(parse_lsf_seconds("-"), None);
+        assert_eq!(parse_lsf_seconds("soon"), None);
+    }
+
+    #[test]
+    fn job_records_build_utilization_snapshots() {
+        let record = JobRecord {
+            job_id: "1234".to_string(),
+            state: "DONE".to_string(),
+            exit_code: "0".to_string(),
+            avg_memory: "100 Mbytes".to_string(),
+            max_memory: "230 Mbytes".to_string(),
+            cpu_used: "324.00 second(s)".to_string(),
+            user_cpu_time: "300.00".to_string(),
+            system_cpu_time: "24.00".to_string(),
+            ..Default::default()
+        };
+
+        let utilization = record.utilization();
+        assert_eq!(utilization.max_memory, Some(230 * 1024 * 1024));
+        assert_eq!(utilization.avg_memory, Some(100 * 1024 * 1024));
+        assert_eq!(utilization.cpu_time_ms, Some(324_000));
+        assert_eq!(utilization.user_cpu_time_ms, Some(300_000));
+        assert_eq!(utilization.system_cpu_time_ms, Some(24_000));
+        assert!(!utilization.is_empty());
+
+        // A record with no measurements yields an empty snapshot.
+        let record = JobRecord {
+            job_id: "1234".to_string(),
+            state: "EXIT".to_string(),
+            exit_code: "1".to_string(),
+            ..Default::default()
+        };
+        assert!(record.utilization().is_empty());
+    }
+
+    #[test]
+    fn it_handles_a_record_error() {
+        let mut state = MonitorState::default();
+        let (completed_tx, mut completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "task", &Events::default(), completed_tx);
+        let state = Mutex::new(state);
+
+        assert!(matches!(completed_rx.try_recv(), Err(TryRecvError::Empty)));
+        assert!(
+            state
+                .lock()
+                .expect("failed to lock state")
+                .jobs
+                .contains_key(&42)
+        );
+
+        Monitor::handle_query_result(
+            &state,
+            Ok(vec![JobRecord {
+                job_id: "42".into(),
+                error: "not found".into(),
+                ..Default::default()
+            }]),
+        );
+
+        let message = completed_rx
+            .blocking_recv()
+            .expect("job did not complete")
+            .expect_err("job should have failed")
+            .to_string();
+        assert_eq!(message, "LSF job `42` encountered an error: not found");
+    }
+
+    #[test]
+    fn exit_reasons_keep_only_the_code() {
+        let reason = |text: &str| {
+            JobRecord {
+                exit_reason: text.to_string(),
+                ..Default::default()
+            }
+            .exit_reason()
+            .map(str::to_string)
+        };
+
+        assert_eq!(
+            reason("TERM_MEMLIMIT: job killed after reaching LSF memory usage limit").as_deref(),
+            Some("TERM_MEMLIMIT")
+        );
+        assert_eq!(reason(" TERM_RUNLIMIT ").as_deref(), Some("TERM_RUNLIMIT"));
+        // A code LSF adds later is still reported.
+        assert_eq!(
+            reason("TERM_SOMETHING_NEW: new reason").as_deref(),
+            Some("TERM_SOMETHING_NEW")
+        );
+        for text in ["", "-", "job exited with code 1", "TERMINATED"] {
+            assert_eq!(reason(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn exited_jobs_never_report_success() {
+        assert_eq!(job_exit_code(JobState::Done, "0"), 0);
+        assert_eq!(job_exit_code(JobState::Done, ""), 0);
+        assert_eq!(job_exit_code(JobState::Exited, "130"), 130);
+        assert_eq!(job_exit_code(JobState::Exited, " 2 "), 2);
+        assert_eq!(job_exit_code(JobState::Exited, ""), 1);
+        assert_eq!(job_exit_code(JobState::Exited, "-"), 1);
+        assert_eq!(job_exit_code(JobState::Exited, "0"), 1);
+        assert_eq!(job_exit_code(JobState::Exited, "256"), 1);
+    }
+
+    #[test]
+    fn exit_codes_convert_to_exit_statuses() {
+        for code in [0u8, 1, 127, 128, 255] {
+            let status = exit_status_from_code(code);
+            assert_eq!(status.code(), Some(code as i32), "exit code {code}");
+            #[cfg(unix)]
+            assert_eq!(status.signal(), None, "exit code {code}");
+        }
+
+        #[cfg(unix)]
+        for (code, signal) in [(129u8, 1), (130, 2), (137, 9), (254, 126)] {
+            let status = exit_status_from_code(code);
+            assert_eq!(status.code(), None, "exit code {code}");
+            assert_eq!(status.signal(), Some(signal), "exit code {code}");
+        }
+    }
+
+    #[test]
+    fn exit_reasons_are_reported() {
+        let events = Events::default().with_engine(10);
+        let mut receiver = events.engine().expect("engine events").subscribe();
+        let mut state = MonitorState::default();
+        let (completed_tx, mut completed_rx) = oneshot::channel();
+        state.add_job(42, 0, "wf-t-x1", &events, completed_tx);
+        let (completed_tx, _completed_rx) = oneshot::channel();
+        state.add_job(43, 1, "wf-u-x1", &events, completed_tx);
+
+        state.update_jobs(vec![
+            JobRecord {
+                job_id: "42".to_string(),
+                state: "EXIT".to_string(),
+                exit_code: "130".to_string(),
+                exit_reason: "TERM_MEMLIMIT: job killed after reaching LSF memory usage limit"
+                    .to_string(),
+                ..Default::default()
+            },
+            JobRecord {
+                job_id: "43".to_string(),
+                state: "DONE".to_string(),
+                exit_code: "0".to_string(),
+                exit_reason: "-".to_string(),
+                ..Default::default()
+            },
+        ]);
+
+        assert_eq!(completed_rx.try_recv().unwrap().unwrap(), 130);
+        let EngineEvent::TaskTerminationReason { name, reason } = receiver.try_recv().unwrap()
+        else {
+            panic!("expected a `TaskTerminationReason` event");
+        };
+        assert_eq!(name, "wf-t-x1");
+        assert_eq!(reason, "TERM_MEMLIMIT");
+        // The job that completed normally reports no reason.
+        assert!(receiver.try_recv().is_err());
     }
 }

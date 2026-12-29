@@ -92,7 +92,7 @@ pub trait Documented<N: TreeNode>: AstNode<N> {
 /// ```wdl
 /// ## This is a preamble
 ///
-/// version 1.3
+/// version 1.4
 /// ```
 ///
 /// That preamble comment is still associated with the version statement,
@@ -658,24 +658,29 @@ impl<N: TreeNode> Document<N> {
     ///
     /// </div>
     pub fn ast_with_version_fallback(&self, fallback_version: Option<SupportedVersion>) -> Ast<N> {
-        let Some(stmt) = self.version_statement() else {
-            return Ast::Unsupported;
-        };
         // Parse the version statement, fall back to the fallback, and finally
         // give up if neither of those works.
-        let Some(version) = stmt
-            .version()
-            .text()
-            .parse::<SupportedVersion>()
-            .ok()
-            .or(fallback_version)
-        else {
+        let Some(version) = self.supported_version(fallback_version) else {
             return Ast::Unsupported;
         };
         match version {
             SupportedVersion::V1(_) => Ast::V1(v1::Ast(self.0.clone())),
             _ => Ast::Unsupported,
         }
+    }
+
+    /// Gets the supported version of the document, with a fallback, or return
+    /// `None` if it isn't a supported version.
+    pub fn supported_version(
+        &self,
+        fallback: Option<SupportedVersion>,
+    ) -> Option<SupportedVersion> {
+        self.version_statement()?
+            .version()
+            .text()
+            .parse()
+            .ok()
+            .or(fallback)
     }
 
     /// Morphs a document of one node type to a document of a different node

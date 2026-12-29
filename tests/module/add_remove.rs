@@ -19,7 +19,7 @@ fn add_relocks_a_second_dependency_when_the_lockfile_was_current() {
         r#"{"name":"other","license":"MIT","entrypoint":"index.wdl"}"#,
     )
     .unwrap();
-    fs::write(other.join("index.wdl"), "version 1.3\n").unwrap();
+    fs::write(other.join("index.wdl"), "version 1.4\n").unwrap();
 
     let output = sprocket(&["dev", "module", "add", "other", "../other"])
         .current_dir(fixture.consumer())
@@ -94,7 +94,7 @@ fn add_local_path_dep_uses_subpath_for_module_root_and_name() {
 "#,
     )
     .unwrap();
-    fs::write(module.join("index.wdl"), "version 1.3\n").unwrap();
+    fs::write(module.join("index.wdl"), "version 1.4\n").unwrap();
 
     let collection_arg = collection.to_string_lossy().into_owned();
     let output = sprocket(&[
@@ -533,6 +533,52 @@ fn remove_leaves_manifest_untouched_when_relock_fails() {
         fs::read(root.join("module.json")).unwrap(),
         manifest_before,
         "a failed relock must not modify `module.json`"
+    );
+}
+
+#[test]
+fn remove_no_lock_skips_resolution_and_preserves_lockfile() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("consumer");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("module.json"),
+        r#"{
+  "name": "consumer",
+  "license": "MIT",
+  "dependencies": {
+    "broken": { "path": "../missing" },
+    "drop": { "path": "../also-missing" }
+  }
+}
+"#,
+    )
+    .unwrap();
+    let lockfile_before = br#"{"version":1,"dependencies":{}}"#;
+    fs::write(root.join("module-lock.json"), lockfile_before).unwrap();
+
+    let output = sprocket(&["dev", "module", "remove", "drop", "--no-lock"])
+        .current_dir(&root)
+        .output()
+        .expect("failed to run sprocket dev module remove");
+    assert!(
+        output.status.success(),
+        "command failed {status}: {stderr}",
+        status = output.status,
+        stderr = String::from_utf8_lossy(&output.stderr)
+    );
+
+    let manifest = Manifest::parse(&fs::read(root.join("module.json")).unwrap()).unwrap();
+    assert!(
+        manifest
+            .dependencies
+            .contains_key(&"broken".parse().unwrap())
+    );
+    assert!(!manifest.dependencies.contains_key(&"drop".parse().unwrap()));
+    assert_eq!(
+        fs::read(root.join("module-lock.json")).unwrap(),
+        lockfile_before,
+        "`--no-lock` must leave the existing lockfile byte-for-byte unchanged"
     );
 }
 

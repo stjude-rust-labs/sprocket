@@ -18,7 +18,9 @@ use std::ops::ControlFlow;
 use std::ops::Deref;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use anyhow::Context;
 use async_lsp::ClientSocket;
 use async_lsp::LanguageClient;
 use async_lsp::MainLoop;
@@ -26,12 +28,18 @@ use async_lsp::ResponseError;
 use async_lsp::ServerSocket;
 use async_lsp::lsp_types;
 use async_lsp::lsp_types::ClientCapabilities;
+use async_lsp::lsp_types::CreateFilesParams;
+use async_lsp::lsp_types::DeleteFilesParams;
+use async_lsp::lsp_types::FileCreate;
+use async_lsp::lsp_types::FileDelete;
 use async_lsp::lsp_types::InitializeParams;
 use async_lsp::lsp_types::InitializedParams;
 use async_lsp::lsp_types::TextDocumentItem;
 use async_lsp::lsp_types::WorkspaceDiagnosticParams;
 use async_lsp::lsp_types::WorkspaceDiagnosticReportResult;
 use async_lsp::lsp_types::WorkspaceFolder;
+use async_lsp::lsp_types::notification::DidCreateFiles;
+use async_lsp::lsp_types::notification::DidDeleteFiles;
 use async_lsp::lsp_types::request::WorkspaceDiagnosticRequest;
 use async_lsp::router::Router;
 use fs_extra::copy_items;
@@ -43,6 +51,7 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 use tower::ServiceBuilder;
 use tracing_subscriber::FmtSubscriber;
 use url::Url;
+use wdl_analysis::ResolutionContext;
 use wdl_lsp::FilterReloadHandle;
 use wdl_lsp::Server;
 use wdl_lsp::ServerOptions;
@@ -99,6 +108,7 @@ pub struct TestContextBuilder<C> {
     log_handle: Option<FilterReloadHandle<FmtSubscriber>>,
     server_options: ServerOptions,
     user_options: UserOptions,
+    setup_modules: bool,
 }
 
 impl TestContextBuilder<DummyClient> {
@@ -110,6 +120,7 @@ impl TestContextBuilder<DummyClient> {
             log_handle: None,
             server_options: Default::default(),
             user_options: Default::default(),
+            setup_modules: false,
         }
     }
 }
@@ -136,6 +147,7 @@ where
             log_handle: self.log_handle,
             server_options: self.server_options,
             user_options: self.user_options,
+            setup_modules: self.setup_modules,
         }
     }
 
@@ -154,6 +166,12 @@ where
     /// Set the [`UserOptions`].
     pub fn user_options(mut self, options: UserOptions) -> Self {
         self.user_options = options;
+        self
+    }
+
+    /// Setup the analyzer to resolve modules in the workspace.
+    pub fn setup_modules(mut self) -> Self {
+        self.setup_modules = true;
         self
     }
 
@@ -183,6 +201,42 @@ where
             &mut self.server_options,
             &mut self.user_options,
         );
+
+        if self.setup_modules {
+            let modules_json = workspace.path().join("module.json");
+            assert!(
+                modules_json.exists(),
+                "setup_modules() requires an existing module.json!"
+            );
+
+            let lockfile_path = workspace.path().join(wdl_modules::LOCKFILE_FILENAME);
+            let lockfile = wdl_modules::project::LockedLockfile::read(&lockfile_path)
+                .with_context(|| format!("reading `{}`", lockfile_path.display()))
+                .unwrap()
+                .unwrap_or_default();
+
+            let trust_path = workspace.path().join("module-trust.toml");
+            let trust = wdl_modules::resolver::TrustStore::load_or_default(&trust_path)
+                .with_context(|| format!("loading trust store at `{}`", trust_path.display()))
+                .unwrap();
+
+            let manifest = wdl_modules::Manifest::parse(&fs::read(modules_json).unwrap()).unwrap();
+            let consumer_module =
+                wdl_modules::module::Module::new(Arc::new(manifest), workspace.path().into());
+
+            let cache_root = workspace.path().join("cache").join("modules");
+
+            let resolver = wdl_modules::resolver::GitResolver::builder()
+                .cache_root(cache_root)
+                .trust(trust)
+                .lockfile(lockfile)
+                .build();
+            resolver.initialize_cache().unwrap();
+
+            self.server_options.resolution_context =
+                ResolutionContext::enabled(Arc::new(resolver), consumer_module);
+        }
+
         let (server_loop, client_socket) = MainLoop::new_server(|client| {
             ServiceBuilder::new().service(Router::from_language_server(
                 Server::<FmtSubscriber>::new(
@@ -238,8 +292,13 @@ impl TestContext {
     }
 
     /// Gets the path to a file within the temporary workspace.
+    ///
+    /// NOTE: Paths are expected to use '/' separators
     pub fn doc_path(&self, path: &str) -> PathBuf {
-        self.workspace.path().join(path)
+        path.split('/')
+            .fold(self.workspace.path().to_path_buf(), |acc, part| {
+                acc.join(part)
+            })
     }
 
     /// Creates a file URI for the temporary workspace.
@@ -260,8 +319,17 @@ impl TestContext {
 
     /// Performs the LSP initialization handshake and returns the result.
     pub async fn initialize(&mut self) -> lsp_types::InitializeResult {
+        self.initialize_with_capabilities_fn(|_| {}).await
+    }
+
+    /// Same as [`Self::initialize()`], but allows the advertised client
+    /// capabilities to be modified.
+    pub async fn initialize_with_capabilities_fn(
+        &mut self,
+        make_capabilities: impl FnOnce(&mut ClientCapabilities),
+    ) -> lsp_types::InitializeResult {
         let workspace_url = self.workspace_uri();
-        let capabilities = ClientCapabilities {
+        let mut capabilities = ClientCapabilities {
             text_document: Some(lsp_types::TextDocumentClientCapabilities {
                 synchronization: Some(lsp_types::TextDocumentSyncClientCapabilities {
                     dynamic_registration: Some(true),
@@ -289,6 +357,7 @@ impl TestContext {
             }),
             ..Default::default()
         };
+        make_capabilities(&mut capabilities);
 
         let params = InitializeParams {
             process_id: None,
@@ -324,6 +393,35 @@ impl TestContext {
         })
         .await
         .expect("request should succeed")
+    }
+
+    /// Create a file on disk and notify the server
+    pub async fn create_file(&self, filename: &str, content: &str) {
+        let test_uri = self.doc_uri(filename);
+        let test_path = self.doc_path(filename);
+
+        std::fs::write(&test_path, content).unwrap();
+
+        self.notify::<DidCreateFiles>(CreateFilesParams {
+            files: vec![FileCreate {
+                uri: test_uri.to_string(),
+            }],
+        })
+        .unwrap();
+    }
+
+    /// Delete a file from disk and notify the server
+    pub async fn delete_file(&self, filename: &str) {
+        let test_path = self.doc_path(filename);
+        std::fs::remove_file(test_path).unwrap();
+
+        let test_uri = self.doc_uri(filename);
+        self.notify::<DidDeleteFiles>(DeleteFilesParams {
+            files: vec![FileDelete {
+                uri: test_uri.to_string(),
+            }],
+        })
+        .unwrap();
     }
 }
 

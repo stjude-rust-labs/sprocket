@@ -199,7 +199,7 @@ mod tests {
         config.server.allowed_file_paths.push(prefix);
 
         let out_dir = tempfile::tempdir()?;
-        config.server.output_dir = out_dir.path().into();
+        config.server.engine.output_dir = out_dir.path().into();
 
         let port = listener.local_addr()?.port();
         let server_config = config.clone();
@@ -227,7 +227,7 @@ mod tests {
     }
 
     const EXAMPLE_WDL_FILE: &str = r#"
-version 1.3
+version 1.4
 
 task my_task {
 

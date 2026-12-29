@@ -7,6 +7,57 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-09
+
+### Added
+
+* Added parsing of the WDL 1.4 postfix unwrap operator (`x!`) as `SyntaxKind::UnwrapExprNode` from
+  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777)
+  ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Added the WDL 1.4 `validation` keyword (`SyntaxKind::ValidationKeyword`) and parsing of
+  `validation { <condition>: <message>, ... }` blocks in `input` and `output` sections as new
+  `ValidationBlockNode` and `ValidationClauseNode` syntax kinds from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Fixed
+
+* Fixed symbolic module path parsing to lex paths as a single contiguous
+  `SyntaxKind::SymbolicModulePath` token via a dedicated `SymbolicModulePathToken` sub-lexer,
+  rejecting internal whitespace, comments, empty/trailing slashes, reserved keywords, and invalid
+  identifier characters per the WDL 1.4 specification
+  ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
+* Fixed `Lexer::morph` and `Lexer::consume_remainder` rewinding peeked lexers across mismatched
+  token types ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
+* Recovery of struct literal items has been improved
+  ([#1425](https://github.com/stjude-rust-labs/sprocket/pull/1425)).
+
+### Changed
+
+* Replaced `SyntaxKind::SymbolicModulePathNode` with a single `SyntaxKind::SymbolicModulePath` token
+  and added `Parser::morph_with` ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
+* Changed `SupportedVersion::default()` from `1.3` to `1.4`
+  ([#1431](https://github.com/stjude-rust-labs/sprocket/pull/1431)).
+
+## 0.27.2 - 2026-11-18
+
+### Added
+
+* The lexer now recognizes `0o`/`0O` octal and `0b`/`0B` binary integer literals from
+  [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791).
+
+### Fixed
+
+* Fixed recovery when using the `null` keyword as an identifier
+  ([#1352]<https://github.com/stjude-rust-labs/sprocket/pull/1352>).
+
+* The `enum` keyword is now permitted as an arbitrary key in `runtime`, `requirements`, `hints`, and
+  `meta` sections, metadata objects, and `Object` literals, and as a member name in access
+  expressions (e.g., `task.meta.enum`), matching all other reserved keywords per
+  [openwdl/wdl#793](https://github.com/openwdl/wdl/pull/793).
+
+## 0.27.1 - 2026-10-29
+
 ## 0.27.0 - 2026-10-07
 
 ### Added

@@ -16,6 +16,7 @@ use sprocket::server::paths;
 use sprocket::system::v1::db::Database;
 use sprocket::system::v1::db::LogSource;
 use sprocket::system::v1::db::NewTask;
+use sprocket::system::v1::db::RunBackend;
 use sprocket::system::v1::db::RunStatus;
 use sprocket::system::v1::db::SprocketCommand;
 use sprocket::system::v1::db::SqliteDatabase;
@@ -28,6 +29,7 @@ use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 use wdl::diagnostics::Mode;
+use wdl::engine::CancellationContext;
 use wdl::engine::ContainerImageOverrides;
 
 /// Create a test server with a real database and filesystem.
@@ -35,11 +37,14 @@ async fn create_test_server(pool: sqlx::SqlitePool) -> (axum::Router, Arc<dyn Da
     let temp = TempDir::new().unwrap();
 
     let mut server_config = ServerConfig {
-        output_dir: temp.path().to_path_buf(),
+        engine: wdl::engine::Config {
+            output_dir: temp.path().into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     server_config.validate().unwrap();
-    let output_dir = server_config.output_dir.display().to_string();
+    let output_dir = server_config.engine.output_dir.display().to_string();
 
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
@@ -54,6 +59,7 @@ async fn create_test_server(pool: sqlx::SqlitePool) -> (axum::Router, Arc<dyn Da
         true,
         db.clone(),
         ContainerImageOverrides::default(),
+        CancellationContext::default(),
     )
     .await
     .expect("failed to create run manager service");
@@ -114,7 +120,7 @@ async fn seed_completed_task(db: &Arc<dyn Database>) -> Uuid {
     db.update_task_started("task-one", Utc::now())
         .await
         .unwrap();
-    db.update_task_completed("task-one", Some(0), Utc::now())
+    db.update_task_completed("task-one", Some(0), None, Utc::now())
         .await
         .unwrap();
     db.insert_task_log("task-one", LogSource::Stdout, b"hello")
@@ -152,7 +158,7 @@ async fn run_task_counts_groups_by_status(pool: sqlx::SqlitePool) {
     }
     assert!(db.update_task_started("t3", Utc::now()).await.unwrap());
     assert!(
-        db.update_task_completed("t4", Some(0), Utc::now())
+        db.update_task_completed("t4", Some(0), None, Utc::now())
             .await
             .unwrap()
     );
@@ -296,7 +302,7 @@ async fn list_run_tasks_rejects_non_positive_limit(pool: sqlx::SqlitePool) {
 
 #[sqlx::test]
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
-async fn list_run_tasks_rejects_negative_next_token(pool: sqlx::SqlitePool) {
+async fn list_run_tasks_rejects_offset_next_token(pool: sqlx::SqlitePool) {
     let (app, db, _temp) = create_test_server(pool).await;
 
     let session_id = Uuid::new_v4();
@@ -312,7 +318,7 @@ async fn list_run_tasks_rejects_negative_next_token(pool: sqlx::SqlitePool) {
         body["message"]
             .as_str()
             .unwrap_or_default()
-            .contains("`next_token` must be non-negative"),
+            .contains("invalid `next_token`"),
         "unexpected message: {}",
         body["message"]
     );
@@ -356,8 +362,22 @@ async fn list_run_tasks_accepts_valid_pagination(pool: sqlx::SqlitePool) {
     let (status, _) = list_run_tasks(&app, run_id, "").await;
     assert_eq!(status, StatusCode::OK);
 
-    // Positive `limit` and zero `next_token` are accepted.
-    let (status, _) = list_run_tasks(&app, run_id, "limit=10&next_token=0").await;
+    // Positive `limit` and a `next_token` from a previous page are accepted.
+    for name in ["t1", "t2"] {
+        db.create_task(NewTask::from_backend_event(
+            name,
+            run_id,
+            TaskStatus::Pending,
+        ))
+        .await
+        .unwrap();
+    }
+    let (status, page) = list_run_tasks(&app, run_id, "limit=1").await;
+    assert_eq!(status, StatusCode::OK);
+    let token = page["next_token"]
+        .as_str()
+        .expect("`next_token` should be set when more tasks remain");
+    let (status, _) = list_run_tasks(&app, run_id, &format!("limit=10&next_token={token}")).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -441,7 +461,7 @@ async fn list_run_tasks_filters_by_status(pool: sqlx::SqlitePool) {
     }
     assert!(db.update_task_started("s3", Utc::now()).await.unwrap());
     assert!(
-        db.update_task_completed("s4", Some(0), Utc::now())
+        db.update_task_completed("s4", Some(0), None, Utc::now())
             .await
             .unwrap()
     );
@@ -522,22 +542,28 @@ async fn list_run_tasks_paginates(pool: sqlx::SqlitePool) {
             .collect()
     }
 
-    // Page 1: limit=2, no token. Expect 2 items and `next_token == "2"`.
+    // Page 1: limit=2, no token. Expect 2 items and a `next_token`.
     let (status, page1) = list_run_tasks(&app, run_id, "limit=2").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page1["total"], 5);
     assert_eq!(page1["tasks"].as_array().unwrap().len(), 2);
-    assert_eq!(page1["next_token"].as_str(), Some("2"));
+    let token1 = page1["next_token"]
+        .as_str()
+        .expect("page 1 should have a `next_token`");
 
-    // Page 2: limit=2, next_token=2. Expect 2 items and `next_token == "4"`.
-    let (status, page2) = list_run_tasks(&app, run_id, "limit=2&next_token=2").await;
+    // Page 2: follow the token. Expect 2 items and a `next_token`.
+    let (status, page2) =
+        list_run_tasks(&app, run_id, &format!("limit=2&next_token={token1}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page2["total"], 5);
     assert_eq!(page2["tasks"].as_array().unwrap().len(), 2);
-    assert_eq!(page2["next_token"].as_str(), Some("4"));
+    let token2 = page2["next_token"]
+        .as_str()
+        .expect("page 2 should have a `next_token`");
 
-    // Page 3: limit=2, next_token=4. Expect 1 item and no `next_token`.
-    let (status, page3) = list_run_tasks(&app, run_id, "limit=2&next_token=4").await;
+    // Page 3: follow the token. Expect 1 item and no `next_token`.
+    let (status, page3) =
+        list_run_tasks(&app, run_id, &format!("limit=2&next_token={token2}")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(page3["total"], 5);
     assert_eq!(page3["tasks"].as_array().unwrap().len(), 1);
@@ -695,7 +721,10 @@ async fn task_endpoints_return_seeded_task_and_logs(pool: sqlx::SqlitePool) {
     let json = response_json(response).await;
     assert_eq!(json["total"], 2);
     assert_eq!(json["logs"].as_array().unwrap().len(), 1);
-    assert_eq!(json["next_token"], "1");
+    let logs_token = json["next_token"]
+        .as_str()
+        .expect("`next_token` should be set when more logs remain")
+        .to_string();
 
     let response = app
         .clone()
@@ -724,7 +753,10 @@ async fn task_endpoints_return_seeded_task_and_logs(pool: sqlx::SqlitePool) {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("{}?next_token=1", paths::get_task_logs("task-one")))
+                .uri(format!(
+                    "{}?next_token={logs_token}",
+                    paths::get_task_logs("task-one")
+                ))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -793,6 +825,16 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
         .unwrap();
     let run_id = seed_run(&db, session_id, "metrics-run").await;
     db.start_run(run_id, Utc::now()).await.unwrap();
+    let backend = RunBackend::new(
+        "hpc",
+        &wdl::engine::config::BackendConfig::LsfApptainer {
+            config: Default::default(),
+        },
+    );
+    db.update_run_backend(run_id, &backend).await.unwrap();
+    db.update_run_transfer_totals(run_id, r#"{"downloaded_bytes":1024,"uploaded_bytes":0}"#)
+        .await
+        .unwrap();
 
     // Call `wf-a`: a failed attempt that was retried, then a successful one.
     db.create_task(NewTask {
@@ -801,16 +843,23 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
         status: TaskStatus::Initializing,
         call_id: Some("wf-a"),
         attempt: 0,
+        created_at: Utc::now(),
     })
     .await
     .unwrap();
     db.update_task_constraints("wf-a-x1", r#"{"cpu":2.0,"memory":1024}"#)
         .await
         .unwrap();
+    db.update_task_pending("wf-a-x1", Utc::now()).await.unwrap();
     db.update_task_started("wf-a-x1", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x1", Some(137), Utc::now())
+    db.update_task_completed("wf-a-x1", Some(137), Some(9), Utc::now())
         .await
         .unwrap();
+    assert!(
+        db.update_task_termination_reason("wf-a-x1", "OUT_OF_MEMORY")
+            .await
+            .unwrap()
+    );
     db.update_task_retry_cause("wf-a-x1", r#"{"kind":"unacceptable_exit_code","code":137}"#)
         .await
         .unwrap();
@@ -821,13 +870,20 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
         status: TaskStatus::Initializing,
         call_id: Some("wf-a"),
         attempt: 1,
+        created_at: Utc::now(),
     })
     .await
     .unwrap();
     db.update_task_started("wf-a-x2", Utc::now()).await.unwrap();
-    db.update_task_completed("wf-a-x2", Some(0), Utc::now())
+    db.update_task_completed("wf-a-x2", Some(0), None, Utc::now())
         .await
         .unwrap();
+    db.update_task_utilization(
+        "wf-a-x2",
+        r#"{"max_memory":241172480,"cpu_time_ms":324000}"#,
+    )
+    .await
+    .unwrap();
 
     // Call `wf-b`: served from the call cache.
     db.create_task(NewTask {
@@ -836,6 +892,7 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
         status: TaskStatus::Initializing,
         call_id: Some("wf-b"),
         attempt: 0,
+        created_at: Utc::now(),
     })
     .await
     .unwrap();
@@ -863,9 +920,18 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     assert_eq!(response.status(), StatusCode::OK);
     let json = response_json(response).await;
 
-    // Run summary.
+    // Run summary, including the execution environment and transfer proxy.
     assert_eq!(json["run"]["uuid"], run_id.to_string().as_str());
     assert_eq!(json["run"]["name"], "metrics-run");
+    assert_eq!(json["run"]["backend"]["name"], "hpc");
+    assert_eq!(json["run"]["backend"]["type"], "lsf_apptainer");
+    assert_eq!(
+        json["run"]["backend"]["info"]["max_concurrency"],
+        serde_json::Value::Null
+    );
+    assert!(json["run"]["sprocket_version"].is_string());
+    assert_eq!(json["run"]["transfer"]["downloaded_bytes"], 1024);
+    assert_eq!(json["run"]["transfer"]["uploaded_bytes"], 0);
 
     // Totals.
     assert_eq!(json["totals"]["attempts"], 4);
@@ -894,19 +960,44 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     assert_eq!(attempts[0]["attempt"], 0);
     assert_eq!(attempts[0]["status"], "completed");
     assert_eq!(attempts[0]["exit_status"], 137);
+    assert_eq!(attempts[0]["exit_signal"], 9);
+    assert_eq!(attempts[0]["termination_reason"], "OUT_OF_MEMORY");
     assert_eq!(attempts[0]["constraints"]["cpu"], 2.0);
     assert_eq!(attempts[0]["constraints"]["memory"], 1024);
     assert_eq!(attempts[0]["retry_cause"]["kind"], "unacceptable_exit_code");
     assert_eq!(attempts[0]["retry_cause"]["code"], 137);
     assert!(attempts[0]["wall_time_ms"].as_i64().unwrap() >= 0);
     assert!(attempts[0]["queued_ms"].as_i64().unwrap() >= 0);
+    // The submitted attempt reports scheduler-pending time and allocated CPU
+    // time (2 CPUs times its execution wall time).
+    assert!(attempts[0]["pending_ms"].as_i64().unwrap() >= 0);
+    assert_eq!(
+        attempts[0]["allocated_cpu_time_ms"].as_i64().unwrap(),
+        2 * attempts[0]["wall_time_ms"].as_i64().unwrap()
+    );
+    // Totals include the allocated CPU time.
+    assert_eq!(
+        json["totals"]["allocated_cpu_time_ms"],
+        attempts[0]["allocated_cpu_time_ms"]
+    );
+    assert_eq!(json["totals"]["preemption_wasted_ms"], 0);
+    // The unsubmitted attempt has no pending time.
+    assert!(attempts[1]["pending_ms"].is_null());
     assert_eq!(attempts[0]["logs"], paths::get_task_logs("wf-a-x1"));
 
-    // The successful attempt has no retry cause.
+    // The successful attempt has no retry cause; its utilization (recorded
+    // by the backend at termination) is reported.
     assert_eq!(attempts[1]["name"], "wf-a-x2");
     assert_eq!(attempts[1]["attempt"], 1);
     assert_eq!(attempts[1]["status"], "completed");
+    assert!(attempts[1]["exit_signal"].is_null());
+    assert!(attempts[1]["termination_reason"].is_null());
     assert!(attempts[1]["retry_cause"].is_null());
+    assert_eq!(attempts[1]["utilization"]["max_memory"], 241172480);
+    assert_eq!(attempts[1]["utilization"]["cpu_time_ms"], 324000);
+
+    // The retried attempt has no utilization recorded.
+    assert!(attempts[0]["utilization"].is_null());
 
     // The cached attempt reports no wall time (it never started executing).
     let wf_b = calls
@@ -921,21 +1012,83 @@ async fn run_metrics_groups_attempts_by_call(pool: sqlx::SqlitePool) {
     assert!(calls.iter().any(|c| c["call_id"] == "legacy-x1"));
 }
 
+/// Transfer totals recorded before a run fails must still be reported by the
+/// metrics endpoint: transfer accounting reflects data actually moved during
+/// localization/delocalization, independent of whether the run went on to
+/// succeed or fail.
+#[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
+#[sqlx::test]
+async fn run_metrics_reports_transfer_totals_for_failed_run(pool: sqlx::SqlitePool) {
+    let (app, db, _temp) = create_test_server(pool).await;
+
+    let session_id = Uuid::new_v4();
+    db.create_session(session_id, SprocketCommand::Server, "tester")
+        .await
+        .unwrap();
+    let run_id = seed_run(&db, session_id, "failed-metrics-run").await;
+    db.start_run(run_id, Utc::now()).await.unwrap();
+    db.update_run_transfer_totals(run_id, r#"{"downloaded_bytes":2048,"uploaded_bytes":512}"#)
+        .await
+        .unwrap();
+
+    db.create_task(NewTask {
+        name: "wf-a-x1",
+        run_id,
+        status: TaskStatus::Initializing,
+        call_id: Some("wf-a"),
+        attempt: 0,
+        created_at: Utc::now(),
+    })
+    .await
+    .unwrap();
+    db.update_task_started("wf-a-x1", Utc::now()).await.unwrap();
+    db.update_task_completed("wf-a-x1", Some(1), None, Utc::now())
+        .await
+        .unwrap();
+
+    db.fail_run(run_id, "task `wf-a-x1` failed", Utc::now())
+        .await
+        .unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(paths::run_metrics(run_id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let json = response_json(response).await;
+
+    assert_eq!(json["run"]["status"], "failed");
+    assert_eq!(json["run"]["transfer"]["downloaded_bytes"], 2048);
+    assert_eq!(json["run"]["transfer"]["uploaded_bytes"], 512);
+}
+
 /// Metrics for an unknown run must return 404.
 #[cfg_attr(docker_tests_disabled, ignore = "Docker tests are disabled")]
 #[sqlx::test]
 async fn run_metrics_for_unknown_run_returns_404(pool: sqlx::SqlitePool) {
     let (app, _db, _temp) = create_test_server(pool).await;
 
+    let id = Uuid::new_v4();
     let response = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(paths::run_metrics(Uuid::new_v4()))
+                .uri(paths::run_metrics(id))
                 .body(Body::empty())
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["kind"], "NotFound");
+    assert_eq!(body["message"], format!("run not found: `{id}`"));
 }

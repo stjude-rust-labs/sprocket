@@ -46,10 +46,12 @@ use crate::analysis::Source;
 use crate::system::v1::db::Database;
 use crate::system::v1::db::DatabaseError;
 use crate::system::v1::db::Run;
+use crate::system::v1::db::RunBackend;
 use crate::system::v1::db::RunStatus;
 use crate::system::v1::db::Session;
 use crate::system::v1::db::SprocketCommand;
 use crate::system::v1::db::SqliteDatabase;
+use crate::system::v1::db::retry_on_lock;
 use crate::system::v1::exec::svc::TaskMonitorSvc;
 use crate::system::v1::fs::IndexPath;
 use crate::system::v1::fs::OutputDirectory;
@@ -153,7 +155,7 @@ pub async fn create_session(
 ) -> Result<Session, DatabaseError> {
     let id = Uuid::new_v4();
     let username = whoami::username()?;
-    db.create_session(id, command, &username).await
+    retry_on_lock(|| db.create_session(id, command, &username)).await
 }
 
 /// Keeps a session's liveness heartbeat running for as long as it is held.
@@ -243,9 +245,9 @@ pub async fn create_run_record(
     let run_name = generate_run_name();
     let source_str = source.to_string();
 
-    let run = db
-        .create_run(run_id, session_id, &run_name, &source_str, target, inputs)
-        .await?;
+    let run =
+        retry_on_lock(|| db.create_run(run_id, session_id, &run_name, &source_str, target, inputs))
+            .await?;
 
     Ok((run_id, run_name, run))
 }
@@ -432,7 +434,7 @@ impl RunnableExecutor {
             );
         }
 
-        let result = match analyze_wdl_document(
+        let analysis = analyze_wdl_document(
             &self.source,
             self.fallback_version,
             self.modules_config.clone(),
@@ -440,9 +442,21 @@ impl RunnableExecutor {
             self.no_ignore,
             self.report_mode,
             self.colorize,
-        )
-        .await
-        {
+        );
+        // Analysis runs no tasks, so the first cancel stops the run.
+        let canceled = self.cancellation.first().clone();
+        let result = tokio::select! {
+            biased;
+            _ = canceled.cancelled() => {
+                if let Err(e) = self.db.cancel_run(self.run_id, Utc::now()).await {
+                    tracing::error!("failed to record run cancellation: {e:#}");
+                }
+                self.runs.lock().await.remove(&self.run_id);
+                return;
+            }
+            result = analysis => result,
+        };
+        let result = match result {
             Ok(result) => result,
             Err(e) => {
                 tracing::error!(
@@ -536,7 +550,9 @@ impl RunnableExecutor {
         };
 
         let run_dir_str = run_dir.relative_path().to_str().expect("path is not UTF-8");
-        if let Err(e) = self.db.update_run_directory(self.run_id, run_dir_str).await {
+        if let Err(e) =
+            retry_on_lock(|| self.db.update_run_directory(self.run_id, run_dir_str)).await
+        {
             tracing::error!(
                 "run `{}` ({}) failed to update directory: {}",
                 &self.run_name,
@@ -564,14 +580,14 @@ impl RunnableExecutor {
             &ctx.run_generated_name, self.run_id
         );
 
-        // SAFETY: because we subscribe to all events above, both subscribers
-        // should always be available to us here.
+        // SAFETY: the run manager enables all three event channels.
         let monitor_shutdown = CancellationToken::new();
         let task_monitor_svc = TaskMonitorSvc::new(
             self.run_id,
             self.db.clone(),
             self.events.subscribe_crankshaft().unwrap(),
             self.events.subscribe_engine().unwrap(),
+            self.events.subscribe_transfer().unwrap(),
             monitor_shutdown.clone(),
         );
         let task_monitor = tokio::spawn(task_monitor_svc.run());
@@ -596,6 +612,19 @@ impl RunnableExecutor {
                     .db
                     .fail_run(self.run_id, &format!("{e:#}"), Utc::now())
                     .await;
+
+                // Drain and flush the monitor before removing the run.
+                monitor_shutdown.cancel();
+                match task_monitor.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
+                    }
+                    Err(e) => {
+                        tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
+                    }
+                }
+
                 self.runs.lock().await.remove(&self.run_id);
                 return;
             }
@@ -630,8 +659,14 @@ impl RunnableExecutor {
         // never reached a terminal status before the run is considered
         // finished.
         monitor_shutdown.cancel();
-        if let Err(e) = task_monitor.await {
-            tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
+        match task_monitor.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
+            }
+            Err(e) => {
+                tracing::error!("task monitor for run {} failed: {e:#}", self.run_id);
+            }
         }
 
         self.runs.lock().await.remove(&self.run_id);
@@ -744,9 +779,8 @@ async fn set_run_success(
     fs::write(&outputs_file, serde_json::to_string_pretty(&outputs_json)?)
         .context("failed to write outputs file")?;
 
-    // Update outputs in database
+    // Store outputs with the final status to avoid a separate commit.
     let outputs_str = serde_json::to_string(&outputs_json)?;
-    db.update_run_outputs(ctx.run_id, &outputs_str).await?;
 
     // Create the index entries if index_on was provided
     if let Some(index_on) = index_on {
@@ -761,8 +795,7 @@ async fn set_run_success(
         .context("failed to create index entry")?;
 
         // Update the index directory in the database after successful indexing
-        let updated = db
-            .update_run_index_directory(ctx.run_id, &index_dir)
+        let updated = retry_on_lock(|| db.update_run_index_directory(ctx.run_id, &index_dir))
             .await
             .context("failed to update run index directory")?;
         if !updated {
@@ -770,7 +803,9 @@ async fn set_run_success(
         }
     }
 
-    db.complete_run(ctx.run_id, Utc::now()).await?;
+    // Retry lock errors so temporary contention does not fail a successful run.
+    let completed_at = Utc::now();
+    retry_on_lock(|| db.complete_run_with_outputs(ctx.run_id, completed_at, &outputs_str)).await?;
 
     info!(
         "run `{}` ({}) completed successfully",
@@ -817,7 +852,7 @@ async fn execute_workflow_target(
     // Ensure the inputs are for a workflow
     if inputs.as_workflow_inputs().is_none() {
         let error = "inputs are for a task, not a workflow";
-        db.fail_run(ctx.run_id, error, Utc::now())
+        retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
             .await
             .context("failed to update database")?;
         return Err(anyhow!(error).into());
@@ -881,7 +916,7 @@ async fn execute_task_target(
     // Ensure the inputs are for a task
     if inputs.as_task_inputs().is_none() {
         let error = "inputs are for a workflow, not a task";
-        db.fail_run(ctx.run_id, error, Utc::now())
+        retry_on_lock(|| db.fail_run(ctx.run_id, error, Utc::now()))
             .await
             .context("failed to update database")?;
         return Err(anyhow!(error).into());
@@ -950,10 +985,24 @@ pub async fn execute_target(
     base_dir: &EvaluationPath,
     index_on: Option<&IndexPath>,
 ) -> Result<(), EvaluationError> {
-    db.start_run(ctx.run_id, ctx.started_at)
+    let cancellation_status = cancellation.clone();
+    // Retry lock errors so temporary contention does not prevent execution.
+    retry_on_lock(|| db.start_run(ctx.run_id, ctx.started_at))
         .await
         .map_err(anyhow::Error::from)?;
-    let cancellation_status = cancellation.clone();
+    // Record the execution backend for the run's environment tracking. This
+    // is best-effort.
+    if let Ok(backend) = engine.config().backend()
+        && let Err(e) = db
+            .update_run_backend(
+                ctx.run_id,
+                &RunBackend::new(&engine.config().backend, &backend),
+            )
+            .await
+    {
+        tracing::warn!("failed to record run backend: {e:#}");
+    }
+
     let result: Result<Option<Outputs>, EvaluationError> = async {
         match target {
             Target::Task(_) => {

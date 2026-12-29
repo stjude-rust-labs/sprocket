@@ -16,8 +16,10 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::Pagination;
+use super::RunBackend;
 use super::RunStatus;
 use super::error::Error;
+use super::next_token;
 use super::send_command;
 use crate::system::v1::db;
 use crate::system::v1::exec::svc::RunManagerCmd;
@@ -116,6 +118,13 @@ pub struct Run {
     pub directory: Option<String>,
     /// Path to the indexed output directory (`null` if not indexed).
     pub index_directory: Option<String>,
+    /// The execution backend on which the run executed.
+    ///
+    /// `null` for runs recorded before backends were tracked or that never
+    /// began execution.
+    pub backend: Option<RunBackend>,
+    /// JSON-encoded transfer byte totals for the run.
+    pub transfer_totals: Option<String>,
     /// Timestamp when the run started.
     pub started_at: Option<DateTime<Utc>>,
     /// Timestamp when the run finished.
@@ -138,6 +147,11 @@ impl From<crate::system::v1::db::Run> for Run {
             error: run.error,
             directory: run.directory,
             index_directory: run.index_directory,
+            backend: run
+                .backend
+                .as_deref()
+                .and_then(|b| serde_json::from_str(b).ok()),
+            transfer_totals: run.transfer_totals,
             started_at: run.started_at,
             completed_at: run.completed_at,
             created_at: run.created_at,
@@ -151,12 +165,6 @@ pub struct RunResponse {
     /// The run data.
     #[serde(flatten)]
     pub run: Run,
-}
-
-impl From<commands::RunResponse> for RunResponse {
-    fn from(response: commands::RunResponse) -> Self {
-        response.run.into()
-    }
 }
 
 impl From<db::Run> for RunResponse {
@@ -198,12 +206,6 @@ pub struct RunOutputsResponse {
     pub outputs: Option<Value>,
 }
 
-impl From<commands::RunOutputsResponse> for RunOutputsResponse {
-    fn from(response: commands::RunOutputsResponse) -> Self {
-        response.outputs.into()
-    }
-}
-
 impl From<Option<Value>> for RunOutputsResponse {
     fn from(outputs: Option<Value>) -> Self {
         Self { outputs }
@@ -219,6 +221,7 @@ impl From<Option<Value>> for RunOutputsResponse {
         (status = 200, description = "Run submitted successfully", body = SubmitResponse),
         (status = 400, description = "Invalid request"),
         (status = 403, description = "File sources not allowed"),
+        (status = 503, description = "Server is shutting down"),
     ),
     tag = "runs"
 )]
@@ -300,10 +303,10 @@ pub async fn list_runs(
         .read_runs(
             query.status,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListRunsResponse {
         runs: page.records.into_iter().map(Into::into).collect(),
@@ -402,6 +405,8 @@ mod tests {
             error: None,
             directory: Some("/runs/run-name".to_string()),
             index_directory: Some("/index/run-name".to_string()),
+            backend: Some(r#"{"name":"default","type":"docker","info":{}}"#.to_string()),
+            transfer_totals: None,
             started_at: Some(now),
             completed_at: Some(now),
             created_at: now,
@@ -444,9 +449,7 @@ mod tests {
     #[test]
     fn run_response_conversions_preserve_fields() {
         let db_run = db_run();
-        let response = RunResponse::from(commands::RunResponse {
-            run: db_run.clone(),
-        });
+        let response = RunResponse::from(db_run.clone());
 
         assert_eq!(response.run.uuid, db_run.uuid);
         assert_eq!(response.run.session_uuid, db_run.session_uuid);
@@ -458,6 +461,10 @@ mod tests {
         assert_eq!(response.run.outputs, db_run.outputs);
         assert_eq!(response.run.directory, db_run.directory);
         assert_eq!(response.run.index_directory, db_run.index_directory);
+        assert_eq!(
+            response.run.backend.as_ref().map(RunBackend::to_json),
+            db_run.backend
+        );
         assert_eq!(response.run.started_at, db_run.started_at);
         assert_eq!(response.run.completed_at, db_run.completed_at);
         assert_eq!(response.run.created_at, db_run.created_at);
@@ -465,9 +472,7 @@ mod tests {
         let cancel = CancelRunResponse::from(commands::CancelRunResponse { id: Uuid::nil() });
         assert_eq!(cancel.uuid, Uuid::nil());
 
-        let outputs = RunOutputsResponse::from(commands::RunOutputsResponse {
-            outputs: Some(serde_json::json!({ "answer": 42 })),
-        });
+        let outputs = RunOutputsResponse::from(Some(serde_json::json!({ "answer": 42 })));
         assert_eq!(outputs.outputs, Some(serde_json::json!({ "answer": 42 })));
     }
 }

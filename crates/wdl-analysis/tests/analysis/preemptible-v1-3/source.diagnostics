@@ -1,0 +1,11 @@
+error: the `task` variable does not have a member named `preemptible`
+  ┌─ tests/analysis/preemptible-v1-3/source.wdl:5:22
+  │
+5 │         echo "~{task.preemptible}"
+  │                      ^^^^^^^^^^^
+
+error: the `task` variable does not have a member named `preemptible`
+  ┌─ tests/analysis/preemptible-v1-3/source.wdl:9:22
+  │
+9 │         Int p = task.preemptible
+  │                      ^^^^^^^^^^^

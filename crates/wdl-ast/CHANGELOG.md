@@ -7,6 +7,54 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added a `Document::supported_version()` method
+  ([#1524](https://github.com/stjude-rust-labs/sprocket/pull/1524)).
+* Added a `LiteralObject::keyword()` method
+  ([#1557](https://github.com/stjude-rust-labs/sprocket/pull/1557)).
+
+## 0.28.0 - 2026-12-09
+
+### Added
+
+* Added WDL 1.4 support for the `preemptible` task hint and `task.preemptible` field from
+  [`openwdl/wdl#728`](https://github.com/openwdl/wdl/pull/728) and
+  [`openwdl/wdl#811`](https://github.com/openwdl/wdl/pull/811)
+  ([#1432](https://github.com/stjude-rust-labs/sprocket/pull/1432)).
+* Added `Expr::Unwrap` and `UnwrapExpr` for the WDL 1.4 postfix unwrap operator (`x!`) from
+  [`openwdl/wdl#777`](https://github.com/openwdl/wdl/pull/777)
+  ([#1379](https://github.com/stjude-rust-labs/sprocket/pull/1379)).
+* Added the `ValidationBlock` and `ValidationClause` AST nodes, the `ValidationKeyword` token,
+  `InputSection::validation()` and `OutputSection::validation()`, and the
+  `TASK_REQUIREMENT_RETRY_ON_VALIDATION_FAILURE` and `TASK_FIELD_RETRY_ON_VALIDATION_FAILURE`
+  constants and completion metadata for WDL 1.4 input and output validation blocks and the
+  `retry_on_validation_failure` requirement from
+  [`openwdl/wdl#778`](https://github.com/openwdl/wdl/pull/778)
+  ([#1429](https://github.com/stjude-rust-labs/sprocket/pull/1429)).
+
+### Changed
+
+* Changed `v1::SymbolicModulePath` from an `AstNode` to an `AstToken` backed by
+  `SyntaxKind::SymbolicModulePath`: `v1::ImportSource::ModulePath` now holds
+  `SymbolicModulePath<N::Token>`, `SymbolicModulePath::components()` yields `&str`,
+  `SymbolicModulePath::text()` returns `&str` via `AstToken`, and `SymbolicModulePath` moved from
+  `Node` to `Token` ([#1493](https://github.com/stjude-rust-labs/sprocket/pull/1493)).
+
+### Fixed
+
+* Fixed `WorkflowDefinition::allows_nested_inputs()` returning `false` for WDL 1.4 workflows
+  ([#1430](https://github.com/stjude-rust-labs/sprocket/pull/1430)).
+
+## 0.27.3 - 2026-11-18
+
+### Added
+
+* `LiteralInteger::value()` and `LiteralInteger::negate()` now support `0o`/`0O` octal and `0b`/`0B`
+  binary integer literals from [`openwdl/wdl#791`](https://github.com/openwdl/wdl/pull/791).
+
+## 0.27.2 - 2026-10-29
+
 ## 0.27.1 - 2026-10-07
 
 ## 0.27.0 - 2026-09-16

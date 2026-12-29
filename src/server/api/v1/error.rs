@@ -8,13 +8,11 @@ use serde::Deserialize;
 use serde::Serialize;
 use tracing::error;
 
+use crate::server::api::v1::info::ServerState;
 use crate::system::v1::db::DatabaseError;
 use crate::system::v1::exec::ConfigError;
 use crate::system::v1::exec::SelectTargetError;
 use crate::system::v1::exec::svc::run_manager::CancelRunError;
-use crate::system::v1::exec::svc::run_manager::GetRunError;
-use crate::system::v1::exec::svc::run_manager::GetRunOutputsError;
-use crate::system::v1::exec::svc::run_manager::GetSessionError;
 use crate::system::v1::exec::svc::run_manager::SubmitRunError;
 
 /// The internal server error message.
@@ -46,6 +44,9 @@ pub enum Error {
 
     /// A "conflict" error (`409`).
     Conflict(String),
+
+    /// A "service unavailable" error (`503`).
+    ServiceUnavailable(String),
 
     /// An "internal server" error (`500`).
     Internal,
@@ -83,6 +84,10 @@ impl From<SubmitRunError> for Error {
             SubmitRunError::Json(e) => Self::BadRequest(e.to_string()),
             SubmitRunError::Database(_) => Self::Internal,
             SubmitRunError::Io(_) => Self::Internal,
+            SubmitRunError::ShuttingDown(state) => Self::ServiceUnavailable(format!(
+                "server is shutting down ({}); not accepting new runs",
+                ServerState::from(state)
+            )),
         }
     }
 }
@@ -98,33 +103,6 @@ impl From<CancelRunError> for Error {
     }
 }
 
-impl From<GetRunOutputsError> for Error {
-    fn from(err: GetRunOutputsError) -> Self {
-        match err {
-            GetRunOutputsError::Database(_) => Self::Internal,
-            GetRunOutputsError::NotFound(_) => Self::NotFound(err.to_string()),
-        }
-    }
-}
-
-impl From<GetRunError> for Error {
-    fn from(err: GetRunError) -> Self {
-        match err {
-            GetRunError::Database(_) => Self::Internal,
-            GetRunError::NotFound(_) => Self::NotFound(err.to_string()),
-        }
-    }
-}
-
-impl From<GetSessionError> for Error {
-    fn from(err: GetSessionError) -> Self {
-        match err {
-            GetSessionError::Database(_) => Self::Internal,
-            GetSessionError::NotFound(_) => Self::NotFound(err.to_string()),
-        }
-    }
-}
-
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let (status, kind, message) = match self {
@@ -132,6 +110,9 @@ impl IntoResponse for Error {
             Self::Forbidden(msg) => (StatusCode::FORBIDDEN, "Forbidden", msg),
             Self::NotFound(msg) => (StatusCode::NOT_FOUND, "NotFound", msg),
             Self::Conflict(msg) => (StatusCode::CONFLICT, "Conflict", msg),
+            Self::ServiceUnavailable(msg) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "ServiceUnavailable", msg)
+            }
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Internal",
@@ -194,6 +175,19 @@ mod tests {
             StatusCode::CONFLICT,
             "Conflict",
             "busy",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn shutting_down_maps_to_service_unavailable() {
+        assert_error_response(
+            Error::from(SubmitRunError::ShuttingDown(
+                wdl::engine::CancellationContextState::Waiting,
+            )),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ServiceUnavailable",
+            "server is shutting down (draining); not accepting new runs",
         )
         .await;
     }

@@ -13,12 +13,14 @@ use wdl_ast::Documented;
 use wdl_ast::v1::Decl;
 use wdl_ast::v1::EnumDefinition;
 use wdl_ast::v1::InputSection;
+use wdl_ast::v1::MetadataObject;
 use wdl_ast::v1::MetadataSection;
 use wdl_ast::v1::MetadataValue;
 use wdl_ast::v1::OutputSection;
 use wdl_ast::v1::ParameterMetadataSection;
 use wdl_ast::v1::StructDefinition;
 use wdl_ast::v1::TaskDefinition;
+use wdl_ast::v1::UnboundDecl;
 use wdl_ast::v1::WorkflowDefinition;
 use wdl_ast::v1::format_meta_value;
 use wdl_ast::v1::get_param_meta;
@@ -101,6 +103,48 @@ fn first_paragraph_doc(comments: Vec<Comment>) -> Option<String> {
     }
 }
 
+/// Returns the literal string value of `key` in a metadata object.
+///
+/// Returns `None` if the key is absent, or if its value is not a literal
+/// string (an interpolated string included, since it has no literal text).
+pub(crate) fn object_string_value(obj: &MetadataObject, key: &str) -> Option<String> {
+    obj.items()
+        .filter(|item| item.name().text() == key)
+        .find_map(|item| match item.value() {
+            MetadataValue::String(s) => s.text().map(|t| t.text().to_string()),
+            _ => None,
+        })
+}
+
+/// Renders a `parameter_meta` value as documentation text.
+///
+/// A plain string is rendered as prose so that it reads identically to an
+/// equivalent doc comment, as is an object's `description`, which is the short
+/// summary of the parameter. Any other structured value keeps its nested list
+/// form, where the indentation and bullets carry meaning.
+///
+/// An object's `help` is deliberately left out: it is the longer text, shown
+/// only when its target is hovered directly.
+///
+/// Returns `None` for an interpolated string, which has no literal text to
+/// render.
+fn render_param_meta_doc(value: &MetadataValue) -> Option<String> {
+    match value {
+        MetadataValue::String(s) => s.text().map(|t| t.text().to_string()),
+        MetadataValue::Object(obj) => {
+            object_string_value(obj, "description").or_else(|| format_meta_value_string(value))
+        }
+        _ => format_meta_value_string(value),
+    }
+}
+
+/// Renders a `parameter_meta` value as an indented nested list.
+fn format_meta_value_string(value: &MetadataValue) -> Option<String> {
+    let mut buf = String::new();
+    format_meta_value(&mut buf, value, 2).ok()?;
+    Some(buf)
+}
+
 /// Writes declarations under `header`, preferring doc comments over
 /// `param_meta` for each entry's description.
 ///
@@ -129,12 +173,13 @@ fn write_documented_decls(
         if show_default && let Some(val) = decl.expr().map(|e| e.text().to_string()) {
             write!(f, " = *`{}`*", val.trim_start_matches(" = "))?;
         }
+        let doc = doc.or_else(|| {
+            get_param_meta(&name_text, param_meta)
+                .as_ref()
+                .and_then(render_param_meta_doc)
+        });
         if let Some(doc_str) = doc {
             writeln!(f, "\n{doc_str}")?;
-        } else if let Some(meta_val) = get_param_meta(&name_text, param_meta) {
-            writeln!(f)?;
-            format_meta_value(f, &meta_val, 2)?;
-            writeln!(f)?;
         } else {
             writeln!(f)?;
         }
@@ -197,7 +242,7 @@ fn render_runnable_doc(
 }
 
 /// Reads the `description` key from a metadata section as a plain string.
-fn read_meta_description(meta: Option<MetadataSection>) -> Option<String> {
+pub(crate) fn read_meta_description(meta: Option<MetadataSection>) -> Option<String> {
     let meta = meta?;
     let desc = meta.items().find(|i| i.name().text() == "description")?;
     if let MetadataValue::String(s) = desc.value() {
@@ -252,9 +297,7 @@ fn render_struct_doc(n: &StructDefinition) -> String {
     let _ = writeln!(s, "{n}");
     let _ = writeln!(s, "```\n---");
 
-    let description = comments_to_string(n.doc_comments().unwrap_or_default())
-        .or_else(|| read_meta_description(n.metadata().next()));
-    if let Some(desc) = description {
+    if let Some(desc) = struct_documentation(n) {
         let _ = writeln!(s, "{desc}\n");
     }
 
@@ -264,16 +307,7 @@ fn render_struct_doc(n: &StructDefinition) -> String {
         for member in members {
             let name = member.name();
             let _ = write!(s, "- **{}**: `{}`", name.text(), member.ty().inner().text());
-            let doc =
-                first_paragraph_doc(member.doc_comments().unwrap_or_default()).or_else(|| {
-                    get_param_meta(name.text(), n.parameter_metadata().next().as_ref()).map(
-                        |meta_val| {
-                            let mut buf = String::new();
-                            let _ = format_meta_value(&mut buf, &meta_val, 2);
-                            buf
-                        },
-                    )
-                });
+            let doc = struct_member_summary(n, &member);
             if let Some(d) = doc {
                 let _ = writeln!(s, "\n{d}");
             } else {
@@ -283,6 +317,33 @@ fn render_struct_doc(n: &StructDefinition) -> String {
     }
 
     s
+}
+
+/// Attempt to get the documentation of the struct definition.
+///
+/// This will first check the doc comments, then fallback to the
+/// struct's `meta.description`.
+pub fn struct_documentation(n: &StructDefinition) -> Option<String> {
+    comments_to_string(n.doc_comments().unwrap_or_default())
+        .or_else(|| read_meta_description(n.metadata().next()))
+}
+
+/// Attempt to get the first paragraph of `member`'s docs.
+///
+/// This will first check the `member`'s doc comments, then fallback to the
+/// struct's `parameter_meta`.
+pub(crate) fn struct_member_summary(
+    struct_def: &StructDefinition,
+    member: &UnboundDecl,
+) -> Option<String> {
+    first_paragraph_doc(member.doc_comments().unwrap_or_default()).or_else(|| {
+        get_param_meta(
+            member.name().text(),
+            struct_def.parameter_metadata().next().as_ref(),
+        )
+        .as_ref()
+        .and_then(render_param_meta_doc)
+    })
 }
 
 /// Renders markdown documentation for an enum definition.

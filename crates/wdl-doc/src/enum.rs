@@ -120,7 +120,7 @@ impl Enum {
         let meta_markup = self
             .meta
             .render_remaining(&[DESCRIPTION_KEY])
-            .map_or_else(|| html! {}, |markup| html! { (markup) });
+            .map(|markup| html! { (markup) });
 
         let definition = self.definition.display(None);
         let mut hero = DeclarationHero::new("Enum", name, self.meta.render_description(false))
@@ -136,15 +136,18 @@ impl Enum {
             @if let Some(body) = self.meta.render_authored_body(assets) {
                 (body)
             }
-            div class="main__section" {
-                sprocket-code language="wdl" copyable expandable line-numbers {
+            @if let Some(meta) = meta_markup {
+                div class="main__section" {
+                    (meta)
+                }
+            }
+            (choices)
+            div class="main__section mt-0" {
+                h2 id="definition" class="main__section-header" { "Definition" }
+                sprocket-code class="pt-8" language="wdl" copyable expandable line-numbers {
                     (definition)
                 }
             }
-            div class="main__section" {
-                (meta_markup)
-            }
-            (choices)
         };
         (
             main_container("enum", self.external, markup),
@@ -193,7 +196,7 @@ mod tests {
     fn test_enum() {
         let (doc, _) = Document::parse(
             r##"
-            version 1.3
+            version 1.4
             ## An RGB24 color enum
             ##
             ## Each choice is represented as a 24-bit hexadecimal RGB string with exactly one non-zero channel.
@@ -211,7 +214,7 @@ mod tests {
         let doc_item = doc.ast().into_v1().unwrap().items().next().unwrap();
         let ast_enum = doc_item.into_enum_definition().unwrap();
 
-        let enum_def = Enum::new(ast_enum, SupportedVersion::V1(V1::Three), false, None);
+        let enum_def = Enum::new(ast_enum, SupportedVersion::V1(V1::Four), false, None);
         assert_eq!(
             enum_def.meta.full_description().as_deref(),
             Some(

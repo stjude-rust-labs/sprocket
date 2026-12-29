@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use super::ModuleProject;
+use crate::exclude::ExclusionSet;
 use crate::hash::ContentHash;
 use crate::hash::HashError;
 
@@ -78,16 +79,18 @@ impl ModuleProject {
     ///
     /// The returned digest can be reused for signature verification.
     pub fn validate(&self) -> Result<ContentHash, ProjectValidationError> {
-        validate_regular_file(
-            &self.root,
-            self.manifest().entrypoint_filename(),
-            ProjectFileKind::Entrypoint,
-        )?;
-        if let Some(readme) = self.manifest().readme_filename() {
+        let exclusions = ExclusionSet::new(&self.manifest().exclude).map_err(HashError::from)?;
+        let entrypoint = self.manifest().entrypoint_filename();
+        if !exclusions.is_excluded(entrypoint) {
+            validate_regular_file(&self.root, entrypoint, ProjectFileKind::Entrypoint)?;
+        }
+        if let Some(readme) = self.manifest().readme_filename()
+            && !exclusions.is_excluded(readme)
+        {
             validate_regular_file(&self.root, readme, ProjectFileKind::Readme)?;
         }
 
-        crate::hash::hash_directory(&self.root).map_err(Into::into)
+        crate::hash::hash_directory_with_exclusions(&self.root, &exclusions).map_err(Into::into)
     }
 }
 
@@ -135,7 +138,7 @@ mod tests {
     #[test]
     fn validates_default_entrypoint_and_readme() -> Result<(), Box<dyn Error>> {
         let (directory, project) = project(r#"{"name":"example","license":"MIT"}"#)?;
-        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.4\n")?;
         std::fs::write(directory.path().join("README.md"), "# Example\n")?;
 
         let checksum = project.validate()?;
@@ -155,7 +158,7 @@ mod tests {
         )?;
         std::fs::create_dir_all(directory.path().join("src"))?;
         std::fs::create_dir_all(directory.path().join("docs"))?;
-        std::fs::write(directory.path().join("src/main.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("src/main.wdl"), "version 1.4\n")?;
         std::fs::write(directory.path().join("docs/guide.md"), "# Guide\n")?;
 
         project.validate()?;
@@ -165,7 +168,7 @@ mod tests {
     #[test]
     fn accepts_disabled_readme() -> Result<(), Box<dyn Error>> {
         let (directory, project) = project(r#"{"name":"example","license":"MIT","readme":false}"#)?;
-        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.4\n")?;
 
         project.validate()?;
         Ok(())
@@ -191,7 +194,7 @@ mod tests {
     #[test]
     fn reports_missing_readme() -> Result<(), Box<dyn Error>> {
         let (directory, project) = project(r#"{"name":"example","license":"MIT"}"#)?;
-        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.4\n")?;
 
         let error = project.validate().unwrap_err();
         assert!(matches!(
@@ -229,7 +232,7 @@ mod tests {
         assert!(error.to_string().contains("src/main.wdl"));
 
         std::fs::create_dir_all(directory.path().join("src"))?;
-        std::fs::write(directory.path().join("src/main.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("src/main.wdl"), "version 1.4\n")?;
         std::fs::remove_file(directory.path().join("docs/guide.md"))?;
 
         let error = project.validate().unwrap_err();
@@ -301,7 +304,7 @@ mod tests {
                 "readme":".sprocket/README.md"
             }"#,
         )?;
-        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.4\n")?;
         std::fs::create_dir(directory.path().join(".sprocket"))?;
         std::fs::write(directory.path().join(".sprocket/README.md"), "# Hidden\n")?;
 
@@ -325,9 +328,43 @@ mod tests {
     }
 
     #[test]
+    fn allows_entrypoint_excluded_by_manifest_glob() -> Result<(), Box<dyn Error>> {
+        let (directory, project) = project(
+            r#"{
+                "name":"example",
+                "license":"MIT",
+                "exclude":["*.wdl"]
+            }"#,
+        )?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("README.md"), "# Example\n")?;
+
+        project.validate()?;
+        Ok(())
+    }
+
+    #[test]
+    fn allows_readme_excluded_by_manifest_glob() -> Result<(), Box<dyn Error>> {
+        let (directory, project) = project(
+            r#"{
+                "name":"example",
+                "license":"MIT",
+                "exclude":["docs/**"],
+                "readme":"docs/README.md"
+            }"#,
+        )?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::create_dir(directory.path().join("docs"))?;
+        std::fs::write(directory.path().join("docs/README.md"), "# Example\n")?;
+
+        project.validate()?;
+        Ok(())
+    }
+
+    #[test]
     fn preserves_tree_validation_errors() -> Result<(), Box<dyn Error>> {
         let (directory, project) = project(r#"{"name":"example","license":"MIT"}"#)?;
-        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.4\n")?;
         std::fs::write(directory.path().join("README.md"), "# Example\n")?;
         std::fs::create_dir(directory.path().join("nested"))?;
         std::fs::write(directory.path().join("nested/module.json"), b"not metadata")?;
@@ -346,9 +383,9 @@ mod tests {
     #[test]
     fn rejects_symlink_anywhere_in_module() -> Result<(), Box<dyn Error>> {
         let (directory, project) = project(r#"{"name":"example","license":"MIT"}"#)?;
-        std::fs::write(directory.path().join("index.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("index.wdl"), "version 1.4\n")?;
         std::fs::write(directory.path().join("README.md"), "# Example\n")?;
-        std::fs::write(directory.path().join("real.wdl"), "version 1.3\n")?;
+        std::fs::write(directory.path().join("real.wdl"), "version 1.4\n")?;
         std::os::unix::fs::symlink(
             directory.path().join("real.wdl"),
             directory.path().join("alias.wdl"),

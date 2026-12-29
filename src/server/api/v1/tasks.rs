@@ -18,8 +18,8 @@ use super::LogSource;
 use super::Pagination;
 use super::TaskStatus;
 use super::error::Error;
+use super::next_token;
 use crate::system::v1::db;
-use crate::system::v1::exec::svc::run_manager::commands;
 
 /// Query parameters for listing tasks.
 #[derive(Debug, Clone, Serialize, Deserialize, IntoParams, ToSchema)]
@@ -81,7 +81,24 @@ pub struct Task {
     /// Current task status.
     pub status: TaskStatus,
     /// Exit status from task completion.
+    ///
+    /// For a task terminated by a signal, this is 128 plus the signal number.
     pub exit_status: Option<i32>,
+    /// The signal that terminated the task, when the backend reports one.
+    ///
+    /// Reported by the Slurm backend, and inferred by the LSF backend from an
+    /// exit code from 129 to 254 (the command may instead have exited with
+    /// that code itself). Other backends report a task terminated by a signal
+    /// with only an exit code of 128 plus the signal number, and leave this
+    /// `null`.
+    pub exit_signal: Option<i32>,
+    /// The reason the scheduler gave for ending the task, if any.
+    ///
+    /// Reported by the LSF backend (the code of its exit reason, such as
+    /// `TERM_MEMLIMIT`) and the Slurm backend (its job state, such as
+    /// `OUT_OF_MEMORY` or `TIMEOUT`). `null` when the task completed normally,
+    /// its command exited with a non-zero code, or the backend gives no reason.
+    pub termination_reason: Option<String>,
     /// Error message if task failed.
     pub error: Option<String>,
     /// The stable WDL call path shared by every attempt of the same call.
@@ -104,8 +121,31 @@ pub struct Task {
     /// retried.
     #[schema(value_type = Option<Object>)]
     pub retry_cause: Option<serde_json::Value>,
+    /// Resource utilization as a JSON object: memory and disk usage in bytes
+    /// and CPU time in milliseconds.
+    ///
+    /// CPU and memory come from native scheduler accounting, Docker sampling,
+    /// or a cgroup-v2 fallback for Swarm/TES without native usage. Cgroup
+    /// memory includes page cache; Docker samples exclude inactive file cache.
+    /// Local work-directory size is measured separately by the engine, not as a
+    /// disk high-water mark.
+    /// `null` when no source reports usage.
+    #[schema(value_type = Option<Object>)]
+    pub utilization: Option<serde_json::Value>,
     /// Timestamp when task was created.
     pub created_at: DateTime<Utc>,
+    /// Timestamp when the task was submitted to an execution backend.
+    pub submitted_at: Option<DateTime<Utc>>,
+    /// The ID the execution backend assigned to this attempt.
+    ///
+    /// The job ID for LSF and Slurm, or the task ID for TES. `null` for other
+    /// backends and for attempts that were never submitted.
+    pub external_id: Option<String>,
+    /// The hosts the LSF or Slurm scheduler ran this attempt on.
+    ///
+    /// `null` for other backends, attempts that never started, and attempts
+    /// recorded before hosts were tracked.
+    pub hosts: Option<Vec<String>>,
     /// Timestamp when task started executing.
     pub started_at: Option<DateTime<Utc>>,
     /// Timestamp when task reached terminal state.
@@ -114,17 +154,34 @@ pub struct Task {
 
 impl From<crate::system::v1::db::Task> for Task {
     fn from(task: crate::system::v1::db::Task) -> Self {
+        let hosts = task.hosts.as_deref().and_then(|hosts| {
+            serde_json::from_str(hosts)
+                .inspect_err(|e| {
+                    tracing::warn!(
+                        "ignoring unreadable hosts recorded for task `{name}`: {e}",
+                        name = task.name
+                    )
+                })
+                .ok()
+        });
+
         Self {
             name: task.name,
             run_uuid: task.run_uuid,
             status: task.status,
             exit_status: task.exit_status,
+            exit_signal: task.exit_signal,
+            termination_reason: task.termination_reason,
             error: task.error,
             call_id: task.call_id,
             attempt: task.attempt,
             constraints: parse_json_column(task.constraints),
             retry_cause: parse_json_column(task.retry_cause),
+            utilization: parse_json_column(task.utilization),
             created_at: task.created_at,
+            submitted_at: task.submitted_at,
+            external_id: task.external_id,
+            hosts,
             started_at: task.started_at,
             completed_at: task.completed_at,
         }
@@ -184,12 +241,6 @@ pub struct RunTaskCountsResponse {
     pub total: i64,
 }
 
-impl From<commands::RunTaskCountsResponse> for RunTaskCountsResponse {
-    fn from(response: commands::RunTaskCountsResponse) -> Self {
-        response.counts.into()
-    }
-}
-
 impl From<Vec<(TaskStatus, i64)>> for RunTaskCountsResponse {
     fn from(response: Vec<(TaskStatus, i64)>) -> Self {
         let mut counts = Self {
@@ -232,12 +283,6 @@ pub struct GetTaskResponse {
     /// The task.
     #[serde(flatten)]
     pub task: Task,
-}
-
-impl From<commands::GetTaskResponse> for GetTaskResponse {
-    fn from(response: commands::GetTaskResponse) -> Self {
-        response.task.into()
-    }
 }
 
 impl From<db::Task> for GetTaskResponse {
@@ -315,10 +360,10 @@ pub async fn list_tasks(
             query.run_uuid,
             query.status,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListTasksResponse {
         tasks: page.records.into_iter().map(Into::into).collect(),
@@ -360,10 +405,10 @@ pub async fn list_run_tasks(
             Some(id),
             query.status,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListTasksResponse {
         tasks: page.records.into_iter().map(Into::into).collect(),
@@ -451,10 +496,10 @@ pub async fn get_task_logs(
             &name,
             query.source,
             Some(pagination.limit),
-            Some(pagination.offset),
+            pagination.after.as_ref(),
         )
         .await?;
-    let next_token = pagination.next_token(page.total);
+    let next_token = next_token(page.next.as_ref());
 
     Ok(Json(ListTaskLogsResponse {
         logs: page.records.into_iter().map(Into::into).collect(),
@@ -487,15 +532,44 @@ mod tests {
             run_uuid: Uuid::nil(),
             status: TaskStatus::Completed,
             exit_status: Some(0),
+            exit_signal: None,
+            termination_reason: None,
             error: None,
             call_id: None,
             attempt: 0,
             constraints: None,
             retry_cause: None,
+            utilization: None,
             created_at: now,
+            submitted_at: Some(now),
+            external_id: None,
+            hosts: None,
             started_at: Some(now),
             completed_at: Some(now),
         }
+    }
+
+    #[test]
+    fn api_task_parses_hosts() {
+        let task = Task::from(crate::system::v1::db::Task {
+            hosts: Some(r#"["node07"]"#.to_string()),
+            ..db_task()
+        });
+        assert_eq!(task.hosts, Some(vec!["node07".to_string()]));
+
+        let task = Task::from(db_task());
+        assert_eq!(task.hosts, None);
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn api_task_warns_about_corrupt_hosts() {
+        let task = Task::from(crate::system::v1::db::Task {
+            hosts: Some("not json".to_string()),
+            ..db_task()
+        });
+        assert_eq!(task.hosts, None);
+        assert!(logs_contain("ignoring unreadable hosts recorded for task"));
     }
 
     #[tokio::test]
@@ -538,9 +612,7 @@ mod tests {
     #[test]
     fn task_response_conversions_preserve_fields() {
         let db_task = db_task();
-        let response = GetTaskResponse::from(commands::GetTaskResponse {
-            task: db_task.clone(),
-        });
+        let response = GetTaskResponse::from(db_task.clone());
 
         assert_eq!(response.task.name, db_task.name);
         assert_eq!(response.task.run_uuid, db_task.run_uuid);

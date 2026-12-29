@@ -24,6 +24,7 @@ use crate::SourcePositionEncoding;
 use crate::document::Document as AnalysisDocument;
 use crate::graph::DocumentGraph;
 use crate::handlers;
+use crate::handlers::common::ensure_analyzed;
 use crate::handlers::common::location_from_span;
 use crate::handlers::common::position;
 use crate::handlers::common::position_to_offset;
@@ -116,22 +117,10 @@ pub fn find_all_references(
             )
         })?;
 
-    let doc_index = graph
-        .get_index(&definition_location.uri)
-        .ok_or_else(|| anyhow!("definition document not in graph"))?;
-
-    let node = graph.get(doc_index);
-    let document = node
-        .document()
-        .ok_or_else(|| anyhow!("definition document not analyzed"))?;
-
-    let lines = node
-        .parse_state()
-        .lines()
-        .ok_or_else(|| anyhow!("missing line index for target"))?;
+    let (index, _, lines, document) = ensure_analyzed(graph, &definition_location.uri)?;
 
     let offset = position_to_offset(
-        lines,
+        &lines,
         SourcePosition::new(
             definition_location.range.start.line,
             definition_location.range.start.character,
@@ -152,7 +141,7 @@ pub fn find_all_references(
         location: definition_location.clone(),
     };
 
-    let search_scope = reference_search_scope(graph, doc_index, document, &token);
+    let search_scope = reference_search_scope(graph, index, document, &token);
 
     let mut locations = Vec::new();
     for doc_index in search_scope {
@@ -284,7 +273,7 @@ mod tests {
     #[tokio::test]
     async fn classifies_reference_visibility_from_analyzed_name_scope() {
         let document = analyzed_document(
-            r#"version 1.3
+            r#"version 1.4
 
 struct Person {
     String struct_member
@@ -369,7 +358,7 @@ workflow example {
     #[tokio::test]
     async fn classifies_import_names_as_local() {
         let document = analyzed_document(
-            r#"version 1.3
+            r#"version 1.4
 
 import "lib.wdl" as lib alias Source as Target
 
@@ -381,7 +370,7 @@ workflow main {
 "#,
             &[(
                 "lib.wdl",
-                r#"version 1.3
+                r#"version 1.4
 
 struct Source {
     String name

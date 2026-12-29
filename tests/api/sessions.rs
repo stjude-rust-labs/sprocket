@@ -22,6 +22,7 @@ use tokio::sync::oneshot;
 use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use wdl::diagnostics::Mode;
+use wdl::engine::CancellationContext;
 use wdl::engine::ContainerImageOverrides;
 
 /// Create a test server with real database and filesystem.
@@ -37,13 +38,16 @@ async fn create_test_server(
     std::fs::create_dir(&wdl_dir).unwrap();
 
     let mut server_config = ServerConfig {
-        output_dir: temp.path().to_path_buf(),
+        engine: wdl::engine::Config {
+            output_dir: temp.path().into(),
+            ..Default::default()
+        },
         allowed_file_paths: vec![wdl_dir],
         max_concurrent_runs: max_concurrent_runs.into(),
         ..Default::default()
     };
     server_config.validate().unwrap();
-    let output_dir = server_config.output_dir.display().to_string();
+    let output_dir = server_config.engine.output_dir.display().to_string();
 
     let db = SqliteDatabase::from_pool(pool).await.unwrap();
     let db: Arc<dyn Database> = Arc::new(db);
@@ -58,6 +62,7 @@ async fn create_test_server(
         true,
         db.clone(),
         ContainerImageOverrides::default(),
+        CancellationContext::default(),
     )
     .await
     .expect("failed to create run manager service");
@@ -280,7 +285,7 @@ async fn list_sessions_with_pagination(pool: sqlx::SqlitePool) {
         "`next_token` should be `null` when all results fit in one page"
     );
 
-    // List with next_token=1 should return empty
+    // An offset-style `next_token` is not a valid cursor.
     let response = app
         .oneshot(
             Request::builder()
@@ -292,15 +297,10 @@ async fn list_sessions_with_pagination(pool: sqlx::SqlitePool) {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-
     assert_eq!(
-        json["sessions"].as_array().unwrap().len(),
-        0,
-        "`next_token` beyond available items should return empty"
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "an offset-style `next_token` should be rejected"
     );
 }
 

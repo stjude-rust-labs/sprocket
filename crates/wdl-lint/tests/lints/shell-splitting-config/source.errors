@@ -1,0 +1,19 @@
+note[ShellSplitting]: unquoted `File` placeholder is subject to word splitting
+   ┌─ tests/lints/shell-splitting-config/source.wdl:19:24
+   │
+19 │         samtools index ~{bam}
+   │                        ^^^^^^
+   │
+   = fix: surround the placeholder with double quotes
+
+warning[ShellCheck]: undefined_var is referenced but not assigned.
+   ┌─ tests/lints/shell-splitting-config/source.wdl:20:15
+   │
+20 │         echo "$undefined_var"
+   │               ^^^^^^^^^^^^^^
+   │               │
+   │               SC2154[warning]: undefined_var is referenced but not assigned.
+   │               more info: https://www.shellcheck.net/wiki/SC2154
+   │
+   = fix: address the diagnostic as recommended in the message
+

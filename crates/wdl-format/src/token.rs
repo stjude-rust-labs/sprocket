@@ -107,15 +107,17 @@ pub enum Trivia {
 
 /// The policy for [`Trivia::BlankLine`] line spacing.
 ///
-/// Blank lines before comments and between comments are always permitted.
+/// Blank lines before comments and between comments are always permitted,
+/// except inside a fit or split block, where every blank line is removed.
 #[derive(Eq, PartialEq, Default, Debug, Clone, Copy)]
 pub enum TriviaBlankLineSpacingPolicy {
-    /// Blank lines are allowed before and between comments, but not after.
+    /// Blank lines between code are ignored; however blank lines are still
+    /// allowed before and between comments.
     ///
     /// e.g. a comment, then a blank line, then code, followed by another blank
     /// line, would have the trailing blank (between the comment and the code)
     /// removed but any blank line before the comment would be preserved.
-    RemoveTrailingBlanks,
+    IgnoreSeparatingBlanks,
     /// Blank lines are always allowed.
     #[default]
     Always,

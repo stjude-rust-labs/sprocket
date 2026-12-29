@@ -258,24 +258,79 @@ pub enum BraceCommandToken {
     End,
 }
 
+/// Represents a token for lexing WDL symbolic module paths.
+///
+/// This exists as a separate token type because symbolic module paths
+/// (`foo/bar`) overlap with division expressions between identifiers.
+///
+/// Leading trivia is skipped before morphing into this sub-lexer, and the
+/// lexer morphs back to [`Token`] immediately after consuming [`Self::Path`].
+#[derive(Logos, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+#[logos(subpattern id = r"[a-zA-Z][a-zA-Z0-9_]*")]
+pub enum SymbolicModulePathToken {
+    /// A symbolic module path (`<ident>(/<ident>)*`).
+    #[regex(r"(?&id)(?:/(?&id))*")]
+    Path,
+
+    // WARNING: this must always be the last variant.
+    /// The exclusive maximum token value.
+    MAX,
+}
+
+/// Asserts that SymbolicModulePathToken can fit in a TokenSet.
+const _: () = assert!(SymbolicModulePathToken::MAX as u8 <= 128);
+
+impl ParserToken<'_> for SymbolicModulePathToken {
+    fn into_syntax(self) -> SyntaxKind {
+        match self {
+            Self::Path => SyntaxKind::SymbolicModulePath,
+            Self::MAX => unreachable!(),
+        }
+    }
+
+    fn into_raw(self) -> u8 {
+        self as u8
+    }
+
+    fn from_raw(token: u8) -> Self {
+        assert!(token < Self::MAX as u8, "invalid token value");
+        unsafe { std::mem::transmute(token) }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Path => "symbolic module path",
+            Self::MAX => unreachable!(),
+        }
+    }
+
+    fn is_trivia(self) -> bool {
+        false
+    }
+}
+
 /// Represents a WDL (v1) token.
 ///
-/// As WDL supports string interpolation, sub-lexers are used when certain
-/// tokens are encountered:
+/// As WDL supports string interpolation and context-sensitive constructs,
+/// sub-lexers are used when certain tokens are encountered:
 ///
-/// | Token                                                                    | Sub-lexer token     |
-/// | ------------------------------------------------------------------------ | ------------------- |
-/// | [SingleQuote][Token::SingleQuote]                                        | [SQStringToken]     |
-/// | [DoubleQuote][Token::DoubleQuote]                                        | [DQStringToken]     |
-/// | [OpenHeredoc][Token::OpenHeredoc]                                        | [HeredocToken]      |
-/// | [CommandKeyword][Token::CommandKeyword] ~> [OpenBrace][Token::OpenBrace] | [BraceCommandToken] |
+/// | Token                                                                     | Sub-lexer token           |
+/// | ------------------------------------------------------------------------- | ------------------------- |
+/// | [SingleQuote][Token::SingleQuote]                                         | [SQStringToken]           |
+/// | [DoubleQuote][Token::DoubleQuote]                                         | [DQStringToken]           |
+/// | [OpenHeredoc][Token::OpenHeredoc]                                         | [HeredocToken]            |
+/// | [CommandKeyword][Token::CommandKeyword] ~> [OpenBrace][Token::OpenBrace]  | [BraceCommandToken]       |
+/// | [ImportKeyword][Token::ImportKeyword] / [FromKeyword][Token::FromKeyword] | [SymbolicModulePathToken] |
 ///
 /// After the start token is encountered, the [morph][super::Lexer::morph]
 /// method is used to morph the current lexer into a sub-lexer.
 ///
-/// When the sub-lexer token's `End` variant is encountered,
-/// [morph][super::Lexer::morph] is called again to morph the sub-lexer back to
-/// the WDL lexer using the [Token] type.
+/// For string and command sub-lexers, when the sub-lexer token's `End` variant
+/// is encountered, [morph][super::Lexer::morph] is called again to morph the
+/// sub-lexer back to the WDL lexer using the [Token] type. For
+/// [SymbolicModulePathToken], the lexer morphs back to [Token] after lexing the
+/// module path token.
 ///
 /// An unterminated string or heredoc can be determined by the lexer iterator
 /// terminating before the sub-lexer token's `End` variant is encountered.
@@ -303,6 +358,8 @@ pub enum Token {
     #[regex(r"[1-9][0-9]*")]
     #[regex(r"0[0-7]+")]
     #[regex(r"0[xX][0-9a-fA-F]+")]
+    #[regex(r"0[oO][0-7]+")]
+    #[regex(r"0[bB][01]+")]
     Integer,
 
     /// An identifier.
@@ -447,6 +504,9 @@ pub enum Token {
     /// The `true` keyword.
     #[token("true")]
     TrueKeyword,
+    /// The 1.4 `validation` keyword.
+    #[token("validation")]
+    ValidationKeyword,
     /// The `version` keyword.
     #[token("version")]
     VersionKeyword,
@@ -572,6 +632,7 @@ impl<'a> ParserToken<'a> for Token {
             Self::EnvKeyword => SyntaxKind::EnvKeyword,
             Self::FalseKeyword => SyntaxKind::FalseKeyword,
             Self::FromKeyword => SyntaxKind::FromKeyword,
+            Self::ValidationKeyword => SyntaxKind::ValidationKeyword,
             Self::HintsKeyword => SyntaxKind::HintsKeyword,
             Self::IfKeyword => SyntaxKind::IfKeyword,
             Self::InKeyword => SyntaxKind::InKeyword,
@@ -661,6 +722,7 @@ impl<'a> ParserToken<'a> for Token {
             Self::EnvKeyword => "`env` keyword",
             Self::FalseKeyword => "`false` keyword",
             Self::FromKeyword => "`from` keyword",
+            Self::ValidationKeyword => "`validation` keyword",
             Self::HintsKeyword => "`hints` keyword",
             Self::IfKeyword => "`if` keyword",
             Self::InKeyword => "`in` keyword",
@@ -916,7 +978,11 @@ mod tests {
 0777
 0x0
 0X0
-0x123456789ABCDEF"#,
+0x123456789ABCDEF
+0o755
+0O17
+0b1010
+0B1"#,
         );
         let tokens: Vec<_> = lexer.map(map).collect();
         assert_eq!(
@@ -940,6 +1006,14 @@ mod tests {
                 (Ok(Integer), 38..41),
                 (Ok(Whitespace), 41..42),
                 (Ok(Integer), 42..59),
+                (Ok(Whitespace), 59..60),
+                (Ok(Integer), 60..65),
+                (Ok(Whitespace), 65..66),
+                (Ok(Integer), 66..70),
+                (Ok(Whitespace), 70..71),
+                (Ok(Integer), 71..77),
+                (Ok(Whitespace), 77..78),
+                (Ok(Integer), 78..81),
             ],
         );
     }
@@ -1434,7 +1508,8 @@ then
 true
 version
 workflow
-env"#,
+env
+validation"#,
         );
         let tokens: Vec<_> = lexer.map(map).collect();
         assert_eq!(
@@ -1518,6 +1593,8 @@ env"#,
                 (Ok(WorkflowKeyword), 235..243),
                 (Ok(Whitespace), 243..244),
                 (Ok(EnvKeyword), 244..247),
+                (Ok(Whitespace), 247..248),
+                (Ok(ValidationKeyword), 248..258),
             ],
         );
     }
@@ -1580,5 +1657,57 @@ env"#,
 
         // Identifiers can't be keywords
         assert!(!is_ident("output"));
+    }
+
+    #[test]
+    fn symbolic_module_path_tokens() {
+        use SymbolicModulePathToken::*;
+
+        let lex = |s: &str| {
+            Lexer::<SymbolicModulePathToken>::new(s)
+                .map(map)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(lex("csvkit"), vec![(Ok(Path), 0..6)]);
+        assert_eq!(lex("openwdl/csvkit"), vec![(Ok(Path), 0..14)]);
+        assert_eq!(lex("a/b/c"), vec![(Ok(Path), 0..5)]);
+        assert_eq!(
+            Lexer::<SymbolicModulePathToken>::new("openwdl/csvkit#comment\n")
+                .next()
+                .map(map),
+            Some((Ok(Path), 0..14))
+        );
+        assert_eq!(
+            lex("openwdl/csvkit/"),
+            vec![(Ok(Path), 0..14), (Err(()), 14..15)]
+        );
+        assert_eq!(
+            lex("openwdl//csvkit"),
+            vec![
+                (Ok(Path), 0..7),
+                (Err(()), 7..8),
+                (Err(()), 8..9),
+                (Ok(Path), 9..15),
+            ]
+        );
+        assert_eq!(
+            lex("openwdl/csv-kit"),
+            vec![(Ok(Path), 0..11), (Err(()), 11..12), (Ok(Path), 12..15)]
+        );
+        assert_eq!(
+            lex("openwdl/csvkit.wdl"),
+            vec![(Ok(Path), 0..14), (Err(()), 14..15), (Ok(Path), 15..18)]
+        );
+        assert_eq!(
+            lex("openwdl / csvkit"),
+            vec![
+                (Ok(Path), 0..7),
+                (Err(()), 7..8),
+                (Err(()), 8..9),
+                (Err(()), 9..10),
+                (Ok(Path), 10..16),
+            ]
+        );
     }
 }

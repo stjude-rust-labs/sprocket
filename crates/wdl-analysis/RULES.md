@@ -23,5 +23,5 @@ Each rule can be configured in its own `[check.rules.<RULE>]` table of `sprocket
 | UnnecessaryFunctionCall    | Ensures that function calls are necessary.                                                                |
 | UnusedCall                 | Ensures that outputs of a call statement are used in the declaring workflow.                              |
 | UnusedDeclaration          | Ensures that private declarations in tasks or workspaces are used within the declaring task or workspace. |
-| UnusedImport               | Ensures that import namespaces are used in the importing document.                                        |
+| UnusedImport               | Ensures that imports are used in the importing document.                                                  |
 | UnusedInput                | Ensures that task or workspace inputs are used within the declaring task or workspace.                    |

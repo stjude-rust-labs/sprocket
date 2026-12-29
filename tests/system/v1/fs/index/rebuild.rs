@@ -85,11 +85,6 @@ async fn rebuild_index_full(pool: SqlitePool) -> Result<()> {
     let entries1 = db.list_index_log_entries_by_run(run_id1).await?;
     assert_eq!(entries1.len(), 3); // `outputs.json`, `satisfaction_survey.tsv`, `styling_metrics.json`
 
-    // Sleep to ensure second workflow gets a different timestamp.
-    // SQLite `current_timestamp` has second precision, so we need at least 1
-    // second.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-
     // Second workflow execution (rerun with newer data)
     let run_id2 = Uuid::new_v4();
     db.create_run(

@@ -1,0 +1,7 @@
+error: array index 10 is out of range
+   ┌─ tests/workflows/placeholder-unrelated-error/source.wdl:11:46
+   │
+11 │     String s = "~{select_first([opt, 5]) + a[10]}"
+   │                                            - ^^
+   │                                            │  
+   │                                            this array has only 3 elements

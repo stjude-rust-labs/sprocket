@@ -21,24 +21,29 @@ use indexmap::IndexSet;
 use lsp_types::CallHierarchyIncomingCall;
 use lsp_types::CallHierarchyItem;
 use lsp_types::CallHierarchyOutgoingCall;
+use lsp_types::CodeActionOrCommand;
 use lsp_types::CodeLens;
 use lsp_types::CompletionResponse;
+use lsp_types::DocumentLink;
 use lsp_types::DocumentSymbolResponse;
 use lsp_types::FoldingRange;
 use lsp_types::GotoDefinitionResponse;
 use lsp_types::Hover;
 use lsp_types::InlayHint;
 use lsp_types::Location;
+use lsp_types::PrepareRenameResponse;
 use lsp_types::SemanticTokensResult;
 use lsp_types::SignatureHelp;
 use lsp_types::SymbolInformation;
 use lsp_types::WorkspaceEdit;
+use lsp_types::request::GotoTypeDefinitionResponse;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 use petgraph::Direction;
 use petgraph::graph::NodeIndex;
 use reqwest::Client;
 use tokio::runtime::Handle;
+use tokio::runtime::Runtime;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 use tracing::debug;
@@ -46,11 +51,13 @@ use tracing::error;
 use tracing::trace;
 use url::Url;
 use wdl_ast::Ast;
+use wdl_ast::AstToken;
 use wdl_ast::Node;
 use wdl_ast::Severity;
 use wdl_ast::v1::ImportSource;
 use wdl_format::Formatter;
-use wdl_format::element::node::AstNodeFormatExt as _;
+use wdl_format::element::AstElementFormatExt as _;
+use wdl_modules::lockfile::ResolvedSource;
 use wdl_modules::module::Module;
 use wdl_modules::module::ModuleId;
 use wdl_modules::symbolic_path::SymbolicPath;
@@ -58,6 +65,7 @@ use wdl_modules::symbolic_path::SymbolicPath;
 use crate::AnalysisResult;
 use crate::IncrementalChange;
 use crate::ProgressKind;
+use crate::RuleMap;
 use crate::SourcePosition;
 use crate::SourcePositionEncoding;
 use crate::config::Config;
@@ -127,6 +135,8 @@ pub enum Request<Context> {
     Analyze(AnalyzeRequest<Context>),
     /// A request to get all callers of a symbol.
     CallHierarchy(CallHierarchyRequest<Context>),
+    /// A request to get the code actions for diagnostics in a document.
+    CodeActions(CodeActionsRequest<Context>),
     /// A request to get all code lenses in a document.
     CodeLens(CodeLensRequest<Context>),
     /// A request to unroot documents in the graph.
@@ -151,10 +161,16 @@ pub enum Request<Context> {
     Hover(HoverRequest<Context>),
     /// A request to rename a symbol workspace wide.
     Rename(RenameRequest<Context>),
+    /// A request to get the range of a symbol for a rename.
+    PrepareRename(PrepareRenameRequest<Context>),
     /// A request to get semantic tokens for a document.
     SemanticTokens(SemanticTokenRequest<Context>),
+    /// A request to rename a document.
+    RenameDocument(RenameDocumentRequest<Context>),
     /// A request to get symbols for a document.
     DocumentSymbol(DocumentSymbolRequest),
+    /// A request to get the external links in a document.
+    DocumentLink(DocumentLinkRequest<Context>),
     /// A request to get symbols for the workspace.
     WorkspaceSymbol(WorkspaceSymbolRequest<Context>),
     /// A request to get all incoming calls from a symbol.
@@ -162,9 +178,11 @@ pub enum Request<Context> {
     /// A request to get all outgoing calls from a symbol.
     OutgoingCalls(OutgoingCallsRequest<Context>),
     /// A request to get signature help.
-    SignatureHelp(SignatureHelpRequest),
+    SignatureHelp(SignatureHelpRequest<Context>),
     /// A request to get inlay hints for a document.
     InlayHints(InlayHintsRequest<Context>),
+    /// A request to goto the type definition of a symbol.
+    TypeDefinition(TypeDefinitionRequest<Context>),
     /// Replace the current validator.
     SwapValidator(SwapValidatorRequest),
 }
@@ -199,6 +217,22 @@ pub struct CallHierarchyRequest<Context> {
     pub encoding: SourcePositionEncoding,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<Vec<CallHierarchyItem>>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
+}
+
+/// Represents a request to get the code actions for diagnostics in a document.
+pub struct CodeActionsRequest<Context> {
+    /// The document containing the diagnostics.
+    pub document: Url,
+    /// The diagnostics to get code actions for.
+    pub diagnostics: Vec<lsp_types::Diagnostic>,
+    /// The lint rules that support suppression actions.
+    pub lint_rules: &'static RuleMap,
+    /// Whether or not the client supports versioned document changes.
+    pub document_changes: bool,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<Vec<CodeActionOrCommand>>>,
     /// The context to provide to the progress callback.
     pub context: Context,
 }
@@ -341,6 +375,21 @@ pub struct RenameRequest<Context> {
     pub context: Context,
 }
 
+/// Represents a request to get the rename range of a symbol at a given
+/// position.
+pub struct PrepareRenameRequest<Context> {
+    /// The document where the request was initiated.
+    pub document: Url,
+    /// The position of the symbol in the document.
+    pub position: SourcePosition,
+    /// The encoding used for the position.
+    pub encoding: SourcePositionEncoding,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<PrepareRenameResponse>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
+}
+
 /// Represents a request to get the semantic tokens for a document
 pub struct SemanticTokenRequest<Context> {
     /// The document to get semantic tokens for
@@ -351,12 +400,41 @@ pub struct SemanticTokenRequest<Context> {
     pub context: Context,
 }
 
+/// A document to rename.
+#[derive(Debug)]
+pub struct DocumentRename {
+    /// The original document URI to rename.
+    pub document: Url,
+    /// The new URI for the document.
+    pub new_uri: Url,
+}
+
+/// Represents a request to rename a document
+pub struct RenameDocumentRequest<Context> {
+    /// The documents to rename.
+    pub documents: Vec<DocumentRename>,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<WorkspaceEdit>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
+}
+
 /// Represents a request to get the symbols for a document.
 pub struct DocumentSymbolRequest {
     /// The document to get symbols for
     pub document: Url,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<DocumentSymbolResponse>>,
+}
+
+/// Represents a request to get the external links in a document.
+pub struct DocumentLinkRequest<Context> {
+    /// The document to search
+    pub document: Url,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<Vec<DocumentLink>>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
 }
 
 /// Represents a request to get symbols for the workspace.
@@ -398,7 +476,7 @@ pub struct OutgoingCallsRequest<Context> {
 }
 
 /// Represents a request for signature help.
-pub struct SignatureHelpRequest {
+pub struct SignatureHelpRequest<Context> {
     /// The document where the request was initiated.
     pub document: Url,
     /// The position of the cursor in the document.
@@ -407,6 +485,8 @@ pub struct SignatureHelpRequest {
     pub encoding: SourcePositionEncoding,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<SignatureHelp>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
 }
 
 /// Represents a request for inlay hints.
@@ -417,6 +497,21 @@ pub struct InlayHintsRequest<Context> {
     pub range: lsp_types::Range,
     /// The sender for completing the request.
     pub completed: oneshot::Sender<Option<Vec<InlayHint>>>,
+    /// The context to provide to the progress callback.
+    pub context: Context,
+}
+
+/// Represents a request to find the type definition of a symbol at a given
+/// position.
+pub struct TypeDefinitionRequest<Context> {
+    /// The document to search for the symbol definition.
+    pub document: Url,
+    /// The position of the symbol in the document.
+    pub position: SourcePosition,
+    /// The encoding used for the position.
+    pub encoding: SourcePositionEncoding,
+    /// The sender for completing the request.
+    pub completed: oneshot::Sender<Option<GotoTypeDefinitionResponse>>,
     /// The context to provide to the progress callback.
     pub context: Context,
 }
@@ -513,8 +608,16 @@ pub struct AnalysisQueue<Progress, Context, Return> {
     graph: Arc<RwLock<DocumentGraph>>,
     /// The configuration to use.
     config: Config,
-    /// The handle to the tokio runtime for blocking on async tasks.
+    /// The handle to the caller's tokio runtime, used to wait for requests and
+    /// run progress callbacks.
     tokio: Handle,
+    /// The runtime used to download documents and materialize imports.
+    ///
+    /// The queue owns this runtime instead of using the caller's, so downloads
+    /// don't depend on the caller's threads. They keep working while the
+    /// caller's runtime is busy, and after it shuts down. Parse tasks hold a
+    /// reference, so the runtime lives until the last one finishes.
+    io: Arc<Runtime>,
     /// The HTTP client to use for fetching documents.
     client: Client,
     /// The module resolver used for resolving WDL module imports.
@@ -548,6 +651,7 @@ where
     pub fn new(
         config: Config,
         tokio: Handle,
+        io: Arc<Runtime>,
         resolution: crate::ResolutionContext,
         progress: Progress,
         validator: ValidatorFn,
@@ -562,6 +666,7 @@ where
             graph: Arc::new(RwLock::new(DocumentGraph::new(config.clone()))),
             config,
             tokio,
+            io,
             resolver,
             consumer_module,
             document_modules: ModuleRegistry::default(),
@@ -660,6 +765,45 @@ where
                             error!(
                                 "error occurred while completing the call hierarchy request: \
                                  {err:?}"
+                            );
+                            completed.send(None).ok();
+                        }
+                    }
+                }
+                Request::CodeActions(CodeActionsRequest {
+                    document,
+                    diagnostics,
+                    lint_rules,
+                    document_changes,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::code_actions(
+                        &graph,
+                        &document,
+                        &diagnostics,
+                        lint_rules,
+                        document_changes,
+                    ) {
+                        Ok(result) => {
+                            debug!(
+                                "code actions request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+
+                            completed.send(Some(result)).ok();
+                        }
+                        Err(err) => {
+                            error!(
+                                "error occurred while completing the code actions request: {err:?}"
                             );
                             completed.send(None).ok();
                         }
@@ -767,7 +911,7 @@ where
                     }
 
                     let graph = self.graph.read();
-                    match handlers::folding_range(&graph, document) {
+                    match handlers::folding_range(&graph, &document) {
                         Ok(result) => {
                             debug!(
                                 "folding range request completed in {elapsed:?}",
@@ -828,7 +972,9 @@ where
                                 .into_v1()
                                 .and_then(|ast| {
                                     let formatter = Formatter::new(*self.config.format());
-                                    let element = Node::Ast(ast).into_format_element();
+                                    let element = Node::Ast(ast)
+                                        .into_format_element(self.config.fallback_version())
+                                        .ok()?;
 
                                     formatter
                                         .format(&element)
@@ -1028,6 +1174,40 @@ where
                         }
                     }
                 }
+                Request::PrepareRename(PrepareRenameRequest {
+                    document,
+                    position,
+                    encoding,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+                    debug!(
+                        "received request to prepare rename at {document}: {line}:{char}",
+                        line = position.line,
+                        char = position.character
+                    );
+
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::prepare_rename(&graph, &document, position, encoding) {
+                        Ok(result) => {
+                            debug!(
+                                "prepare rename request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+                            completed.send(result).ok();
+                        }
+                        Err(err) => {
+                            error!("prepare rename request failed: {err:?}");
+                            completed.send(None).ok();
+                        }
+                    }
+                }
 
                 Request::SemanticTokens(SemanticTokenRequest {
                     document,
@@ -1060,6 +1240,36 @@ where
                     }
                 }
 
+                Request::RenameDocument(RenameDocumentRequest {
+                    documents,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+                    debug!("received request to rename documents");
+
+                    if !self.ensure_analyzed(None, context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::rename_documents(&graph, documents) {
+                        Ok(result) => {
+                            debug!(
+                                "rename document request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+
+                            completed.send(result).ok();
+                        }
+                        Err(err) => {
+                            error!("rename document request failed: {err:?}");
+                            completed.send(None).ok();
+                        }
+                    }
+                }
+
                 Request::DocumentSymbol(DocumentSymbolRequest {
                     document,
                     completed,
@@ -1083,6 +1293,34 @@ where
                         }
                         Err(err) => {
                             error!("document symbol request failed: {err:?}");
+                            completed.send(None).ok();
+                        }
+                    }
+                }
+                Request::DocumentLink(DocumentLinkRequest {
+                    document,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+                    debug!("received request for document links for {document}");
+
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::document_link(&graph, &document) {
+                        Ok(result) => {
+                            debug!(
+                                "document link request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+                            completed.send(result).ok();
+                        }
+                        Err(err) => {
+                            error!("document link request failed: {err:?}");
                             completed.send(None).ok();
                         }
                     }
@@ -1196,6 +1434,7 @@ where
                     position,
                     encoding,
                     completed,
+                    context,
                 }) => {
                     let start = Instant::now();
                     debug!(
@@ -1204,7 +1443,7 @@ where
                         char = position.character
                     );
 
-                    if !self.ensure_parsed(&document) {
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
                         completed.send(None).ok();
                         continue;
                     }
@@ -1249,6 +1488,45 @@ where
                         }
                         Err(err) => {
                             error!("inlay hints request failed: {err:?}");
+                            completed.send(None).ok();
+                        }
+                    }
+                }
+                Request::TypeDefinition(TypeDefinitionRequest {
+                    document,
+                    position,
+                    encoding,
+                    completed,
+                    context,
+                }) => {
+                    let start = Instant::now();
+                    debug!(
+                        "received request for type definition at {document}: {line}:{char}",
+                        line = position.line,
+                        char = position.character
+                    );
+
+                    if !self.ensure_analyzed(Some(document.clone()), context) {
+                        completed.send(None).ok();
+                        continue;
+                    }
+
+                    let graph = self.graph.read();
+                    match handlers::type_definition(&graph, &document, position, encoding) {
+                        Ok(result) => {
+                            debug!(
+                                "type definition request completed in {elapsed:?}",
+                                elapsed = start.elapsed()
+                            );
+
+                            let location = result.map(GotoTypeDefinitionResponse::Scalar);
+                            completed.send(location).ok();
+                        }
+                        Err(err) => {
+                            error!(
+                                "error occurred while completing the type definition request: \
+                                 {err:?}"
+                            );
                             completed.send(None).ok();
                         }
                     }
@@ -1302,7 +1580,7 @@ where
             let node = graph.get(index);
 
             if node.needs_parse() {
-                parse_result = node.parse(&self.tokio, &self.client);
+                parse_result = node.parse(self.io.handle(), &self.client);
             } else {
                 // Already parsed
                 return true;
@@ -1669,12 +1947,12 @@ where
     /// Spawns a parse task on a rayon thread.
     fn spawn_parse_task(&self, index: NodeIndex) -> RayonHandle<(NodeIndex, Result<ParseState>)> {
         let graph = self.graph.clone();
-        let tokio = self.tokio.clone();
+        let io = self.io.clone();
         let client = self.client.clone();
         RayonHandle::spawn(move || {
             let graph = graph.read();
             let node = graph.get(index);
-            let state = node.parse(&tokio, &client);
+            let state = node.parse(io.handle(), &client);
             (index, state)
         })
     }
@@ -1741,10 +2019,8 @@ where
                 {
                     None | Some(Ast::Unsupported) => {}
                     Some(Ast::V1(ast)) => {
-                        let symbolic_imports_enabled = graph
-                            .get(index)
-                            .parse_state()
-                            .symbolic_imports_enabled(&self.config);
+                        let symbolic_imports_enabled =
+                            graph.get(index).parse_state().symbolic_imports_enabled();
                         for import in ast.imports() {
                             match import.source() {
                                 ImportSource::Uri(uri) => {
@@ -1775,6 +2051,12 @@ where
                                     let import_index = graph
                                         .get_index(&import_uri)
                                         .unwrap_or_else(|| graph.add_node(import_uri, false));
+
+                                    let is_external = graph.get(index).is_external();
+                                    if is_external {
+                                        graph.get_mut(import_index).mark_external();
+                                    }
+
                                     graph.add_dependency_edge(
                                         index,
                                         import_index,
@@ -1892,7 +2174,7 @@ where
         }))
         .buffer_unordered(MAX_CONCURRENT_MATERIALIZATIONS);
 
-        self.tokio
+        self.io
             .block_on(stream.collect::<Vec<MaterializeOutcome>>())
     }
 
@@ -1959,6 +2241,18 @@ where
                         let import_index = graph
                             .get_index(&import_uri)
                             .unwrap_or_else(|| graph.add_node(import_uri.clone(), false));
+
+                        let is_external = match &materialized.source {
+                            ResolvedSource::Git { .. } => true,
+                            ResolvedSource::Path { path } => self
+                                .consumer_module
+                                .as_ref()
+                                .is_some_and(|m| !path.starts_with(&m.root)),
+                        };
+                        if is_external {
+                            graph.get_mut(import_index).mark_external();
+                        }
+
                         for importer in &importers {
                             graph.add_dependency_edge(
                                 *importer,

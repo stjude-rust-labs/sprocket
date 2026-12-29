@@ -1,0 +1,3 @@
+# `ShellCheck` keeps its default severity of `warning`.
+[ShellSplitting]
+severity = "note"
