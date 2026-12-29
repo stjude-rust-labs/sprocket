@@ -216,41 +216,34 @@ pub(super) fn next_token(next: Option<&Cursor>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use uuid::Uuid;
+
     use super::*;
     use crate::system::v1::exec::svc::run_manager::commands;
 
     #[tokio::test]
     async fn send_command_returns_manager_response() {
+        let id = Uuid::new_v4();
         let (manager_tx, mut manager_rx) = mpsc::channel(1);
         let manager = tokio::spawn(async move {
             // SAFETY: the test sends one command before awaiting this task.
             let command = manager_rx.recv().await.unwrap();
-            let RunManagerCmd::ListSessions { limit, after, rx } = command else {
-                panic!("expected list sessions command");
+            let RunManagerCmd::Cancel { id: received, rx } = command else {
+                panic!("expected cancel command");
             };
 
-            assert_eq!(limit, Some(10));
-            assert_eq!(after, None);
-            rx.send(Ok(commands::ListSessionsResponse {
-                sessions: Vec::new(),
-                total: 0,
-                next: None,
-            }))
-            // SAFETY: `send_command` is awaiting the response channel.
-            .unwrap();
+            assert_eq!(received, id);
+            rx.send(Ok(commands::CancelRunResponse { id: received }))
+                // SAFETY: `send_command` is awaiting the response channel.
+                .unwrap();
         });
 
-        let response = send_command(&manager_tx, |rx| RunManagerCmd::ListSessions {
-            limit: Some(10),
-            after: None,
-            rx,
-        })
-        .await
-        // SAFETY: the spawned manager sends a successful response.
-        .unwrap();
+        let response = send_command(&manager_tx, |rx| RunManagerCmd::Cancel { id, rx })
+            .await
+            // SAFETY: the spawned manager sends a successful response.
+            .unwrap();
 
-        assert_eq!(response.total, 0);
-        assert!(response.sessions.is_empty());
+        assert_eq!(response.id, id);
         // SAFETY: the spawned manager task completes after replying.
         manager.await.unwrap();
     }
@@ -260,9 +253,8 @@ mod tests {
         let (manager_tx, manager_rx) = mpsc::channel(1);
         drop(manager_rx);
 
-        let error = send_command(&manager_tx, |rx| RunManagerCmd::ListSessions {
-            limit: None,
-            after: None,
+        let error = send_command(&manager_tx, |rx| RunManagerCmd::Cancel {
+            id: Uuid::nil(),
             rx,
         })
         .await
