@@ -44,6 +44,7 @@ use tracing_indicatif::indicatif_eprintln;
 use tracing_indicatif::span_ext::IndicatifSpanExt;
 use tracing_indicatif::style::ProgressStyle;
 use url::Url;
+use wdl_ast::SupportedVersion;
 
 use super::ExecuteTaskRequest;
 use super::TaskExecutionBackend;
@@ -357,6 +358,7 @@ impl TaskExecutionBackend for TesBackend {
 
     fn constraints(
         &self,
+        version: SupportedVersion,
         inputs: &TaskInputs,
         requirements: &Object,
         image_overrides: &ContainerImageOverrides,
@@ -385,7 +387,7 @@ impl TaskExecutionBackend for TesBackend {
             }
         }
 
-        let disks = requirements::disks(inputs, requirements, hints)?;
+        let disks = requirements::disks(version, inputs, requirements, hints)?;
         if disks.values().any(|d| d.ty.is_some()) {
             debug!("disk type hints are not supported by the TES backend and will be ignored");
         }

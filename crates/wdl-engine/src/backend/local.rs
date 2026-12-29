@@ -20,6 +20,7 @@ use tokio::select;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 use tracing::warn;
+use wdl_ast::SupportedVersion;
 
 use super::TaskExecutionBackend;
 use super::TaskExecutionConstraints;
@@ -304,6 +305,7 @@ impl TaskExecutionBackend for LocalBackend {
 
     fn constraints(
         &self,
+        _: SupportedVersion,
         inputs: &TaskInputs,
         requirements: &Object,
         _: &ContainerImageOverrides,

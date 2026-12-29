@@ -45,6 +45,7 @@ use tracing::debug;
 use tracing::error;
 use tracing::trace;
 use tracing::warn;
+use wdl_ast::SupportedVersion;
 
 use super::ApptainerRuntime;
 use super::SCHEDULER_COMMAND_TIMEOUT;
@@ -1234,6 +1235,7 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
 
     fn constraints(
         &self,
+        _: SupportedVersion,
         inputs: &TaskInputs,
         requirements: &Object,
         image_overrides: &ContainerImageOverrides,

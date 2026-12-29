@@ -4196,6 +4196,7 @@ workflow w {
 
             fn constraints(
                 &self,
+                _version: SupportedVersion,
                 _inputs: &TaskInputs,
                 _requirements: &Object,
                 _image_overrides: &ContainerImageOverrides,

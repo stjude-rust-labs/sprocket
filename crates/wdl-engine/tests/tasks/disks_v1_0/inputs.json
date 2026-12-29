@@ -1,0 +1,3 @@
+{
+  "test.disks": "local-disk 20 SSD"
+}
