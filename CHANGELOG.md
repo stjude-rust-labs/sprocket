@@ -27,6 +27,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Fixed
 
+* `sprocket test` includes workspace-relative paths in reported test names.
+  ([#1499](https://github.com/stjude-rust-labs/sprocket/pull/1499)).
 * Fixed `exit_status` being `null` in metrics and the task API when an LSF Apptainer job exited with
   code 129 or higher or a Slurm Apptainer job was ended by a signal, and `0` when an LSF Apptainer
   job exited with code 128; it now holds the exit code the engine saw
