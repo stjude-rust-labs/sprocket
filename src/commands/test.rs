@@ -52,6 +52,7 @@ use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 use wdl::analysis::AnalysisResult;
 use wdl::analysis::Diagnostics;
+use wdl::analysis::diagnostics::Io;
 use wdl::diagnostics::DiagnosticCounts;
 use wdl::diagnostics::emit_diagnostics;
 use wdl::engine::CancellationContext;
@@ -439,8 +440,28 @@ impl TestIteration {
         let run_dir = self.run_dir;
         let result = self.result;
         let assertions = self.assertions;
+        let expect_input_validation_failure = assertions
+            .input_validation_fails
+            .as_ref()
+            .is_some_and(|field| field.value);
         let mut evaluation = async {
             match result {
+                RunResult::Workflow(result) if expect_input_validation_failure => {
+                    Ok(match result {
+                        Err(EvaluationError::Source(e))
+                            if e.workflow_validation == Some(Io::Input)
+                                && e.backtrace.is_empty() =>
+                        {
+                            IterationResult::Success
+                        }
+                        Err(e) => IterationResult::Fail(anyhow!(e.to_string()).context(format!(
+                            "{id} expected the workflow to fail input validation"
+                        ))),
+                        Ok(_) => IterationResult::Fail(anyhow!(
+                            "{id} succeeded but was expected to fail input validation"
+                        )),
+                    })
+                }
                 RunResult::Workflow(result) => match result {
                     Ok(outputs) => {
                         if assertions.should_fail() {

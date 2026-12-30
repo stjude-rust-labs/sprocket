@@ -97,6 +97,9 @@ pub struct Assertions {
     /// 0`).
     #[schemars(with = "bool", default = "bool::default")]
     pub should_fail: Option<SpannedField<bool>>,
+    /// Passes only when the target workflow fails input validation.
+    #[schemars(with = "bool", default = "bool::default")]
+    pub input_validation_fails: Option<SpannedField<bool>>,
     /// Regular expressions that should match within STDOUT of the task (ignored
     /// when testing workflows).
     #[schemars(default, with = "Vec<String>")]
@@ -122,6 +125,7 @@ spanned_fields! {
     pub(crate) struct RawAssertions {
         pub exit_code: Option<SpannedField<Value>>,
         pub should_fail: Option<SpannedField<Value>>,
+        pub input_validation_fails: Option<SpannedField<Value>>,
         pub stdout: Option<SpannedField<MaybeSequence<Value>>>,
         pub stderr: Option<SpannedField<MaybeSequence<Value>>>,
         pub outputs: Option<SpannedField<MaybeMap<Value>>>,
@@ -160,17 +164,18 @@ impl Assertions {
             }
         }
 
-        let mut should_fail = None;
-        if let Some(raw_fail) = raw.should_fail {
-            if let Some(fail_val) = raw_fail.value.as_bool() {
-                should_fail = Some(SpannedField {
-                    key: raw_fail.key,
-                    value: fail_val,
-                });
-            } else {
-                diagnostics.add(invalid_type("boolean", &raw_fail.key, &raw_fail.value));
-            }
-        }
+        let mut parse_bool = |field: SpannedField<Value>| {
+            let Some(value) = field.value.as_bool() else {
+                diagnostics.add(invalid_type("boolean", &field.key, &field.value));
+                return None;
+            };
+            Some(SpannedField {
+                key: field.key,
+                value,
+            })
+        };
+        let should_fail = raw.should_fail.and_then(&mut parse_bool);
+        let input_validation_fails = raw.input_validation_fails.and_then(parse_bool);
 
         let mut outputs = HashMap::new();
         if let Some(raw_outputs) = raw.outputs {
@@ -276,6 +281,7 @@ impl Assertions {
         Self {
             exit_code,
             should_fail,
+            input_validation_fails,
             stdout,
             stderr,
             outputs,
@@ -324,6 +330,7 @@ impl Assertions {
         let Assertions {
             exit_code,
             should_fail: _,
+            input_validation_fails,
             stdout,
             stderr,
             outputs,
@@ -340,6 +347,11 @@ impl Assertions {
             if let Some(stderr) = stderr {
                 diagnostics.add(useless_workflow_assertion(&stderr.key));
             }
+        } else if let Some(field) = input_validation_fails.as_ref().filter(|f| f.value) {
+            diagnostics.add(
+                Diagnostic::error("`input_validation_fails` requires a workflow target")
+                    .with_highlight(convert_yaml_span(field.key.0.defined.span())),
+            );
         }
 
         for (output, assertions) in outputs {

@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* Added the `input_validation_fails` assertion for workflow input validation failures
+  ([#1502](https://github.com/stjude-rust-labs/sprocket/pull/1502)).
+
 ## 0.4.0 - 2026-12-09
 
 ### Changed
