@@ -29,6 +29,7 @@ use tokio::process::Command;
 use tokio_retry2::Retry;
 use tokio_retry2::RetryError;
 use tokio_retry2::strategy::ExponentialBackoff;
+use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use tracing::error;
 use tracing::info;
@@ -74,6 +75,9 @@ const PARTIAL_IMAGE_SUFFIX: &str = ".partial.sif";
 /// during a pull. The age keeps an image that another process is still
 /// pulling from being removed.
 const ABANDONED_PARTIAL_IMAGE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Maximum number of retries when pulling an image for task execution.
+const TASK_IMAGE_PULL_RETRIES: usize = 10;
 
 /// The name of the attempt file that stores the scheduler's job ID.
 pub(crate) const JOB_ID_FILE_NAME: &str = "job_id";
@@ -574,15 +578,25 @@ impl ApptainerRuntime {
     ///
     /// If the image has already been pulled, the pull is skipped and the path
     /// to the previous location is returned.
+    ///
+    /// Returns 'Ok(None)' if the operation is canceled, or an error if
+    /// the preparation fails.
     pub(crate) async fn pull_image(
         &self,
         executable: &str,
         image: &ImageSource,
-        request: &ExecuteTaskRequest<'_>,
-        task_id: TaskId,
+        cancellation: &CancellationToken,
+        task: Option<(&Events, TaskId)>,
     ) -> Result<Option<PathBuf>> {
-        let events = request.context.events();
-        let cancellation = request.context.cancellation().first();
+        let events = task.and_then(|(events, _)| events.crankshaft());
+
+        // Speculative pulls should not hold the image lock while retrying.
+        // A task that needs the image will apply the normal retry policy.
+        let retries = if task.is_some() {
+            TASK_IMAGE_PULL_RETRIES
+        } else {
+            0
+        };
 
         // For local SIF files, return the path directly.
         if let ImageSource::SifFile(path) = image {
@@ -669,9 +683,9 @@ impl ApptainerRuntime {
         ));
 
         send_event!(
-            events.crankshaft(),
+            events,
             Event::ImagePullStarted {
-                id: task_id,
+                id: task.expect("event sender requires a task").1,
                 name: uri.clone()
             }
         );
@@ -685,7 +699,7 @@ impl ApptainerRuntime {
                 // worse by overwhelming registries with repeated retries.
                 ExponentialBackoff::from_millis(50)
                     .max_delay_millis(60_000)
-                    .take(10),
+                    .take(retries),
                 || Self::try_pull_image(&executable, image, &temp_path),
                 {
                     let executable = executable.clone();
@@ -721,9 +735,9 @@ impl ApptainerRuntime {
         match res {
             None => {
                 send_event!(
-                    events.crankshaft(),
+                    events,
                     Event::ImagePullFailed {
-                        id: task_id,
+                        id: task.expect("event sender requires a task").1,
                         name: uri,
                         message: String::from("pull canceled")
                     }
@@ -735,9 +749,9 @@ impl ApptainerRuntime {
                 // needs removal
                 temp_path.disarm();
                 send_event!(
-                    events.crankshaft(),
+                    events,
                     Event::ImagePullFinished {
-                        id: task_id,
+                        id: task.expect("event sender requires a task").1,
                         name: image.uri()
                     }
                 );
@@ -747,9 +761,9 @@ impl ApptainerRuntime {
             Some(Err(e)) => {
                 let e = e.context(format!("failed pulling Apptainer image `{image:#}`"));
                 send_event!(
-                    events.crankshaft(),
+                    events,
                     Event::ImagePullFailed {
-                        id: task_id,
+                        id: task.expect("event sender requires a task").1,
                         name: uri,
                         message: format!("{e:#}")
                     }
@@ -757,6 +771,26 @@ impl ApptainerRuntime {
                 Err(e)
             }
         }
+    }
+
+    /// Pulls a registry image into the cache ahead of task startup.
+    ///
+    /// Local SIF files and unsupported image sources are skipped.
+    /// Returns an error if the pull fails.
+    pub(crate) async fn prefetch_image(
+        &self,
+        executable: &str,
+        image: &ImageSource,
+        cancellation: &CancellationToken,
+    ) -> Result<()> {
+        if matches!(
+            image,
+            ImageSource::Docker(_) | ImageSource::Library(_) | ImageSource::Oras(_)
+        ) {
+            self.pull_image(executable, image, cancellation, None)
+                .await?;
+        }
+        Ok(())
     }
 
     /// Attempts to pull the first available image from a list of candidates.
@@ -776,7 +810,12 @@ impl ApptainerRuntime {
         for candidate in &request.constraints.sources {
             debug!("attempting to pull container image `{candidate:#}`");
             match self
-                .pull_image(executable, candidate, request, task_id)
+                .pull_image(
+                    executable,
+                    candidate,
+                    request.context.cancellation().first(),
+                    Some((request.context.events(), task_id)),
+                )
                 .await
             {
                 Ok(Some(path)) => {
@@ -1354,33 +1393,10 @@ mod tests {
         let runtime = ApptainerRuntime::new(&cache_dir).await.unwrap();
 
         let image: ImageSource = "docker://ubuntu:22.04".parse().unwrap();
-        let env = IndexMap::new();
-        let context = EvalContext::new(Events::default(), Default::default()).await;
-        let request = ExecuteTaskRequest {
-            context: &context,
-            name: "example-task-0",
-            command: "echo hello",
-            inputs: &TaskInputs::default(),
-            backend_inputs: &[],
-            requirements: &Object::empty(),
-            hints: &Object::empty(),
-            env: &env,
-            constraints: &TaskExecutionConstraints {
-                sources: vec![image.clone()],
-                cpu: 1.0,
-                memory: ONE_GIBIBYTE as u64,
-                gpu: Default::default(),
-                fpga: Default::default(),
-                disks: Default::default(),
-            },
-            base_dir: &EvaluationPath::from_local_path(root.path().into()),
-            attempt_dir: &root.path().join("0"),
-            temp_dir: &root.path().join("temp"),
-            preemptions: 0,
-        };
+        let cancellation = CancellationToken::new();
 
         let results = futures::future::join_all(
-            (0..8).map(|_| runtime.pull_image(executable, &image, &request, next_task_id())),
+            (0..8).map(|_| runtime.pull_image(executable, &image, &cancellation, None)),
         )
         .await;
 
@@ -1393,7 +1409,7 @@ mod tests {
 
         // A subsequent pull should use the cached image
         let path = runtime
-            .pull_image(executable, &image, &request, next_task_id())
+            .pull_image(executable, &image, &cancellation, None)
             .await
             .unwrap()
             .unwrap();
@@ -1414,6 +1430,82 @@ mod tests {
                 "unexpected temporary file `{name:?}` in cache"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_prefetch_leaves_retries_to_task_execution() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempDir::new().unwrap();
+        let executable = root.path().join("fake-apptainer");
+
+        // Hold the first invocation open until the task requests the image.
+        // Fail twice with transient errors, then write the image.
+        std::fs::write(
+            &executable,
+            r#"#!/bin/sh
+dir="$(dirname "$0")"
+echo pull >> "$dir/pulls"
+count=$(wc -l < "$dir/pulls")
+if [ "$count" -eq 1 ]; then
+    while [ ! -f "$dir/release" ]; do sleep 0.01; done
+fi
+if [ "$count" -le 2 ]; then
+    echo "temporary registry failure" >&2
+    exit 1
+fi
+echo sif > "$2"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let executable = executable.to_str().unwrap();
+        let runtime = ApptainerRuntime::new(root.path().join("cache"))
+            .await
+            .unwrap();
+        let image = ImageSource::Docker("ubuntu:22.04".into());
+        let cancellation = CancellationToken::new();
+        let events = Events::default();
+        let pulls = root.path().join("pulls");
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let prefetch = runtime.prefetch_image(executable, &image, &cancellation);
+            tokio::pin!(prefetch);
+            tokio::select! {
+                result = &mut prefetch => panic!("prefetch ended early: {result:?}"),
+                _ = async {
+                    while !pulls.exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                } => {}
+            }
+
+            let task = runtime.pull_image(
+                executable,
+                &image,
+                &cancellation,
+                Some((&events, next_task_id())),
+            );
+            tokio::pin!(task);
+            assert!(futures::poll!(&mut task).is_pending());
+            std::fs::write(root.path().join("release"), "").unwrap();
+
+            tokio::select! {
+                result = &mut task => panic!("task finished before prefetch: {result:?}"),
+                result = prefetch => assert!(result.is_err()),
+            }
+            assert_eq!(std::fs::read_to_string(&pulls).unwrap().lines().count(), 1);
+
+            let path = task
+                .await
+                .unwrap()
+                .expect("task pull should not be canceled");
+            assert_eq!(std::fs::read_to_string(path).unwrap().trim(), "sif");
+            assert_eq!(std::fs::read_to_string(pulls).unwrap().lines().count(), 3);
+        })
+        .await
+        .expect("image pulls did not complete");
     }
 
     #[test]

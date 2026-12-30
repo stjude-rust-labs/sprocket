@@ -55,7 +55,7 @@ pub type JsonMap = serde_json::Map<String, JsonValue>;
 /// task or workflow re-exported into that document by a scope-merging
 /// import resolves to its defining document and original name, so a
 /// call to a module's curated (re-exported) surface finds its target.
-fn resolve_call_document<'a>(
+pub(crate) fn resolve_call_document<'a>(
     document: &'a Document,
     call: &'a CallType,
 ) -> Result<(&'a Document, &'a str)> {

@@ -58,7 +58,7 @@ pub(crate) fn has_container_requirement(inputs: &TaskInputs, requirements: &Obje
 
 /// Resolves an image source string against the provided override map and
 /// default container.
-fn resolve_image_source(
+pub(crate) fn resolve_image_source(
     s: &str,
     overrides: &ContainerImageOverrides,
     default: &str,

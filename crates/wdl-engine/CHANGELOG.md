@@ -9,6 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+* Added container image prefetching at workflow startup by pulling the needed images in parallel
+  with workflow execution. ([#1531](https://github.com/stjude-rust-labs/sprocket/pull/1531))
 * Added `EngineEvent::TaskHosts`, sent by the LSF and Slurm backends with the host(s) running an
   attempt ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
 * Added the `EngineEvent::TaskTerminationReason` event, sent by the LSF and Slurm Apptainer backends

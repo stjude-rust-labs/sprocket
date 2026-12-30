@@ -57,6 +57,7 @@ use super::output_with_timeout;
 use crate::ContainerImageOverrides;
 use crate::EvaluationPath;
 use crate::Events;
+use crate::ImageSource;
 use crate::ONE_GIBIBYTE;
 use crate::Object;
 use crate::PrimitiveValue;
@@ -1330,6 +1331,26 @@ impl TaskExecutionBackend for SlurmApptainerBackend {
             gpu: Default::default(),
             fpga: Default::default(),
             disks: Default::default(),
+        })
+    }
+
+    /// Prefetches an image using the shared Apptainer cache.
+    ///
+    /// Returns an error if configuration lookup or image preparation fails.
+    fn prefetch_image<'a>(
+        &'a self,
+        image: &'a ImageSource,
+        cancellation: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let config = self.config.backend()?;
+            let config = config
+                .as_slurm_apptainer()
+                .expect("configured backend is not Slurm Apptainer");
+
+            self.apptainer
+                .prefetch_image(&config.apptainer.executable, image, cancellation)
+                .await
         })
     }
 
