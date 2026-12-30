@@ -61,6 +61,11 @@ Human-readable wording, whitespace, layout, color, progress displays, diagnostic
 messages are not stable. Scripts must not parse human-readable output. A machine-readable format is
 stable only when the documentation identifies its format and stream.
 
+In JSON diagnostics, the field names, types, and meanings of `message`, `help`, and `fix` are covered
+by the compatibility contract, while their exact wording may change. Consumers may display these
+strings, but should use structured fields such as `rule`, `severity`, and spans for programmatic
+decisions.
+
 ## Unstable Interfaces
 
 Unstable interfaces may change or be removed without the stable deprecation period. User-visible

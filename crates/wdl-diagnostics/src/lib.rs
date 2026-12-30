@@ -111,6 +111,9 @@ pub enum Mode {
     /// Prints diagnostics as one line.
     #[schemars(rename = "one-line")]
     OneLine,
+
+    /// JSON.
+    Json,
 }
 
 impl FromStr for Mode {
@@ -120,6 +123,7 @@ impl FromStr for Mode {
         match s {
             "full" => Ok(Self::Full),
             "one-line" => Ok(Self::OneLine),
+            "json" => Ok(Self::Json),
             _ => Err(format!("invalid diagnostic mode `{s}`")),
         }
     }
@@ -130,6 +134,7 @@ impl std::fmt::Display for Mode {
         match self {
             Self::Full => write!(f, "full"),
             Self::OneLine => write!(f, "one-line"),
+            Self::Json => write!(f, "json"),
         }
     }
 }
@@ -154,6 +159,8 @@ pub fn get_diagnostics_display_config(
     let config = match report_mode {
         Mode::Full => &FULL_CONFIG,
         Mode::OneLine => &ONE_LINE_CONFIG,
+        // Other commands and configuration diagnostics keep terminal output.
+        Mode::Json => &FULL_CONFIG,
     };
 
     let color_choice = if colorize {

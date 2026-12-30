@@ -35,6 +35,7 @@
 
 - **`sprocket analyzer`** runs Sprocket as a LSP server, which is useful for IDE integration.
 - **`sprocket check`** performs static analysis on a document or directory of documents.
+  - Use `--report-mode json` for JSON diagnostic reports from `check` or `lint`.
 - **`sprocket completions`** generates shell completions for Sprocket.
 - **`sprocket config`** prints configuration values.
 - **`sprocket dev`** subcommand containing developmental and experimental commands:
