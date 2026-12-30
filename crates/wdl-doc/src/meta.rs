@@ -6,7 +6,8 @@ use std::ops::Deref;
 use std::ops::DerefMut;
 use std::path::Path;
 
-use maud::Markup;
+use maud::Html;
+use maud::ToHtml;
 use maud::html;
 use wdl_ast::AstNode;
 use wdl_ast::AstToken;
@@ -17,7 +18,6 @@ use wdl_ast::v1::MetadataObjectItem;
 use wdl_ast::v1::MetadataValue;
 
 use crate::Markdown;
-use crate::Render;
 
 /// The key used to specify the description in a meta entry.
 pub(crate) const DESCRIPTION_KEY: &str = "description";
@@ -98,39 +98,39 @@ pub(crate) trait MetaMapExt {
     fn full_description(&self) -> Option<String>;
     /// Get the `description` key as text.
     fn description(&self) -> Option<String>;
-    /// Returns the rendered [`Markup`] of the `description` key, optionally
+    /// Returns the rendered [`Html`] of the `description` key, optionally
     /// summarizing it.
     ///
     /// This will always return some text; in the absence of a `description`
     /// key, it will return a default message ([`DEFAULT_DESCRIPTION`]).
-    fn render_description(&self, summarize: bool) -> Markup;
-    /// Returns the rendered [`Markup`] of the [`self.full_description()`].
+    fn render_description(&self, summarize: bool) -> Html;
+    /// Returns the rendered [`Html`] of the [`self.full_description()`].
     ///
     /// See [`Self::render_description()`] for defaults.
     #[expect(dead_code, reason = "Pending design work")]
-    fn render_full_description(&self, summarize: bool) -> Markup;
-    /// Returns the rendered [`Markup`] of the remaining metadata keys,
+    fn render_full_description(&self, summarize: bool) -> Html;
+    /// Returns the rendered [`Html`] of the remaining metadata keys,
     /// excluding the keys specified in `filter_keys`.
     ///
     /// The `help`, `warning`, and `external_help` keys are never rendered here;
     /// they are rendered by [`Self::render_authored_body`].
-    fn render_remaining(&self, filter_keys: &[&str]) -> Option<Markup>;
+    fn render_remaining(&self, filter_keys: &[&str]) -> Option<Html>;
     /// Returns the rendered authored documentation body.
     ///
     /// This renders the `help`, `external_help`, and `warning` keys inside a
     /// `declaration-docs markdown-body` container. Returns `None` when none of
     /// those keys are present.
-    fn render_authored_body(&self, assets: &Path) -> Option<Markup>;
+    fn render_authored_body(&self, assets: &Path) -> Option<Html>;
 }
 
 /// Render `text` as Markdown, optionally summarizing it.
-fn maybe_summarize_text(text: String, summarize: bool) -> Markup {
+fn maybe_summarize_text(text: String, summarize: bool) -> Html {
     if !summarize {
-        return Markdown(text).render();
+        return Markdown(text).to_html();
     }
 
     match summarize_if_needed(text, DESCRIPTION_MAX_LENGTH, DESCRIPTION_CLIP_LENGTH) {
-        MaybeSummarized::No(desc) => Markdown(desc).render(),
+        MaybeSummarized::No(desc) => Markdown(desc).to_html(),
         MaybeSummarized::Yes(summary) => {
             html! {
                 div class="main__summary-container" {
@@ -165,7 +165,7 @@ impl MetaMapExt for MetaMap {
         self.get(DESCRIPTION_KEY).and_then(MetaMapValueSource::text)
     }
 
-    fn render_description(&self, summarize: bool) -> Markup {
+    fn render_description(&self, summarize: bool) -> Html {
         let desc = self
             .description()
             .unwrap_or_else(|| DEFAULT_DESCRIPTION.to_string());
@@ -173,7 +173,7 @@ impl MetaMapExt for MetaMap {
         maybe_summarize_text(desc, summarize)
     }
 
-    fn render_full_description(&self, summarize: bool) -> Markup {
+    fn render_full_description(&self, summarize: bool) -> Html {
         let desc = self
             .full_description()
             .unwrap_or_else(|| DEFAULT_DESCRIPTION.to_string());
@@ -181,7 +181,7 @@ impl MetaMapExt for MetaMap {
         maybe_summarize_text(desc, summarize)
     }
 
-    fn render_remaining(&self, filter_keys: &[&str]) -> Option<Markup> {
+    fn render_remaining(&self, filter_keys: &[&str]) -> Option<Html> {
         let custom_keys = &[HELP_KEY, EXTERNAL_HELP_KEY, WARNING_KEY];
         let filtered_items = self
             .iter()
@@ -206,7 +206,7 @@ impl MetaMapExt for MetaMap {
         })
     }
 
-    fn render_authored_body(&self, assets: &Path) -> Option<Markup> {
+    fn render_authored_body(&self, assets: &Path) -> Option<Html> {
         let help_item = self.get(HELP_KEY);
         let external_help_item = self.get(EXTERNAL_HELP_KEY);
         let warning_item = self.get(WARNING_KEY);
@@ -254,7 +254,7 @@ impl MetaMapExt for MetaMap {
 }
 
 /// Recursively render a [`MetaMapValueSource`] as HTML.
-fn render_value(value: &MetaMapValueSource) -> Markup {
+fn render_value(value: &MetaMapValueSource) -> Html {
     match value {
         MetaMapValueSource::Comment(comment) => render_string(comment),
         MetaMapValueSource::MetaValue(meta) => render_metadata_value(meta),
@@ -262,7 +262,7 @@ fn render_value(value: &MetaMapValueSource) -> Markup {
 }
 
 /// Render a [`MetadataValue`] as HTML.
-fn render_metadata_value(value: &MetadataValue) -> Markup {
+fn render_metadata_value(value: &MetadataValue) -> Html {
     match value {
         MetadataValue::String(s) => s
             .text()
@@ -307,8 +307,8 @@ fn render_metadata_value(value: &MetadataValue) -> Markup {
 }
 
 /// Prepare a string for HTML rendering.
-fn render_string(s: &str) -> Markup {
-    Markdown(s).render()
+fn render_string(s: &str) -> Html {
+    Markdown(s).to_html()
 }
 
 /// Render a key-value pair from metadata as HTML.
@@ -321,7 +321,7 @@ fn render_string(s: &str) -> Markup {
 /// for this is that the key-value pairs are typically used to display metadata
 /// in a grid format, where the value is expected to be a simple code snippet
 /// rather than full Markdown-rendered text.
-fn render_key_value(key: &str, value: &MetadataValue) -> Markup {
+fn render_key_value(key: &str, value: &MetadataValue) -> Html {
     let (ty, rhs_markup) = match value {
         MetadataValue::String(s) => (
             s.inner().kind(),
@@ -526,7 +526,7 @@ pub(crate) trait DefinitionMeta {
     ///
     /// This will always return some text; in the absence of a `description`
     /// key, it will return a default message ("No description provided").
-    fn render_description(&self, summarize: bool) -> Markup {
+    fn render_description(&self, summarize: bool) -> Html {
         self.meta().render_description(summarize)
     }
 }
@@ -534,7 +534,7 @@ pub(crate) trait DefinitionMeta {
 /// Main container wrapper for item pages.
 ///
 /// Used to determine whether the page appears in the search results.
-pub fn main_container(item_type: &str, external: bool, children: Markup) -> Markup {
+pub fn main_container(item_type: &str, external: bool, children: Html) -> Html {
     if external {
         return html! {
             div
