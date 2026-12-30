@@ -12,6 +12,8 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added `doc` as a top level Sprocket command (was under `dev doc` in prior release)
+  ([#1581](https://github.com/stjude-rust-labs/sprocket/pull/1581)).
 * Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
   run-metrics APIs, local `metrics.json`, and `sprocket server metrics`
   ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).
@@ -19,6 +21,13 @@ Rust library do not; executable compatibility is defined by the
   the signal that ended a task attempt and the scheduler's reason for ending it, such as LSF's
   `TERM_MEMLIMIT` or Slurm's `OUT_OF_MEMORY`
   ([#1492](https://github.com/stjude-rust-labs/sprocket/pull/1492)).
+
+### Removed
+
+* Removed `doc` from the `dev` subcommand
+  ([#1581](https://github.com/stjude-rust-labs/sprocket/pull/1581)).
+* Removed `--theme`, `--install`, and `--overwrite` options from the `doc` command
+  ([#1581](https://github.com/stjude-rust-labs/sprocket/pull/1581)).
 
 ### Changed
 
