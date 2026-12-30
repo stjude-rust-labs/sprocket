@@ -1,0 +1,9 @@
+error: invalid module at `bad-license`
+
+Caused by:
+    invalid SPDX license expression: Nope
+                                     ^^^^ unknown term
+error: invalid module at `missing-entrypoint`
+
+Caused by:
+    module entrypoint `_TEMP_DIR_/missing-entrypoint/gone.wdl` does not exist

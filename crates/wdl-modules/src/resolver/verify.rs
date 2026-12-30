@@ -15,15 +15,146 @@ use std::path::PathBuf;
 use crate::Lockfile;
 use crate::Manifest;
 use crate::dependency::DependencyName;
+use crate::dependency::DependencySource;
 use crate::exclude::ExclusionSet;
 use crate::hash::ContentHash;
+use crate::hash::HashError;
 use crate::module_walk;
+use crate::project::ProjectFileKind;
+use crate::project::ProjectValidationError;
+use crate::relative_path::RelativePath;
 use crate::resolver::config::LargeFileWarning;
 use crate::resolver::error::ResolverError;
 use crate::resolver::policy::ResolverPolicy;
 use crate::resolver::trust::TrustStore;
 use crate::signing::SignerIdentity;
 use crate::signing::VerifyingKey;
+
+/// An error from [`validate_module_content`].
+#[derive(Debug, thiserror::Error)]
+pub enum ModuleContentError {
+    /// The module breaks a rule that dependency resolution enforces.
+    #[error(transparent)]
+    Resolver(#[from] ResolverError),
+
+    /// The declared entrypoint cannot be used.
+    #[error(transparent)]
+    Entrypoint(#[from] ProjectValidationError),
+}
+
+/// Returns the directories below `module_root` that hold local path
+/// dependencies of the module, directly or through other such dependencies.
+fn nested_dependency_dirs(module_root: &Path, manifest: &Manifest) -> Vec<RelativePath> {
+    let root = path_clean::clean(module_root);
+    let mut found = HashSet::new();
+    let mut pending = vec![(root.clone(), manifest.clone())];
+
+    while let Some((dir, manifest)) = pending.pop() {
+        for source in manifest.dependencies.values() {
+            let DependencySource::LocalPath { path, .. } = source else {
+                continue;
+            };
+
+            let dep = path_clean::clean(dir.join(path));
+            let Ok(relative) = dep.strip_prefix(&root) else {
+                continue;
+            };
+            if relative.as_os_str().is_empty()
+                || !crate::module::is_module_root(&dep)
+                || !found.insert(relative.to_path_buf())
+            {
+                continue;
+            }
+
+            // An unreadable dependency manifest is reported when that module
+            // is validated itself.
+            if let Ok(module) = crate::module::Module::load_from_path(&dep) {
+                pending.push((dep, (*module.manifest).clone()));
+            }
+        }
+    }
+
+    found
+        .into_iter()
+        .filter_map(|dir| {
+            let dir = dir.to_str()?.replace('\\', "/");
+            globset::escape(&dir).parse().ok()
+        })
+        .collect()
+}
+
+/// Validates the module rooted at `module_root` the way a consumer of the
+/// module would.
+///
+/// This checks the manifest, quoted imports, symbolic links, reserved
+/// filenames, Unicode path collisions, and an explicitly declared
+/// `entrypoint`. Resource limits and signatures are consumer policy and are
+/// not checked.
+///
+/// Local path dependencies nested inside the module are separate modules: they
+/// are left out of this module's tree checks and should be validated on their
+/// own. Symbolic links are still rejected inside them.
+///
+/// # Examples
+///
+/// ```
+/// use wdl_modules::resolver::validate_module_content;
+///
+/// let dir = tempfile::tempdir().unwrap();
+/// std::fs::write(
+///     dir.path().join("module.json"),
+///     r#"{ "name": "example", "license": "MIT" }"#,
+/// )
+/// .unwrap();
+///
+/// validate_module_content(dir.path()).unwrap();
+/// ```
+pub fn validate_module_content(module_root: &Path) -> Result<(), ModuleContentError> {
+    let (manifest, exclusions) =
+        crate::exclude::load_from_root(module_root).map_err(ResolverError::from)?;
+
+    // The name only labels quoted import errors.
+    let name = manifest
+        .as_ref()
+        .and_then(|manifest| manifest.name.parse::<DependencyName>().ok())
+        .unwrap_or_else(|| {
+            "module"
+                .parse()
+                .expect("`module` is a valid dependency name")
+        });
+
+    check_quoted_imports(&name, module_root, manifest.as_ref(), &exclusions)?;
+    let tree_exclusions = match manifest.as_ref() {
+        Some(manifest) => {
+            let mut patterns = manifest.exclude.clone();
+            patterns.extend(nested_dependency_dirs(module_root, manifest));
+            ExclusionSet::new(&patterns).map_err(|e| ResolverError::from(HashError::from(e)))?
+        }
+        None => exclusions.clone(),
+    };
+    crate::hash::hash_directory_with_exclusions(module_root, &tree_exclusions)
+        .map_err(ResolverError::from)?;
+
+    // An omitted `entrypoint` is allowed to be absent, as consumers may only
+    // import the module by sub-path.
+    if let Some(entrypoint) = manifest.as_ref().and_then(|m| m.entrypoint.as_ref()) {
+        let entrypoint = entrypoint.as_path();
+        if exclusions.is_excluded(entrypoint) {
+            return Err(ProjectValidationError::ExcludedFile {
+                kind: ProjectFileKind::Entrypoint,
+                path: entrypoint.to_path_buf(),
+            }
+            .into());
+        }
+        crate::project::validate_regular_file(
+            module_root,
+            entrypoint,
+            ProjectFileKind::Entrypoint,
+        )?;
+    }
+
+    Ok(())
+}
 
 /// Walks every regular file under `root` using the shared safe
 /// module-content walker. Converts errors to [`ResolverError`].
@@ -1115,5 +1246,117 @@ mod tests {
             matches!(err, ResolverError::NotInLockfile { .. }),
             "expected `NotInLockfile`, got: {err}"
         );
+    }
+
+    /// Writes a module with the given manifest and a single `m.wdl`.
+    fn content_module(manifest: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("module.json"), manifest).unwrap();
+        std::fs::write(dir.path().join("m.wdl"), "version 1.3\n").unwrap();
+        dir
+    }
+
+    /// A manifest with an explicit entrypoint.
+    const CONTENT_MANIFEST: &str = r#"{ "name": "m", "license": "MIT", "entrypoint": "m.wdl" }"#;
+
+    #[test]
+    fn content_validation_accepts_a_valid_module() {
+        let dir = content_module(CONTENT_MANIFEST);
+        validate_module_content(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn content_validation_rejects_an_invalid_license() {
+        let dir = content_module(r#"{ "name": "m", "license": "Nope" }"#);
+        assert!(matches!(
+            validate_module_content(dir.path()),
+            Err(ModuleContentError::Resolver(_))
+        ));
+    }
+
+    #[test]
+    fn content_validation_rejects_a_missing_declared_entrypoint() {
+        let dir = content_module(CONTENT_MANIFEST);
+        std::fs::remove_file(dir.path().join("m.wdl")).unwrap();
+        assert!(matches!(
+            validate_module_content(dir.path()),
+            Err(ModuleContentError::Entrypoint(
+                ProjectValidationError::MissingFile { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn content_validation_allows_a_missing_default_entrypoint() {
+        let dir = content_module(r#"{ "name": "m", "license": "MIT" }"#);
+        validate_module_content(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn content_validation_rejects_an_excluded_entrypoint() {
+        let dir = content_module(
+            r#"{ "name": "m", "license": "MIT", "entrypoint": "m.wdl", "exclude": ["m.wdl"] }"#,
+        );
+        assert!(matches!(
+            validate_module_content(dir.path()),
+            Err(ModuleContentError::Entrypoint(
+                ProjectValidationError::ExcludedFile { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn content_validation_rejects_a_nested_reserved_filename() {
+        let dir = content_module(CONTENT_MANIFEST);
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/module.sig"), "{}").unwrap();
+        assert!(validate_module_content(dir.path()).is_err());
+    }
+
+    #[test]
+    fn content_validation_rejects_an_escaping_quoted_import() {
+        let dir = content_module(CONTENT_MANIFEST);
+        std::fs::write(
+            dir.path().join("m.wdl"),
+            "version 1.3\nimport \"../other.wdl\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            validate_module_content(dir.path()),
+            Err(ModuleContentError::Resolver(
+                ResolverError::QuotedImportEscapesRoot { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn content_validation_allows_a_nested_local_path_dependency() {
+        let dir = content_module(
+            r#"{ "name": "m", "license": "MIT", "dependencies": { "a": { "path": "a" } } }"#,
+        );
+        let a = dir.path().join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(
+            a.join("module.json"),
+            r#"{ "name": "a", "license": "MIT", "dependencies": { "b": { "path": "../b" } } }"#,
+        )
+        .unwrap();
+        let b = dir.path().join("b");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(
+            b.join("module.json"),
+            r#"{ "name": "b", "license": "MIT" }"#,
+        )
+        .unwrap();
+
+        validate_module_content(dir.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn content_validation_rejects_a_symbolic_link() {
+        let dir = content_module(CONTENT_MANIFEST);
+        std::os::unix::fs::symlink("m.wdl", dir.path().join("link.wdl")).unwrap();
+        assert!(validate_module_content(dir.path()).is_err());
     }
 }

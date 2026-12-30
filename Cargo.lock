@@ -5296,6 +5296,7 @@ dependencies = [
  "git-testament",
  "git2",
  "http-body-util",
+ "ignore",
  "indexmap 2.15.0",
  "indicatif",
  "jsonschema",

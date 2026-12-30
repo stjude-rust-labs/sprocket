@@ -1,13 +1,17 @@
 //! Implementation of the `check` and `lint` subcommands.
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::anyhow;
 use clap::Parser;
 use clap::builder::PossibleValuesParser;
+use ignore::WalkBuilder;
+use nonempty::NonEmpty;
 use tracing::debug;
 use tracing::info;
 use tracing::warn;
@@ -19,6 +23,7 @@ use wdl::lint::Baseline;
 use wdl::lint::BaselineEntry;
 use wdl::lint::RuleSeverity;
 use wdl::lint::baseline::DEFAULT_BASELINE_FILENAME;
+use wdl_modules::resolver::validate_module_content;
 
 use super::explain::ALL_RULE_IDS;
 use crate::Config;
@@ -151,6 +156,66 @@ pub struct LintArgs {
     pub common: Common,
 }
 
+/// Finds the roots of all modules at or below the given directory sources.
+///
+/// Directories matched by the ignore file are skipped, as they are for WDL
+/// document discovery.
+fn find_module_roots(
+    sources: &[Source],
+    ignore_filename: Option<&str>,
+) -> anyhow::Result<BTreeSet<PathBuf>> {
+    let mut roots = BTreeSet::new();
+    for source in sources {
+        let Source::Directory(dir) = source else {
+            continue;
+        };
+
+        let mut walker = WalkBuilder::new(dir);
+        if let Some(ignore_filename) = ignore_filename {
+            walker.add_custom_ignore_filename(ignore_filename);
+        }
+        walker
+            .standard_filters(false)
+            .parents(true)
+            .filter_entry(|entry| entry.file_name() != ".git" && entry.file_name() != ".sprocket");
+
+        for entry in walker.build() {
+            let entry =
+                entry.with_context(|| format!("failed to read directory `{}`", dir.display()))?;
+            if entry.file_type().is_some_and(|t| t.is_dir())
+                && wdl_modules::module::is_module_root(entry.path())
+            {
+                roots.insert(entry.into_path());
+            }
+        }
+    }
+
+    Ok(roots)
+}
+
+/// Validates every module found in the given directory sources, returning one
+/// error per invalid module.
+fn validate_modules(
+    sources: &[Source],
+    ignore_filename: Option<&str>,
+) -> anyhow::Result<Vec<Arc<anyhow::Error>>> {
+    let cwd = std::env::current_dir().context("failed to get the current directory")?;
+
+    Ok(find_module_roots(sources, ignore_filename)?
+        .into_iter()
+        .filter_map(|root| {
+            let error = validate_module_content(&root).err()?;
+            let path = pathdiff::diff_paths(&root, &cwd)
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| PathBuf::from("."));
+            Some(Arc::new(
+                anyhow::Error::new(error)
+                    .context(format!("invalid module at `{}`", path.display())),
+            ))
+        })
+        .collect())
+}
+
 /// Performs the `check` subcommand.
 pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> CommandResult<()> {
     let mut disabled = args.common.off;
@@ -225,6 +290,8 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
     for exception in disabled {
         rules_config.set_severity(&exception, RuleSeverity::Off);
     }
+
+    let module_errors = validate_modules(&sources, config.common.ignore_filename().as_deref())?;
 
     let results = Analysis::default()
         .extend_sources(sources)
@@ -443,6 +510,13 @@ pub async fn check(args: CheckArgs, config: Config, output: CommandOutput) -> Co
             )
             .into());
         }
+    }
+
+    if let Some(mut errors) = NonEmpty::from_vec(module_errors) {
+        if let Some(e) = counts.verify_no_errors() {
+            errors.push(Arc::new(e));
+        }
+        return Err(errors.into());
     }
 
     if let Some(e) = counts.verify_no_errors() {

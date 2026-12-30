@@ -218,6 +218,7 @@ dirs.workspace = true
 docker_credential.workspace = true
 futures.workspace = true
 git-testament.workspace = true
+ignore.workspace = true
 indexmap.workspace = true
 indicatif.workspace = true
 mimalloc.workspace = true
