@@ -732,6 +732,7 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
 
     if let Err(e) = build_search_index(&docs_dir) {
         warn!("could not build site search index: `{e}`");
+        warn!("the built site's search box will be non-functional");
     }
 
     Ok(())
