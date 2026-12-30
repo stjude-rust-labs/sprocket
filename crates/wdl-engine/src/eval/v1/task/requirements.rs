@@ -10,6 +10,7 @@ use anyhow::Result;
 use anyhow::bail;
 use tracing::warn;
 use wdl_analysis::types::PrimitiveType;
+use wdl_ast::SupportedVersion;
 use wdl_ast::v1::TASK_HINT_DISKS;
 use wdl_ast::v1::TASK_HINT_GPU;
 use wdl_ast::v1::TASK_REQUIREMENT_CONTAINER;
@@ -21,6 +22,7 @@ use wdl_ast::v1::TASK_REQUIREMENT_MAX_RETRIES;
 use wdl_ast::v1::TASK_REQUIREMENT_MAX_RETRIES_ALIAS;
 use wdl_ast::v1::TASK_REQUIREMENT_MEMORY;
 use wdl_ast::v1::TASK_REQUIREMENT_RETRY_ON_VALIDATION_FAILURE;
+use wdl_ast::version::V1;
 
 use crate::Coercible;
 use crate::ContainerImageOverrides;
@@ -45,6 +47,10 @@ use crate::v1::validators::invalid_numeric_value_message;
 /// The WDL wildcard container value (`*`), meaning any image source is
 /// acceptable.
 const WILDCARD_CONTAINER: &str = "*";
+
+/// The name Cromwell uses in a disk specification to refer to the disk of the
+/// task's working directory.
+const CROMWELL_LOCAL_DISK: &str = "local-disk";
 
 /// Returns whether the task has an explicit `container` (or `docker` alias)
 /// requirement set in either inputs or requirements.
@@ -247,14 +253,20 @@ pub(crate) struct DiskRequirement {
     /// The size of the disk, in GiB.
     pub size: i64,
 
-    /// The disk type as specified by a corresponding task hint.
+    /// The disk type as specified by a Cromwell-style disk specification or a
+    /// corresponding task hint.
     pub ty: Option<DiskType>,
 }
 
 /// Gets the `disks` requirement.
 ///
+/// WDL 1.0 does not define a format for `disks`, so Cromwell-style disk
+/// specifications (e.g. `local-disk 20 SSD`) are also accepted for WDL 1.0
+/// documents.
+///
 /// Upon success, returns a mapping of mount point to disk requirement.
 pub(crate) fn disks<'a>(
+    version: SupportedVersion,
     inputs: &'a TaskInputs,
     requirements: &'a Object,
     hints: &Object,
@@ -360,21 +372,82 @@ pub(crate) fn disks<'a>(
         }
     }
 
-    /// Inserts a disk into the disks map.
-    fn insert_disk<'a>(
+    /// Parses a Cromwell-style disk specification into a size (in GiB),
+    /// optional mount point, and optional disk type.
+    ///
+    /// The format is `<mount-point> <size> <type>`, where the mount point is
+    /// either `local-disk` or an absolute path and the type is one of `LOCAL`,
+    /// `SSD`, or `HDD`.
+    ///
+    /// See: <https://cromwell.readthedocs.io/en/stable/RuntimeAttributes/#disks>
+    fn parse_cromwell_disk_spec(spec: &str) -> Option<(i64, Option<&str>, Option<DiskType>)> {
+        let mut parts = spec.split_whitespace();
+        let (mount_point, size, ty) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+
+        let mount_point = match mount_point {
+            CROMWELL_LOCAL_DISK => None,
+            path if path.starts_with('/') => Some(path),
+            _ => return None,
+        };
+
+        // Cromwell documents the size as GB, but it is treated as GiB here so
+        // that rounding down to a whole GiB never requests less than was asked
+        // for
+        let size = size.parse::<u64>().ok()?.try_into().ok()?;
+
+        let ty = match ty {
+            // There is no equivalent disk type hint for `LOCAL`
+            "LOCAL" => None,
+            ty => Some(ty.parse().ok()?),
+        };
+
+        Some((size, mount_point, ty))
+    }
+
+    /// Inserts the disk(s) described by a specification into the disks map.
+    fn insert_disks<'a>(
+        version: SupportedVersion,
         spec: &'a str,
         hints: &Object,
         inputs: &TaskInputs,
         disks: &mut HashMap<&'a str, DiskRequirement>,
     ) -> Result<()> {
-        let (size, mount_point) = parse_disk_spec(spec)
-            .with_context(|| format!("invalid disk specification `{spec}`"))?;
+        let parsed = match parse_disk_spec(spec) {
+            Some((size, mount_point)) => Some(vec![(size, mount_point, None)]),
+            // Cromwell allows for multiple disks separated by commas
+            None if version == SupportedVersion::V1(V1::Zero) => {
+                spec.split(',').map(parse_cromwell_disk_spec).collect()
+            }
+            None => None,
+        }
+        .with_context(|| format!("invalid disk specification `{spec}`"))?;
 
+        for (size, mount_point, ty) in parsed {
+            insert_disk(size, mount_point, ty, hints, inputs, disks)?;
+        }
+
+        Ok(())
+    }
+
+    /// Inserts a disk into the disks map.
+    ///
+    /// If the disk type is `None`, it is looked up from the hints.
+    fn insert_disk<'a>(
+        size: i64,
+        mount_point: Option<&'a str>,
+        ty: Option<DiskType>,
+        hints: &Object,
+        inputs: &TaskInputs,
+        disks: &mut HashMap<&'a str, DiskRequirement>,
+    ) -> Result<()> {
         let prev = disks.insert(
             mount_point.unwrap_or(DEFAULT_DISK_MOUNT_POINT),
             DiskRequirement {
                 size,
-                ty: lookup_type(mount_point, hints, inputs),
+                ty: ty.or_else(|| lookup_type(mount_point, hints, inputs)),
             },
         );
 
@@ -406,10 +479,11 @@ pub(crate) fn disks<'a>(
                 },
             );
         } else if let Some(spec) = v.as_string() {
-            insert_disk(spec, hints, inputs, &mut disks)?;
+            insert_disks(version, spec, hints, inputs, &mut disks)?;
         } else if let Some(v) = v.as_array() {
             for spec in v.as_slice() {
-                insert_disk(
+                insert_disks(
+                    version,
                     spec.as_string().expect("spec should be a string"),
                     hints,
                     inputs,
@@ -787,7 +861,13 @@ mod tests {
         assert_eq!(gpu(&inputs, &requirements, &Object::empty()), Some(10));
 
         assert_eq!(
-            disks(&inputs, &requirements, &Object::empty()).unwrap(),
+            disks(
+                SupportedVersion::V1(V1::Two),
+                &inputs,
+                &requirements,
+                &Object::empty()
+            )
+            .unwrap(),
             HashMap::from_iter([(
                 "/",
                 DiskRequirement {
@@ -801,6 +881,129 @@ mod tests {
             max_retries(&inputs, &requirements, &Default::default()).unwrap(),
             1234
         );
+    }
+
+    /// Evaluates `disks` for a requirement of the given value.
+    ///
+    /// Returns the disks as a list of mount point, size, and type that is
+    /// sorted by mount point.
+    fn eval_disks(
+        version: V1,
+        value: impl Into<Value>,
+    ) -> Result<Vec<(String, i64, Option<DiskType>)>> {
+        let requirements = object_with_value(TASK_REQUIREMENT_DISKS, value.into());
+        let inputs = TaskInputs::default();
+        let mut disks: Vec<_> = disks(
+            SupportedVersion::V1(version),
+            &inputs,
+            &requirements,
+            &Object::empty(),
+        )?
+        .into_iter()
+        .map(|(mp, disk)| (mp.to_string(), disk.size, disk.ty))
+        .collect();
+        disks.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(disks)
+    }
+
+    #[test]
+    fn disks_accepts_cromwell_format_in_wdl_1_0() {
+        let root = |size, ty| vec![("/".to_string(), size, ty)];
+
+        for (spec, expected) in [
+            ("local-disk 20 SSD", root(20, Some(DiskType::SSD))),
+            ("local-disk 20 HDD", root(20, Some(DiskType::HDD))),
+            ("local-disk 375 LOCAL", root(375, None)),
+            ("  local-disk   20  SSD ", root(20, Some(DiskType::SSD))),
+            (
+                "/mnt/data 3 SSD",
+                vec![("/mnt/data".to_string(), 3, Some(DiskType::SSD))],
+            ),
+            (
+                "local-disk 10 SSD, /mnt/data 3 HDD",
+                vec![
+                    ("/".to_string(), 10, Some(DiskType::SSD)),
+                    ("/mnt/data".to_string(), 3, Some(DiskType::HDD)),
+                ],
+            ),
+            // The formats from later WDL versions remain accepted
+            ("20", root(20, None)),
+            ("20 GiB", root(20, None)),
+            ("/mnt/data 3 GiB", vec![("/mnt/data".to_string(), 3, None)]),
+        ] {
+            let actual = eval_disks(V1::Zero, PrimitiveValue::new_string(spec))
+                .unwrap_or_else(|e| panic!("`{spec}` should be accepted: {e:#}"));
+            assert_eq!(actual, expected, "unexpected disks for `{spec}`");
+        }
+    }
+
+    #[test]
+    fn disks_accepts_cromwell_format_in_array_in_wdl_1_0() {
+        use wdl_analysis::types::ArrayType;
+
+        let array = crate::Array::new_unchecked(
+            ArrayType::new(PrimitiveType::String),
+            vec![
+                PrimitiveValue::new_string("local-disk 10 SSD").into(),
+                PrimitiveValue::new_string("/mnt/data 3 GiB").into(),
+            ],
+        );
+        assert_eq!(
+            eval_disks(
+                V1::Zero,
+                Value::Compound(crate::CompoundValue::Array(array))
+            )
+            .unwrap(),
+            vec![
+                ("/".to_string(), 10, Some(DiskType::SSD)),
+                ("/mnt/data".to_string(), 3, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn disks_rejects_malformed_cromwell_format() {
+        for spec in [
+            "local-disk",
+            "local-disk SSD",
+            "local-disk 20 FOO",
+            "local-disk -20 SSD",
+            "local-disk 20 SSD extra",
+            "local-disk 20 SSD,",
+            "other-disk 20 SSD",
+            "mnt/data 20 SSD",
+        ] {
+            let err = eval_disks(V1::Zero, PrimitiveValue::new_string(spec))
+                .expect_err("malformed specification should be rejected");
+            assert_eq!(
+                err.to_string(),
+                format!("invalid disk specification `{spec}`")
+            );
+        }
+
+        let err = eval_disks(
+            V1::Zero,
+            PrimitiveValue::new_string("local-disk 10 SSD, local-disk 20 HDD"),
+        )
+        .expect_err("duplicate mount point should be rejected");
+        assert_eq!(
+            err.to_string(),
+            "duplicate mount point `/` specified in `disks` requirement"
+        );
+    }
+
+    #[test]
+    fn disks_rejects_cromwell_format_after_wdl_1_0() {
+        for version in [V1::One, V1::Two, V1::Three] {
+            for spec in ["local-disk 20 SSD", "/mnt/data 3 SSD"] {
+                let err = eval_disks(version, PrimitiveValue::new_string(spec))
+                    .expect_err("Cromwell format should be rejected");
+                assert_eq!(
+                    err.to_string(),
+                    format!("invalid disk specification `{spec}`")
+                );
+            }
+        }
     }
 
     #[test]

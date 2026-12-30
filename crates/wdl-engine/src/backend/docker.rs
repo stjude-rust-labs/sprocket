@@ -32,6 +32,7 @@ use tracing::debug;
 use tracing::info;
 use tracing::warn;
 use url::Url;
+use wdl_ast::SupportedVersion;
 
 use super::TaskExecutionBackend;
 use super::TaskExecutionConstraints;
@@ -627,6 +628,7 @@ impl TaskExecutionBackend for DockerBackend {
 
     fn constraints(
         &self,
+        version: SupportedVersion,
         inputs: &TaskInputs,
         requirements: &Object,
         image_overrides: &ContainerImageOverrides,
@@ -709,7 +711,7 @@ impl TaskExecutionBackend for DockerBackend {
             .map(|count| (0..count).map(|i| format!("nvidia-gpu-{i}")).collect())
             .unwrap_or_default();
 
-        let disks = requirements::disks(inputs, requirements, hints)?
+        let disks = requirements::disks(version, inputs, requirements, hints)?
             .into_iter()
             .map(|(mount_point, disk)| (mount_point.to_string(), disk.size))
             .collect();

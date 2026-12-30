@@ -11,6 +11,7 @@ use anyhow::Result;
 use anyhow::bail;
 use futures::future::BoxFuture;
 use indexmap::IndexMap;
+use wdl_ast::SupportedVersion;
 
 use crate::CancellationContext;
 use crate::ContentKind;
@@ -382,8 +383,8 @@ pub(crate) trait TaskExecutionBackend: Send + Sync {
     /// The unique name of the backend.
     fn name(&self) -> &'static str;
 
-    /// Gets the execution constraints given a task's inputs, requirements, and
-    /// hints.
+    /// Gets the execution constraints given a task's WDL version, inputs,
+    /// requirements, and hints.
     ///
     /// The returned constraints are used to populate the `task` variable in WDL
     /// 1.2+.
@@ -392,6 +393,7 @@ pub(crate) trait TaskExecutionBackend: Send + Sync {
     /// environment or if the task specifies invalid requirements.
     fn constraints(
         &self,
+        version: SupportedVersion,
         inputs: &TaskInputs,
         requirements: &Object,
         image_overrides: &ContainerImageOverrides,

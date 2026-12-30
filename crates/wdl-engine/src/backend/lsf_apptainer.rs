@@ -43,6 +43,7 @@ use tracing::debug;
 use tracing::error;
 use tracing::trace;
 use tracing::warn;
+use wdl_ast::SupportedVersion;
 
 use super::SCHEDULER_COMMAND_TIMEOUT;
 use super::TaskExecutionBackend;
@@ -888,6 +889,7 @@ impl TaskExecutionBackend for LsfApptainerBackend {
 
     fn constraints(
         &self,
+        _: SupportedVersion,
         inputs: &TaskInputs,
         requirements: &Object,
         image_overrides: &ContainerImageOverrides,

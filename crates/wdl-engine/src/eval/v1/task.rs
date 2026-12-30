@@ -1394,7 +1394,13 @@ impl<'a> State<'a> {
             .evaluator
             .engine()
             .backend()
-            .constraints(inputs, &requirements, image_overrides, &hints)
+            .constraints(
+                version.expect("document should have version"),
+                inputs,
+                &requirements,
+                image_overrides,
+                &hints,
+            )
             .with_context(|| {
                 format!(
                     "failed to get constraints for task `{task}`",
@@ -2717,6 +2723,7 @@ mod tests {
     use wdl_analysis::Analyzer;
     use wdl_analysis::Config as AnalysisConfig;
     use wdl_analysis::DiagnosticsConfig;
+    use wdl_ast::SupportedVersion;
 
     use crate::CancellationContext;
     use crate::CancellationContextState;
@@ -2765,6 +2772,7 @@ mod tests {
 
         fn constraints(
             &self,
+            _version: SupportedVersion,
             _inputs: &TaskInputs,
             _requirements: &Object,
             _image_overrides: &ContainerImageOverrides,
@@ -5292,6 +5300,7 @@ task negative_hint_ignored_on_local {
 
             fn constraints(
                 &self,
+                _version: SupportedVersion,
                 _inputs: &TaskInputs,
                 _requirements: &Object,
                 _image_overrides: &ContainerImageOverrides,
