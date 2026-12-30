@@ -175,6 +175,11 @@ impl DocumentGraphNode {
         }
     }
 
+    /// Gets the configuration which applies to the document.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     /// Gets the URI of the document node.
     pub fn uri(&self) -> &Arc<Url> {
         &self.uri
@@ -628,9 +633,10 @@ impl DocumentGraph {
             _ => {
                 debug!("inserting `{uri}` into the document graph");
                 let uri = Arc::new(uri);
-                let index = self
-                    .inner
-                    .add_node(DocumentGraphNode::new(self.config.clone(), uri.clone()));
+                let index = self.inner.add_node(DocumentGraphNode::new(
+                    self.config.for_uri(&uri),
+                    uri.clone(),
+                ));
                 self.indexes.insert(uri, index);
                 index
             }

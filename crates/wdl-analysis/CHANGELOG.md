@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 * Added `Analyzer::code_actions` for `#@ except` lint quick fixes
   ([#1548](https://github.com/stjude-rust-labs/sprocket/pull/1548)).
+* Added `Config::with_resolver` and `Config::with_validator` to enable per-document configuration.
+  Documents are now analyzed, validated, and formatted using their own configuration
+  ([#1567](https://github.com/stjude-rust-labs/sprocket/pull/1567)).
 
 ### Changed
 

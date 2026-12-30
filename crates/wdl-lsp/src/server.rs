@@ -1,15 +1,20 @@
 //! Implementation of the LSP server.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt::Formatter;
 use std::mem;
 use std::ops::ControlFlow;
 use std::path::Component;
+use std::path::Path;
 use std::path::PathBuf;
 use std::path::Prefix;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use async_lsp::ClientSocket;
 use async_lsp::ErrorCode;
@@ -277,6 +282,44 @@ impl ProgressToken {
     }
 }
 
+/// The settings which may differ between directories of a workspace.
+#[derive(Debug, Clone)]
+pub struct ScopedSettings {
+    /// Feature flags for enabling experimental features.
+    pub feature_flags: FeatureFlags,
+    /// Analysis or lint rule IDs to disable.
+    pub disable: Vec<String>,
+    /// The rule configuration.
+    pub rules: Arc<wdl_lint::Config>,
+    /// The formatting configuration to use.
+    pub format: FormatConfig,
+}
+
+/// The type of function held by [`SettingsResolver`].
+type SettingsFn = dyn Fn(&Path) -> Option<Arc<ScopedSettings>> + Send + Sync;
+
+/// Finds the settings which apply to a document.
+#[derive(Clone)]
+pub struct SettingsResolver(Arc<SettingsFn>);
+
+impl SettingsResolver {
+    /// Creates a resolver from a function which is given a document's path.
+    ///
+    /// The function returns `None` if the server's settings apply.
+    pub fn new<F>(resolve: F) -> Self
+    where
+        F: Fn(&Path) -> Option<Arc<ScopedSettings>> + Send + Sync + 'static,
+    {
+        Self(Arc::new(resolve))
+    }
+}
+
+impl std::fmt::Debug for SettingsResolver {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SettingsResolver")
+    }
+}
+
 // NOTE: Renamed camelCase to make it play nicely with the vscode extension.
 /// Represents options for running the LSP server.
 #[derive(Debug, Clone)]
@@ -308,6 +351,9 @@ pub struct ServerOptions {
 
     /// The formatting configuration to use.
     pub format: FormatConfig,
+
+    /// Finds settings which override the ones above for some documents.
+    pub settings_resolver: Option<SettingsResolver>,
 }
 
 impl ServerOptions {
@@ -331,6 +377,7 @@ impl Default for ServerOptions {
             resolution_context: Default::default(),
             baseline: None,
             format: FormatConfig::default(),
+            settings_resolver: None,
         }
     }
 }
@@ -441,6 +488,9 @@ impl<S> ServerState<S> {
         }
 
         self.config.options.apply(patch);
+        self.config
+            .lint_enabled
+            .store(self.config.options.lint.enabled, Ordering::Relaxed);
 
         if let Err(e) = self
             .config
@@ -477,15 +527,34 @@ struct ServerConfig {
     options: UserOptions,
     /// The analyzer used to analyze documents.
     analyzer: Analyzer<ProgressToken>,
+    /// Whether linting is enabled, shared with directory-specific validators.
+    lint_enabled: Arc<AtomicBool>,
 }
 
-/// Gets the rule configuration with the server's excepted rules turned off.
-fn rules_config(options: &ServerOptions, lint_options: &LintOptions) -> wdl_lint::Config {
-    let mut config = (*lint_options.config).clone();
-    for disable in &options.disable {
+/// Gets the rule configuration with the excepted rules turned off.
+fn rules_config(rules: &wdl_lint::Config, disable: &[String]) -> wdl_lint::Config {
+    let mut config = rules.clone();
+    for disable in disable {
         config.set_severity(disable, RuleSeverity::Off);
     }
     config
+}
+
+/// Create a [`Validator`] for the given rule configuration.
+fn new_validator(linting_enabled: bool, rules_config: &wdl_lint::Config) -> Validator {
+    let mut validator = Validator::default();
+    if linting_enabled {
+        validator.add_visitor(Linter::new(
+            wdl_lint::rules(rules_config)
+                .into_iter()
+                .map(|r| r as Box<dyn Rule>),
+        ));
+    }
+
+    // Even if linting isn't enabled, we need to make the validator aware of
+    // `wdl-lint` rules for `KnownRules`.
+    validator.extend_rules(wdl_lint::RULE_MAP.clone());
+    validator
 }
 
 /// Create an [`Analyzer`] validator for the current LSP configuration.
@@ -494,23 +563,22 @@ fn validator(
     lint_options: &LintOptions,
 ) -> impl Fn() -> Validator + Send + Sync + 'static {
     let linting_enabled = lint_options.enabled;
-    let rules_config = rules_config(options, lint_options);
+    let rules_config = rules_config(&lint_options.config, &options.disable);
 
-    move || {
-        let mut validator = Validator::default();
-        if linting_enabled {
-            validator.add_visitor(Linter::new(
-                wdl_lint::rules(&rules_config)
-                    .into_iter()
-                    .map(|r| r as Box<dyn Rule>),
-            ));
-        }
+    move || new_validator(linting_enabled, &rules_config)
+}
 
-        // Even if linting isn't enabled, we need to make the validator aware of
-        // `wdl-lint` rules for `KnownRules`.
-        validator.extend_rules(wdl_lint::RULE_MAP.clone());
-        validator
-    }
+/// Creates the analysis configuration for directory-specific settings.
+fn scoped_config(
+    base: &AnalysisConfig,
+    settings: &ScopedSettings,
+    lint_enabled: Arc<AtomicBool>,
+) -> AnalysisConfig {
+    let rules_config = rules_config(&settings.rules, &settings.disable);
+    base.with_diagnostics_config(rules_config.diagnostics_config())
+        .with_feature_flags(settings.feature_flags)
+        .with_format_config(settings.format)
+        .with_validator(move || new_validator(lint_enabled.load(Ordering::Relaxed), &rules_config))
 }
 
 impl ServerOptions {
@@ -519,6 +587,7 @@ impl ServerOptions {
         &self,
         client: ClientSocket,
         lint_options: &LintOptions,
+        lint_enabled: Arc<AtomicBool>,
     ) -> Analyzer<ProgressToken> {
         let ignore_name = self.ignore_filename.clone();
         let analyzer_client = client.clone();
@@ -535,11 +604,34 @@ impl ServerOptions {
         // behavior; see https://github.com/stjude-rust-labs/wdl/issues/517
         let analyzer_config = AnalysisConfig::default()
             .with_fallback_version(Some(Default::default()))
-            .with_diagnostics_config(rules_config(self, lint_options).diagnostics_config())
+            .with_diagnostics_config(
+                rules_config(&lint_options.config, &self.disable).diagnostics_config(),
+            )
             .with_ignore_filename(ignore_name)
             .with_all_rules(all_rules)
             .with_feature_flags(self.feature_flags)
             .with_format_config(self.format);
+
+        let analyzer_config = match self.settings_resolver.clone() {
+            Some(resolver) => {
+                let base = analyzer_config.clone();
+                // One analysis configuration per distinct settings, so that
+                // documents sharing settings also share validators.
+                let configs = Mutex::new(HashMap::new());
+                analyzer_config.with_resolver(move |path| {
+                    let settings = (resolver.0)(path)?;
+                    let mut configs = configs.lock().ok()?;
+                    let (_, config) = configs
+                        .entry(Arc::as_ptr(&settings) as usize)
+                        .or_insert_with(|| {
+                            let config = scoped_config(&base, &settings, lint_enabled.clone());
+                            (settings.clone(), config)
+                        });
+                    Some(config.clone())
+                })
+            }
+            None => analyzer_config,
+        };
 
         Analyzer::<ProgressToken>::new_with_validator_and_resolution(
             analyzer_config,
@@ -794,7 +886,8 @@ impl<S: 'static> Server<S> {
         user_options: UserOptions,
         log_handle: Option<FilterReloadHandle<S>>,
     ) -> Self {
-        let analyzer = options.analyzer(client.clone(), &user_options.lint);
+        let lint_enabled = Arc::new(AtomicBool::new(user_options.lint.enabled));
+        let analyzer = options.analyzer(client.clone(), &user_options.lint, lint_enabled.clone());
         let (message_tx, message_rx) = tokio::sync::mpsc::unbounded_channel();
 
         let client_support = Arc::new(OnceLock::new());
@@ -804,6 +897,7 @@ impl<S: 'static> Server<S> {
             config: ServerConfig {
                 options: user_options,
                 analyzer,
+                lint_enabled,
             },
             log_handle,
             test_yamls: SprocketTestCache::default(),

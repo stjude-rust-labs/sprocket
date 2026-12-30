@@ -18,6 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([#1442](https://github.com/stjude-rust-labs/sprocket/pull/1442)).
 * Added support for struct literals in the `textDocument/signatureHelp` request
   ([#1541](https://github.com/stjude-rust-labs/sprocket/pull/1541)).
+* Added support for applying nested `sprocket.toml` configurations to the documents within their
+  directory trees. The nearest configuration file takes precedence and is layered over the root
+  configuration. The rules, `disable`, `format`, and feature flag settings can be scoped this way.
+  This adds `ServerOptions::settings_resolver`, `SettingsResolver`, and `ScopedSettings` to the
+  public API ([#1567](https://github.com/stjude-rust-labs/sprocket/pull/1567)).
 
 ### Changed
 
