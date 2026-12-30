@@ -1,6 +1,6 @@
 Document a workspace
 
-Usage: sprocket dev doc [OPTIONS] [WORKSPACE]
+Usage: sprocket doc [OPTIONS] [WORKSPACE]
 
 Arguments:
   [WORKSPACE]

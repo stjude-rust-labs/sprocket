@@ -312,10 +312,8 @@ async fn real_main() -> CommandResult<()> {
         Commands::Test(args) => {
             commands::test::test(args, config, output, indicatif_writers.stdout, writer).await
         }
+        Commands::Doc(args) => commands::doc::doc(args, config, output).await,
         Commands::Validate(args) => commands::validate::validate(args, config, output).await,
-        Commands::Dev(commands::DevCommands::Doc(args)) => {
-            commands::doc::doc(args, config, output).await
-        }
         Commands::Dev(commands::DevCommands::Flowchart(args)) => {
             commands::flowchart::flowchart(args, config, output).await
         }

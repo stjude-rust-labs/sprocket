@@ -38,7 +38,6 @@
 - **`sprocket completions`** generates shell completions for Sprocket.
 - **`sprocket config`** prints configuration values.
 - **`sprocket dev`** subcommand containing developmental and experimental commands:
-  - **`sprocket dev doc`** generates documentation for a WDL workspace.
   - **`sprocket dev server`** runs an HTTP API server for workflow execution.
 - **`sprocket explain`** explains validation and lint rules supported by Sprocket.
 - **`sprocket format`** formats a document or directory of documents.
@@ -47,6 +46,7 @@
   additional linting rules enabled (effectively a shortcut for `check --lint`).
 - **`sprocket run`** runs a task or workflow.
 - **`sprocket test`** runs unit tests for a WDL workspace.
+- **`sprocket doc`** generates documentation for a WDL workspace.
 - **`sprocket validate`** validates a set of inputs read from files or on the command line against a
   task or workflow.
 

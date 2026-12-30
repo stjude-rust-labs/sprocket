@@ -71,24 +71,27 @@ Options:
       --no-status
           Do not print results as tests complete
 
-  -v, --verbose...
-          Increase logging verbosity
-
       --enable-custom-assertions
           Enable custom assertions.
 
           **Warning:** this may run arbitrary user code on the host machine!
 
+  -v, --verbose...
+          Increase logging verbosity
+
   -q, --quiet...
           Decrease logging verbosity
-
-      --no-ignore
-          Ignore `.sprocketignore` files while discovering WDL documents
 
       --trusted
           Disable checking whether custom assertion executables have been blessed.
 
           **Warning:** unblessed user scripts may expose you to malicious executables.
+
+      --no-ignore
+          Ignore `.sprocketignore` files while discovering WDL documents
+
+      --show-assertion-stdio
+          Show STDOUT and STDERR of running custom assertions
 
       --color <COLOR>
           Controls output colorization
@@ -100,8 +103,8 @@ Options:
 
           [default: auto]
 
-      --show-assertion-stdio
-          Show STDOUT and STDERR of running custom assertions
+      --unlocked
+          Run tests without locking container images to digests
 
   -m, --report-mode <MODE>
           The report mode for any emitted diagnostics
@@ -109,9 +112,6 @@ Options:
           Possible values:
           - full:     Prints diagnostics as multiple lines
           - one-line: Prints diagnostics as one line
-
-      --unlocked
-          Run tests without locking container images to digests
 
   -c, --config <CONFIG>
           Path to the configuration file
