@@ -55,6 +55,7 @@ use runnable::task;
 use runnable::workflow;
 use tracing::debug;
 use tracing::trace;
+use tracing::warn;
 use wdl_analysis::AnalysisResult;
 use wdl_analysis::Analyzer;
 use wdl_analysis::Config as AnalysisConfig;
@@ -729,7 +730,9 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
         )
     })?;
 
-    build_search_index(&docs_dir)?;
+    if let Err(e) = build_search_index(&docs_dir) {
+        warn!("could not build site search index: `{e}`");
+    }
 
     Ok(())
 }
