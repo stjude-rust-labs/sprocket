@@ -20,10 +20,10 @@ Options:
       --aws-endpoint-url <URL>        The AWS endpoint URL; overrides configuration
       --google-hmac-access-key <KEY>  The Google Cloud Storage HMAC access key to use; overrides configuration [env: GOOGLE_HMAC_ACCESS_KEY=]
       --google-hmac-secret <SECRET>   The Google Cloud Storage HMAC secret to use; overrides configuration [env: GOOGLE_HMAC_SECRET]
-  -v, --verbose...                    Increase logging verbosity
       --no-call-cache                 Disables the use of the call cache for this run
-  -q, --quiet...                      Decrease logging verbosity
+  -v, --verbose...                    Increase logging verbosity
       --disable-retries               Disable retries for all task evaluations for this run
+  -q, --quiet...                      Decrease logging verbosity
       --no-ignore                     Ignore `.sprocketignore` files while discovering WDL documents
       --color <COLOR>                 Controls output colorization [default: auto] [possible values: auto, always, never]
   -m, --report-mode <MODE>            The report mode for any emitted diagnostics [possible values: full, one-line]

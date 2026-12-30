@@ -149,6 +149,9 @@ pub enum Commands {
     /// Runs unit tests for a WDL workspace.
     Test(test::Args),
 
+    /// Document a workspace.
+    Doc(doc::Args),
+
     /// Validate a set of inputs against a task or workflow.
     ///
     /// This ensures that every required input is supplied, every supplied input
@@ -168,8 +171,6 @@ pub enum Commands {
 #[derive(Subcommand, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum DevCommands {
-    /// Document a workspace.
-    Doc(doc::Args),
     /// Renders a WDL workflow as a diagram.
     ///
     /// Edges point from a statement to the statements that depend on it. A

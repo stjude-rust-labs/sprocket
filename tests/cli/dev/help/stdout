@@ -3,7 +3,6 @@ Developmental and experimental commands
 Usage: sprocket dev [OPTIONS] <COMMAND>
 
 Commands:
-  doc        Document a workspace
   flowchart  Renders a WDL workflow as a diagram
   lock       Generates a container image lock file
   module     Create and manage WDL modules

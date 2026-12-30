@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Fixed
+
+* It is no longer a hard error to not have Node.js and `pagefind` installed when building WDL
+  documentation. However, when these dependencies aren't met a warning is logged and the site's
+  search bar will be non-functional
+  ([#1581](https://github.com/stjude-rust-labs/sprocket/pull/1581)).
+
+### Removed
+
+* The `install_theme()`, `build_web_components()` and `build_stylesheet()` methods have all been
+  removed. Run these steps manually before invoking `sprocket` if you are changing the CSS or JS of
+  the `wdl-doc` crate. The corresponding commands to run from the `theme/` directory are
+  `npm install`, `npm run build`, and `npx @tailwindcss/cli -i src/main.css -o dist/style.css`
+  ([#1581](https://github.com/stjude-rust-labs/sprocket/pull/1581)).
+* Removed the ability to supply a custom theme from a `DocsTreeBuilder` (methods `custom_theme()`
+  and `maybe_custom_theme()`) ([#1581](https://github.com/stjude-rust-labs/sprocket/pull/1581)).
+
 ## 0.18.2 - 2026-12-09
 
 ### Changed

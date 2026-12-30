@@ -55,6 +55,7 @@ use runnable::task;
 use runnable::workflow;
 use tracing::debug;
 use tracing::trace;
+use tracing::warn;
 use wdl_analysis::AnalysisResult;
 use wdl_analysis::Analyzer;
 use wdl_analysis::Config as AnalysisConfig;
@@ -73,84 +74,9 @@ use crate::error::NpmError;
 use crate::error::ResultContextExt;
 use crate::workspace::WorkspaceMetadata;
 
-/// Install the theme dependencies using npm.
-pub fn install_theme(theme_dir: &Path) -> DocResult<()> {
-    let theme_dir = absolute(theme_dir)?;
-    if !theme_dir.exists() {
-        return Err(IoError::new(
-            ErrorKind::NotFound,
-            format!(
-                "theme directory does not exist at `{}`",
-                theme_dir.display()
-            ),
-        )
-        .into());
-    }
-    let mut command = Command::new(npm()?);
-    command.arg("install").current_dir(&theme_dir);
-    run_with_logging(&mut command)
-        .map_err(NpmError::Install)
-        .map_err(Into::<DocError>::into)
-        .with_context(|| {
-            format!(
-                "failed to run `npm install` in the theme directory: `{}`",
-                theme_dir.display()
-            )
-        })?;
-    Ok(())
-}
-
-/// Build the web components for the theme.
-pub fn build_web_components(theme_dir: &Path) -> DocResult<()> {
-    let theme_dir = absolute(theme_dir)?;
-    let mut command = Command::new(npm()?);
-    command.arg("run").arg("build").current_dir(&theme_dir);
-    run_with_logging(&mut command)
-        .map_err(NpmError::Build)
-        .map_err(Into::<DocError>::into)
-        .with_context(|| {
-            format!(
-                "failed to execute `npm run build` in the theme directory: `{}`",
-                theme_dir.display()
-            )
-        })?;
-    Ok(())
-}
-
 /// Get the path to the `npx` executable.
 fn npx() -> std::io::Result<PathBuf> {
     which::which("npx").map_err(|_| IoError::other("npx not found (is Node.js installed?)"))
-}
-
-/// Get the path to the `npm` executable.
-fn npm() -> std::io::Result<PathBuf> {
-    which::which("npm").map_err(|_| IoError::other("npm not found (is Node.js installed?)"))
-}
-
-/// Build a stylesheet for the documentation, using Tailwind CSS.
-pub fn build_stylesheet(theme_dir: &Path) -> DocResult<()> {
-    debug!("creating stylesheet");
-
-    let theme_dir = absolute(theme_dir)?;
-    let mut command = Command::new(npx()?);
-    command
-        .arg("@tailwindcss/cli")
-        .arg("-i")
-        .arg("src/main.css")
-        .arg("-o")
-        .arg("dist/style.css")
-        .current_dir(&theme_dir);
-    run_with_logging(&mut command).map_err(NpmError::Tailwind)?;
-    let css_path = theme_dir.join("dist/style.css");
-    if !css_path.exists() {
-        return Err(NpmError::Tailwind(IoError::new(
-            ErrorKind::NotFound,
-            format!("no output file found at `{}`", css_path.display()),
-        ))
-        .into());
-    }
-
-    Ok(())
 }
 
 /// Build the search index using [Pagefind](https://pagefind.app).
@@ -602,7 +528,6 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
     let mut docs_tree = DocsTreeBuilder::new(docs_dir.clone())
         .maybe_index_page(index_page)
         .init_light_mode(config.init_light_mode)
-        .maybe_custom_theme(config.custom_theme)?
         .maybe_logo(config.custom_logo)
         .maybe_alt_logo(config.alt_logo)
         .additional_html(config.additional_html)
@@ -805,7 +730,10 @@ pub async fn document_workspace(config: Config) -> DocResult<()> {
         )
     })?;
 
-    build_search_index(&docs_dir)?;
+    if let Err(e) = build_search_index(&docs_dir) {
+        warn!("could not build site search index: `{e}`");
+        warn!("the built site's search box will be non-functional");
+    }
 
     Ok(())
 }

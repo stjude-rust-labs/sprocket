@@ -104,8 +104,6 @@ pub struct Config {
     pub(crate) check: bool,
     /// Initialize pages in light mode instead of the default dark mode.
     pub(crate) init_light_mode: bool,
-    /// An optional custom theme directory.
-    pub(crate) custom_theme: Option<PathBuf>,
     /// An optional custom logo to embed in the left sidebar.
     pub(crate) custom_logo: Option<PathBuf>,
     /// External URLs related to the project.
@@ -133,7 +131,6 @@ impl Config {
             index_page: None,
             check: false,
             init_light_mode: false,
-            custom_theme: None,
             custom_logo: None,
             external_urls: ExternalUrls::default(),
             alt_logo: None,
@@ -157,12 +154,6 @@ impl Config {
     /// Overwrite the config's light mode default with the new value.
     pub fn init_light_mode(mut self, init_light_mode: bool) -> Self {
         self.init_light_mode = init_light_mode;
-        self
-    }
-
-    /// Overwrite the config's custom theme with the new value.
-    pub fn custom_theme(mut self, custom_theme: Option<PathBuf>) -> Self {
-        self.custom_theme = custom_theme;
         self
     }
 
