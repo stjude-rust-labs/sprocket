@@ -14,14 +14,11 @@ use wdl::ast::Severity;
 use wdl::diagnostics::DiagnosticCounts;
 use wdl::diagnostics::emit_diagnostics;
 use wdl::doc::Config as DocConfig;
-use wdl::doc::build_stylesheet;
-use wdl::doc::build_web_components;
 use wdl::doc::config::AdditionalHtml;
 use wdl::doc::config::ExternalUrls;
 use wdl::doc::config::Seo;
 use wdl::doc::document_workspace;
 use wdl::doc::error::DocErrorKind;
-use wdl::doc::install_theme;
 
 use crate::Config;
 use crate::analysis::Source;
@@ -41,7 +38,7 @@ pub struct Args {
     /// Path to the local WDL workspace to document.
     pub workspace: Option<Source>,
     /// Analyze the documents without producing an output.
-    #[arg(long, conflicts_with_all = ["output", "open", "overwrite", "theme", "install"])]
+    #[arg(long, conflicts_with_all = ["output", "open", "preserve_assets"])]
     pub check: bool,
     /// Path to a Markdown file to embed in the `<output>/index.html` file.
     #[arg(long, value_name = "MARKDOWN FILE")]
@@ -58,18 +55,20 @@ pub struct Args {
     #[arg(long, value_name = "SVG FILE")]
     pub alt_light_logo: Option<PathBuf>,
     /// Output directory for the generated documentation.
+    ///
     /// If not specified, the documentation will be generated in
     /// `<workspace>/docs`.
     #[arg(long, value_name = "DIR")]
     pub output: Option<PathBuf>,
-    /// Overwrite any existing documentation.
+    /// Do not clear the output directory of existing files.
     ///
-    /// If specified, any existing files in the output directory will be
-    /// deleted. Otherwise, the command will ignore existing files.
-    /// Regardless of this flag, the command will overwrite any existing
-    /// files which conflict with the generated documentation.
+    /// If specified, Sprocket will attempt to preserve any files already
+    /// present in the output  directory. Regardless of this flag, this command
+    /// will overwrtite any existing files which conflict with the generated
+    /// documentation. This flag can be used if you've copied custom assets into
+    /// the docs directory after a prior run of this command.
     #[arg(long)]
-    pub overwrite: bool,
+    pub preserve_assets: bool,
     /// Open the generated documentation in the default web browser.
     #[arg(long)]
     pub open: bool,
@@ -85,18 +84,6 @@ pub struct Args {
     /// each HTML page, immediately before the closing `<body>` tag.
     #[arg(long, value_name = "FILE")]
     pub html_body_close: Option<PathBuf>,
-    /// An optional path to a custom theme directory.
-    ///
-    /// This argument is meant to be used by developers of the `wdl` crates;
-    /// customizing the theme used for the generated documentation is currently
-    /// unsupported.
-    #[arg(long, value_name = "DIR")]
-    pub theme: Option<PathBuf>,
-    /// Install the theme if it is not already installed.
-    ///
-    /// `npm` and `npx` are expected to be available in the environment.
-    #[arg(long, requires = "theme")]
-    pub install: bool,
 }
 
 /// The default output directory for the generated documentation.
@@ -109,33 +96,6 @@ pub async fn doc(args: Args, config: Config, output: CommandOutput) -> CommandRe
     } else {
         return Err(anyhow!("`workspace` must be a local directory for the `doc` command").into());
     };
-    if args.install {
-        if let Some(theme_path) = &args.theme {
-            install_theme(theme_path).with_context(|| {
-                format!("failed to install theme from `{}`", theme_path.display())
-            })?;
-        } else {
-            return Err(anyhow!(
-                "the `--install` flag requires the `--theme` argument to be specified"
-            )
-            .into());
-        }
-    }
-
-    if let Some(theme) = &args.theme {
-        build_stylesheet(theme).with_context(|| {
-            format!(
-                "failed to build stylesheet for theme at `{}`",
-                theme.display()
-            )
-        })?;
-        build_web_components(theme).with_context(|| {
-            format!(
-                "failed to build web components for theme at `{}`",
-                theme.display()
-            )
-        })?;
-    }
 
     let head = args
         .html_head
@@ -165,7 +125,7 @@ pub async fn doc(args: Args, config: Config, output: CommandOutput) -> CommandRe
 
     let docs_dir = args.output.unwrap_or(workspace.join(DEFAULT_OUTPUT_DIR));
 
-    if args.overwrite && docs_dir.exists() {
+    if !args.preserve_assets && docs_dir.exists() {
         std::fs::remove_dir_all(&docs_dir).context("failed to delete docs directory")?;
     }
 
@@ -205,7 +165,6 @@ pub async fn doc(args: Args, config: Config, output: CommandOutput) -> CommandRe
     let doc_config = DocConfig::new(analysis_config, &workspace, &docs_dir)
         .index_page(index_page)
         .init_light_mode(light_mode)
-        .custom_theme(args.theme)
         .custom_logo(logo)
         .alt_logo(alt_light_logo)
         .external_urls(ExternalUrls {

@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashSet;
-use std::io::Error as IoError;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::path::absolute;
@@ -229,8 +227,6 @@ pub struct DocsTreeBuilder {
     root: PathBuf,
     /// The path to a Markdown file to embed in the `<root>/index.html` page.
     index_page: Option<PathBuf>,
-    /// An optional path to a custom theme to use for the docs.
-    custom_theme: Option<PathBuf>,
     /// The path to a custom dark theme logo to embed at the top of the left
     /// sidebar.
     ///
@@ -262,7 +258,6 @@ impl DocsTreeBuilder {
         Self {
             root,
             index_page: None,
-            custom_theme: None,
             logo: None,
             external_urls: ExternalUrls::default(),
             seo: Seo::default(),
@@ -282,31 +277,6 @@ impl DocsTreeBuilder {
     /// Set the index page for the docs.
     pub fn index_page(self, index_page: impl Into<PathBuf>) -> Self {
         self.maybe_index_page(Some(index_page))
-    }
-
-    /// Set the custom theme for the docs with an option.
-    pub fn maybe_custom_theme(mut self, theme: Option<impl AsRef<Path>>) -> DocResult<Self> {
-        self.custom_theme = if let Some(t) = theme {
-            Some(
-                absolute(t.as_ref())
-                    .map_err(Into::<DocError>::into)
-                    .with_context(|| {
-                        format!(
-                            "failed to resolve absolute path for custom theme: `{}`",
-                            t.as_ref().display()
-                        )
-                    })?
-                    .clean(),
-            )
-        } else {
-            None
-        };
-        Ok(self)
-    }
-
-    /// Set the custom theme for the docs.
-    pub fn custom_theme(self, theme: impl AsRef<Path>) -> DocResult<Self> {
-        self.maybe_custom_theme(Some(theme))
     }
 
     /// Set the custom logo for the left sidebar with an option.
@@ -398,13 +368,10 @@ impl DocsTreeBuilder {
     /// Write assets to the root docs directory.
     ///
     /// This will create an `assets` directory in the root and write all
-    /// necessary assets to it. It will also write the default `style.css` and
-    /// `index.js` files to the root unless a custom theme is
-    /// provided, in which case it will copy the `style.css` and `index.js`
-    /// files from the custom theme's `dist` directory.
+    /// necessary assets to it. It will also write the `style.css` and
+    /// `index.js` files to the root.
     fn write_assets(&self) -> DocResult<()> {
         let dir = &self.root;
-        let custom_theme = self.custom_theme.as_ref();
         let assets_dir = dir.join("assets");
         std::fs::create_dir_all(&assets_dir)
             .map_err(Into::<DocError>::into)
@@ -414,63 +381,25 @@ impl DocsTreeBuilder {
                     assets_dir.display()
                 )
             })?;
-
-        if let Some(custom_theme) = custom_theme {
-            if !custom_theme.exists() {
-                return Err(IoError::new(
-                    ErrorKind::NotFound,
-                    format!(
-                        "custom theme does not exist at `{}`",
-                        custom_theme.display()
-                    ),
-                )
-                .into());
-            }
-            std::fs::copy(
-                custom_theme.join("dist").join("style.css"),
-                dir.join("style.css"),
+        std::fs::write(
+            dir.join("style.css"),
+            include_str!("../theme/dist/style.css"),
+        )
+        .map_err(Into::<DocError>::into)
+        .with_context(|| {
+            format!(
+                "failed to write stylesheet to `{}`",
+                dir.join("style.css").display()
             )
+        })?;
+        std::fs::write(dir.join("index.js"), include_str!("../theme/dist/index.js"))
             .map_err(Into::<DocError>::into)
             .with_context(|| {
                 format!(
-                    "failed to copy stylesheet from `{}` to `{}`",
-                    custom_theme.join("dist").join("style.css").display(),
-                    dir.join("style.css").display()
-                )
-            })?;
-            std::fs::copy(
-                custom_theme.join("dist").join("index.js"),
-                dir.join("index.js"),
-            )
-            .map_err(Into::<DocError>::into)
-            .with_context(|| {
-                format!(
-                    "failed to copy web components from `{}` to `{}`",
-                    custom_theme.join("dist").join("index.js").display(),
+                    "failed to write web components to `{}`",
                     dir.join("index.js").display()
                 )
             })?;
-        } else {
-            std::fs::write(
-                dir.join("style.css"),
-                include_str!("../theme/dist/style.css"),
-            )
-            .map_err(Into::<DocError>::into)
-            .with_context(|| {
-                format!(
-                    "failed to write default stylesheet to `{}`",
-                    dir.join("style.css").display()
-                )
-            })?;
-            std::fs::write(dir.join("index.js"), include_str!("../theme/dist/index.js"))
-                .map_err(Into::<DocError>::into)
-                .with_context(|| {
-                    format!(
-                        "failed to write default web components to `{}`",
-                        dir.join("index.js").display()
-                    )
-                })?;
-        }
 
         for (file_name, bytes) in get_assets() {
             let path = assets_dir.join(file_name);
