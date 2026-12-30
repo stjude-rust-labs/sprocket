@@ -6,8 +6,7 @@ pub mod workflow;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use maud::Markup;
-use maud::PreEscaped;
+use maud::Html;
 use maud::html;
 use wdl_ast::AstToken;
 use wdl_ast::Documented;
@@ -95,12 +94,12 @@ pub(crate) trait Runnable: DefinitionMeta {
     }
 
     /// Render the version of the runnable as a badge.
-    fn render_version(&self) -> Markup {
+    fn render_version(&self) -> Html {
         self.version().render()
     }
 
     /// Render the "run with" component of the runnable.
-    fn render_run_with(&self, _assets: &Path) -> Markup {
+    fn render_run_with(&self, _assets: &Path) -> Html {
         if let Some(wdl_path) = self.wdl_path() {
             let raw_path = wdl_path.to_string_lossy();
             let unix_path = raw_path.replace('\\', "/");
@@ -164,7 +163,7 @@ pub(crate) trait Runnable: DefinitionMeta {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> Option<Markup> {
+    ) -> Option<Html> {
         let mut iter = self.required_inputs().peekable();
         iter.peek()?;
 
@@ -181,7 +180,7 @@ pub(crate) trait Runnable: DefinitionMeta {
                     div class="main__grid-header-cell" { "Type" }
                     div class="main__grid-header-cell" { "Description" }
                     div class="main__grid-header-separator" {}
-                    (PreEscaped(rows))
+                    (Html::from_already_escaped(rows))
                 }
             }
         })
@@ -196,7 +195,7 @@ pub(crate) trait Runnable: DefinitionMeta {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> Option<Markup> {
+    ) -> Option<Html> {
         let mut group_tables = self
             .input_groups()
             .into_iter()
@@ -223,7 +222,7 @@ pub(crate) trait Runnable: DefinitionMeta {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> Option<Markup> {
+    ) -> Option<Html> {
         let mut iter = self.other_inputs().peekable();
         iter.peek()?;
 
@@ -239,7 +238,7 @@ pub(crate) trait Runnable: DefinitionMeta {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> (Markup, PageSections) {
+    ) -> (Html, PageSections) {
         let mut inner_markup = Vec::new();
         let mut headers = PageSections::default();
         headers.push(Header::Header("Inputs".to_string(), "inputs".to_string()));
@@ -284,7 +283,7 @@ pub(crate) trait Runnable: DefinitionMeta {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> Option<Markup> {
+    ) -> Option<Html> {
         if self.outputs().is_empty() {
             return None;
         }

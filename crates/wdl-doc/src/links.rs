@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
-use maud::Markup;
+use maud::Html;
 use maud::html;
 use pathdiff::diff_paths;
 
@@ -110,7 +110,7 @@ impl PageLinkIndex {
     /// The whole type is wrapped in a single `<code>` element. Identifiers that
     /// match a uniquely generated page become relative anchors; every other run
     /// of text is rendered verbatim.
-    pub(crate) fn render_type(&self, ty: &str, page_dir: &Path) -> Markup {
+    pub(crate) fn render_type(&self, ty: &str, page_dir: &Path) -> Html {
         let tokens = tokenize(ty);
         html! {
             code {

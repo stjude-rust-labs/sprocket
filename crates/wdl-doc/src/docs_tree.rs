@@ -8,7 +8,8 @@ use std::path::absolute;
 use std::rc::Rc;
 
 use ammonia::Url;
-use maud::Markup;
+use maud::Html;
+use maud::ToHtml;
 use maud::html;
 use path_clean::PathClean;
 use pathdiff::diff_paths;
@@ -17,7 +18,6 @@ use serde::Serialize;
 use crate::AdditionalHtml;
 use crate::DocError;
 use crate::Markdown;
-use crate::Render;
 use crate::config::ExternalUrls;
 use crate::config::Seo;
 use crate::document::Document;
@@ -117,7 +117,7 @@ impl PageSections {
     }
 
     /// Render the page sections as HTML for the right sidebar.
-    pub fn render(&self) -> Markup {
+    pub fn render(&self) -> Html {
         html!(
             @for header in &self.headers {
                 @match header {
@@ -725,7 +725,7 @@ impl DocsTree {
     /// path.
     ///
     /// Destination is expected to be an absolute path.
-    fn sidebar_workflows_view(&self, destination: &Path) -> Markup {
+    fn sidebar_workflows_view(&self, destination: &Path) -> Html {
         let base = destination
             .parent()
             .expect("destination should have a parent");
@@ -782,7 +782,7 @@ impl DocsTree {
     // TODO: lots here can be improved
     // e.g. it could be broken into smaller functions, the JS could be
     // generated in a more structured way, etc.
-    fn render_left_sidebar<P: AsRef<Path>>(&self, path: P) -> Markup {
+    fn render_left_sidebar<P: AsRef<Path>>(&self, path: P) -> Html {
         let root = self.root();
         let path = path.as_ref();
         let rel_path = path
@@ -1106,8 +1106,8 @@ impl DocsTree {
     }
 
     /// Render a right sidebar component.
-    fn render_right_sidebar(&self, headers: PageSections, assets: &Path) -> Markup {
-        fn project_link(assets: &Path, url: &Url, icon_name: &str, label: &str) -> Markup {
+    fn render_right_sidebar(&self, headers: PageSections, assets: &Path) -> Html {
+        fn project_link(assets: &Path, url: &Url, icon_name: &str, label: &str) -> Html {
             html! {
                 a class="right-sidebar__project-link" target="_blank" rel="noopener noreferrer" href=(url) {
                     img src=(assets.join(format!("{icon_name}.svg")).to_string_lossy()) class="right-sidebar__project-link-icon block light:hidden" alt="";
@@ -1167,7 +1167,7 @@ impl DocsTree {
     /// Renders a page "breadcrumb" navigation component.
     ///
     /// Path is expected to be an absolute path.
-    fn render_breadcrumbs<P: AsRef<Path>>(&self, path: P) -> Markup {
+    fn render_breadcrumbs<P: AsRef<Path>>(&self, path: P) -> Html {
         let path = path.as_ref();
         let base = path.parent().expect("path should have a parent");
 
@@ -1273,7 +1273,7 @@ impl DocsTree {
                     {
                         (Markdown(std::fs::read_to_string(index_page).map_err(Into::<DocError>::into).with_context(|| {
                             format!("failed to read provided index page file: `{}`", index_page.display())
-                        })?).render())
+                        })?).to_html())
                     }
                 }
             } @else {
@@ -1325,7 +1325,7 @@ impl DocsTree {
 
     /// Renders the generated module overview shown at the top of the root
     /// index page when the documented workspace is a WDL module.
-    fn render_module_overview(&self, metadata: &WorkspaceMetadata) -> Markup {
+    fn render_module_overview(&self, metadata: &WorkspaceMetadata) -> Html {
         let root = metadata.root();
         // Modules to list as cards: the workspace's dependencies when the root
         // is itself a module, or simply every discovered module for a
@@ -1380,7 +1380,7 @@ impl DocsTree {
     }
 
     /// Render reusable sidebar control buttons
-    fn render_sidebar_control_buttons(&self, assets: &Path) -> Markup {
+    fn render_sidebar_control_buttons(&self, assets: &Path) -> Html {
         html! {
             button
                 type="button"
@@ -1413,7 +1413,7 @@ impl DocsTree {
     }
 
     /// Render the header nav.
-    fn render_header(&self, assets: &Path, path: &Path) -> Markup {
+    fn render_header(&self, assets: &Path, path: &Path) -> Html {
         let base = path.parent().expect("path should have a parent");
         html! {
             div
@@ -1493,13 +1493,13 @@ impl DocsTree {
     /// sidebar.
     fn render_layout(
         &self,
-        left_sidebar: Markup,
-        content: Markup,
-        right_sidebar: Markup,
-        breadcrumbs: Option<Markup>,
+        left_sidebar: Html,
+        content: Html,
+        right_sidebar: Html,
+        breadcrumbs: Option<Html>,
         assets: &Path,
         path: &Path,
-    ) -> Markup {
+    ) -> Html {
         html! {
             div class="layout__container layout__container--alt-layout" x-data="{
                 sidebarState: $persist(window.innerWidth < 768 ? 'hidden' : 'normal').using(sessionStorage),
@@ -1700,7 +1700,7 @@ fn sort_workflow_categories(categories: HashSet<String>) -> Vec<String> {
 /// Both the macOS (`⌘ K`) and other-platform (`Ctrl K`) variants are always
 /// rendered; the inapplicable variant is hidden at runtime by the theme
 /// JavaScript based on the visitor's platform.
-fn render_search_shortcut_hint() -> Markup {
+fn render_search_shortcut_hint() -> Html {
     html! {
         div id="search-shortcut-hint" x-show="$store.search.query === ''" aria-hidden="true" {
             span class="search-shortcut" data-shortcut="mac" {

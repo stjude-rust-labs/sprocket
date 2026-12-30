@@ -43,9 +43,9 @@ use docs_tree::HTMLPage;
 use docs_tree::PageType;
 use document::Document;
 use maud::DOCTYPE;
-use maud::Markup;
-use maud::PreEscaped;
-use maud::Render;
+use maud::Html;
+use maud::Output;
+use maud::ToHtml;
 use maud::html;
 use path_clean::PathClean;
 use pathdiff::diff_paths;
@@ -174,11 +174,11 @@ fn run_with_logging(command: &mut Command) -> std::io::Result<()> {
 /// HTML link to a CSS stylesheet at the given path.
 struct Css<'a>(&'a str);
 
-impl Render for Css<'_> {
-    fn render(&self) -> Markup {
-        html! {
+impl ToHtml for Css<'_> {
+    fn append_html_to(&self, output: &mut Output) {
+        output.push(html! {
             link rel="stylesheet" type="text/css" href=(self.0);
-        }
+        })
     }
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn header<P: AsRef<Path>>(
     init_light_mode: bool,
     seo: &Seo,
     canonical_url: Option<&str>,
-) -> Markup {
+) -> Html {
     let root = root.as_ref();
     // The browser/tab title is "<page> | <site title>" when a site title is
     // configured, and just the page name otherwise.
@@ -281,18 +281,18 @@ window.pagefind = import(pagefindPath)"#,
                     meta name="twitter:creator" content=(handle);
                 }
             }
-            script { (PreEscaped(theme_bootstrap)) }
+            script { (Html::from_already_escaped(theme_bootstrap)) }
             link rel="preconnect" href="https://fonts.googleapis.com";
             link rel="preconnect" href="https://fonts.gstatic.com" crossorigin;
             link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&display=swap" rel="stylesheet";
             script type="module" {
-                (PreEscaped(search_import))
+                (Html::from_already_escaped(search_import))
             }
 
             script defer src=(root.join("index.js").to_string_lossy()) {}
             (Css(&root.join("style.css").to_string_lossy()))
             @if let Some(s) = addl_html.head() {
-                (PreEscaped(s))
+                (Html::from_already_escaped(s.to_string()))
             }
         }
     }
@@ -302,13 +302,13 @@ window.pagefind = import(pagefindPath)"#,
 /// `body` tags,
 pub(crate) fn full_page<P: AsRef<Path>>(
     page_name: &str,
-    body: Markup,
+    body: Html,
     root: P,
     addl_html: &AdditionalHtml,
     init_light_mode: bool,
     seo: &Seo,
     canonical_url: Option<&str>,
-) -> Markup {
+) -> Html {
     html! {
         (DOCTYPE)
         html
@@ -322,11 +322,11 @@ pub(crate) fn full_page<P: AsRef<Path>>(
             (header(page_name, root, addl_html, init_light_mode, seo, canonical_url))
             body class="body--base" {
                 @if let Some(s) = addl_html.body_open() {
-                    (PreEscaped(s))
+                    (Html::from_already_escaped(s.to_string()))
                 }
                 (body)
                 @if let Some(s) = addl_html.body_close() {
-                    (PreEscaped(s))
+                    (Html::from_already_escaped(s.to_string()))
                 }
             }
         }
@@ -336,8 +336,8 @@ pub(crate) fn full_page<P: AsRef<Path>>(
 /// Renders a block of Markdown using `pulldown-cmark`.
 pub(crate) struct Markdown<T>(T);
 
-impl<T: AsRef<str>> Render for Markdown<T> {
-    fn render(&self) -> Markup {
+impl<T: AsRef<str>> ToHtml for Markdown<T> {
+    fn append_html_to(&self, output: &mut Output) {
         // Generate raw HTML
         let mut unsafe_html = String::new();
         let mut options = Options::empty();
@@ -370,7 +370,7 @@ impl<T: AsRef<str>> Render for Markdown<T> {
         } else {
             safe_html
         };
-        PreEscaped(safe_html)
+        output.push_already_escaped(&safe_html);
     }
 }
 
@@ -389,7 +389,7 @@ impl VersionBadge {
     }
 
     /// Render the version badge as HTML.
-    fn render(&self) -> Markup {
+    fn render(&self) -> Html {
         let latest = match &self.version {
             SupportedVersion::V1(v) => matches!(v, V1::Two),
             _ => unreachable!("only V1 is supported"),
@@ -398,7 +398,7 @@ impl VersionBadge {
         html! {
             div class="main__badge main__badge--wdl" {
                 span class="main__badge-wdl-icon" aria-hidden="true" {
-                    (PreEscaped(include_str!("../theme/assets/wdl.svg")))
+                    (Html::from_already_escaped_const(include_str!("../theme/assets/wdl.svg")))
                 }
                 span class="main__badge-text" {
                     "WDL Version"
@@ -777,7 +777,7 @@ mod tests {
     fn fenced_code_retains_language_class() {
         // The theme's manual highlighter keys off the `language-*` class that
         // `pulldown-cmark` emits, so sanitization must preserve it.
-        let rendered = Markdown("```json\n{\"a\": 1}\n```").render().into_string();
+        let rendered = Markdown("```json\n{\"a\": 1}\n```").to_html().into_string();
         assert!(
             rendered.contains("class=\"language-json\""),
             "expected the fenced code block to keep its language class, got: {rendered}"
@@ -792,7 +792,7 @@ mod tests {
                 <script>alert('unsafe')</script>
             </div>"#,
         )
-        .render()
+        .to_html()
         .into_string();
 
         assert!(rendered.contains("class=\"wdl-tests-dark\""));

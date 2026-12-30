@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use maud::Markup;
+use maud::Html;
 use wdl_ast::SupportedVersion;
 use wdl_ast::v1::MetadataValue;
 use wdl_ast::v1::WorkflowDefinition;
@@ -104,7 +104,7 @@ impl Workflow {
     ///
     /// If the `name` meta entry exists and is a String, it will be used instead
     /// of the `name` struct member.
-    pub fn render_name(&self) -> Markup {
+    pub fn render_name(&self) -> Html {
         if let Some(name) = self.name_override() {
             html! { (name) }
         } else {
@@ -117,7 +117,7 @@ impl Workflow {
     /// This will render all metadata key-value pairs except for `description`,
     /// `name`, `category`, `allowNestedInputs`/`allow_nested_inputs`,
     /// and `outputs`.
-    pub fn render_meta(&self, _assets: &Path) -> Option<Markup> {
+    pub fn render_meta(&self, _assets: &Path) -> Option<Html> {
         self.meta().render_remaining(&[
             DESCRIPTION_KEY,
             NAME_KEY,
@@ -133,7 +133,7 @@ impl Workflow {
     ///
     /// If the value is `true`, it renders an "allowed badge", in all other
     /// cases it renders a "disabled badge".
-    pub fn render_allow_nested_inputs(&self) -> Markup {
+    pub fn render_allow_nested_inputs(&self) -> Html {
         if let Some(MetaMapValueSource::MetaValue(MetadataValue::Boolean(b))) = self
             .meta
             .get("allowNestedInputs")
@@ -143,7 +143,7 @@ impl Workflow {
             return html! {
                 div class="main__badge main__badge--success" {
                     span class="main__badge-status-icon" aria-hidden="true" {
-                        (maud::PreEscaped(include_str!("../../theme/assets/check.svg")))
+                        (Html::from_already_escaped_const(include_str!("../../theme/assets/check.svg")))
                     }
                     span class="main__badge-text" {
                         "Nested Inputs Allowed"
@@ -154,7 +154,7 @@ impl Workflow {
         html! {
             div class="main__badge main__badge--error" {
                 span class="main__badge-status-icon" aria-hidden="true" {
-                    (maud::PreEscaped(include_str!("../../theme/assets/x.svg")))
+                    (Html::from_already_escaped_const(include_str!("../../theme/assets/x.svg")))
                 }
                 span class="main__badge-text" {
                     "Nested Inputs Not Allowed"
@@ -165,7 +165,7 @@ impl Workflow {
 
     /// Render the `category` meta entry as a badge, if it exists and is a
     /// String.
-    pub fn render_category(&self) -> Option<Markup> {
+    pub fn render_category(&self) -> Option<Html> {
         self.category().map(|category| {
             html! {
                 div class="main__badge" {
@@ -188,7 +188,7 @@ impl Workflow {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> (Markup, PageSections) {
+    ) -> (Html, PageSections) {
         let mut headers = PageSections::default();
 
         let (input_markup, inner_headers) = self.render_inputs(assets, links, page_dir);
