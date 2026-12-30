@@ -48,7 +48,7 @@ use crate::slow::warn_if_slow;
 /// call cache entries change.
 ///
 /// Bumping the version causes a change to cache key derivation.
-const CURRENT_CACHE_VERSION: u32 = 1;
+const CURRENT_CACHE_VERSION: u32 = 2;
 
 /// The name of the global cache lock file.
 const CACHE_LOCK_FILE_NAME: &str = ".lock";
@@ -249,6 +249,9 @@ pub struct CallCacheEntry {
     ///
     /// `None` for tasks that did not run in a container.
     source: Option<ImageSource>,
+    /// The ordered container image candidates after applying image overrides.
+    /// Empty for backends that do not use containers.
+    containers: Vec<ImageSource>,
     /// The configured default container at the time the entry was written.
     ///
     /// Only populated (and only compared) when the task declares no `container`
@@ -290,6 +293,15 @@ pub struct Key {
     key: ArrayString<64>,
     /// The digest of the command's evaluated task.
     command: ArrayString<64>,
+    /// The container image sources resolved for the task.
+    ///
+    /// See [`CallCacheEntry::containers`].
+    containers: Vec<ImageSource>,
+    /// The key of the `container` (or `docker`) requirement that supplied the
+    /// task's container.
+    ///
+    /// See [`KeyRequest::container_requirement_key`].
+    container_requirement_key: Option<&'static str>,
     /// The configured default container for the task.
     ///
     /// Only populated (and only compared) when the task declares no `container`
@@ -383,6 +395,14 @@ impl Key {
             bail!("the default container for the task was modified");
         }
 
+        if self.containers != entry.containers
+            && self
+                .container_requirement_key
+                .is_none_or(|key| !exclusions.requirements.contains(key))
+        {
+            bail!("the container used by the task was modified");
+        }
+
         if self.shell != entry.shell {
             bail!("the shell used by the task was modified");
         }
@@ -428,6 +448,19 @@ pub struct KeyRequest<'a> {
     ///
     /// This field contributes to the digests stored in a cache entry.
     pub command: &'a str,
+    /// The container image sources resolved for the task.
+    ///
+    /// A change to the resolved containers invalidates a cache entry.
+    pub containers: &'a [ImageSource],
+    /// The key of the `container` (or `docker`) requirement that supplied the
+    /// task's container.
+    ///
+    /// A change to the resolved containers is ignored when this key is excluded
+    /// from cache checking.
+    ///
+    /// This should be `None` if the task has no `container` (or `docker`)
+    /// requirement.
+    pub container_requirement_key: Option<&'static str>,
     /// The configured default container for the task.
     ///
     /// This field is only meaningful when the task has no `container` (or
@@ -571,6 +604,8 @@ impl CallCache {
         Ok(Key {
             key,
             command: command_digest,
+            containers: request.containers.to_vec(),
+            container_requirement_key: request.container_requirement_key,
             default_container: request.default_container.map(Into::into),
             shell: request.shell.into(),
             requirements: requirement_digests,
@@ -664,6 +699,7 @@ impl CallCache {
         let entry = CallCacheEntry {
             command: key.command,
             source: result.image.clone(),
+            containers: key.containers,
             default_container: key.default_container,
             shell: key.shell,
             requirements: key.requirements,
@@ -896,6 +932,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -951,6 +989,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "cat /mnt/task/inputs/0/input",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1042,6 +1082,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "cat /mnt/task/inputs/0/input",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1119,6 +1161,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[ImageSource::Docker("ubuntu:latest".into())],
+            container_requirement_key: None,
             default_container: Some("ubuntu:latest"),
             shell: "bash",
             requirements: &requirements,
@@ -1135,6 +1179,7 @@ mod tests {
             .inner
             .key(
                 &KeyRequest {
+                    containers: &[ImageSource::Docker("ubuntu:cthulhu".into())],
                     default_container: Some("ubuntu:cthulhu"),
                     ..request
                 },
@@ -1169,6 +1214,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: Some("ubuntu:latest"),
             shell: "bash",
             requirements: &requirements,
@@ -1222,6 +1269,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1272,6 +1321,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1328,6 +1379,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1384,6 +1437,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1434,6 +1489,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1490,6 +1547,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1547,6 +1606,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1605,6 +1666,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1663,6 +1726,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1710,6 +1775,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1756,6 +1823,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1802,6 +1871,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1848,6 +1919,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1894,6 +1967,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1942,6 +2017,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -1999,6 +2076,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -2068,6 +2147,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn modified_container() {
+        for (case, container_requirement_key, excluded, expected_hit) in [
+            ("container changed", Some("container"), "cpu", false),
+            ("container excluded", Some("container"), "container", true),
+            ("docker excluded", Some("docker"), "docker", true),
+            ("other alias excluded", Some("container"), "docker", false),
+            ("default container", None, "container", false),
+        ] {
+            let cache = TestCache::new_with_exclusions(CallCacheExclusions {
+                requirements: HashSet::from_iter([excluded.to_string()]),
+                ..Default::default()
+            })
+            .await;
+
+            let document_uri =
+                Url::from_file_path(cache.root_dir.path().join("source.wdl")).unwrap();
+            let inputs = Default::default();
+            let requirements = Default::default();
+            let hints = Default::default();
+
+            let request = KeyRequest {
+                document_uri: &document_uri,
+                backend: "backend",
+                task_name: "test",
+                inputs: &inputs,
+                command: "echo hello world!",
+                containers: &[ImageSource::Docker("ubuntu:latest".into())],
+                container_requirement_key,
+                default_container: None,
+                shell: "bash",
+                requirements: &requirements,
+                hints: &hints,
+                guest_inputs_dir: Some("/mnt/task/inputs/"),
+                backend_inputs: &[],
+            };
+
+            let token = Default::default();
+            let digests = digests(Default::default()).await;
+            cache.populate(&request, &digests, &token).await;
+
+            let key = cache
+                .inner
+                .key(
+                    &KeyRequest {
+                        containers: &[
+                            ImageSource::Docker("ubuntu:latest@sha256:1234".into()),
+                            ImageSource::Docker("ubuntu:latest".into()),
+                        ],
+                        ..request
+                    },
+                    &digests,
+                    &token,
+                )
+                .await
+                .unwrap();
+            let result = cache.inner.get(&key, &digests, &token).await;
+            if expected_hit {
+                assert!(
+                    result.as_ref().is_ok_and(|entry| entry.is_some()),
+                    "{case}: expected the resolved container to be ignored"
+                );
+            } else {
+                assert_eq!(
+                    result.as_ref().unwrap_err().to_string(),
+                    "the container used by the task was modified",
+                    "{case}: expected the resolved container to be compared"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn excluded_hint_modified() {
         // Exclude the `localization_optional` hint
         let cache = TestCache::new_with_exclusions(CallCacheExclusions {
@@ -2090,6 +2241,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -2191,6 +2344,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "cat /mnt/task/inputs/0/input",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -2287,6 +2442,8 @@ mod tests {
             task_name: "test",
             inputs: &inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: &requirements,
@@ -2332,6 +2489,8 @@ mod tests {
             task_name: "test",
             inputs,
             command: "echo hello world!",
+            containers: &[],
+            container_requirement_key: None,
             default_container: None,
             shell: "bash",
             requirements: object,

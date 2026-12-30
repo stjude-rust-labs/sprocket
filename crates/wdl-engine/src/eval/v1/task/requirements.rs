@@ -30,6 +30,7 @@ use crate::ImageSource;
 use crate::ONE_GIBIBYTE;
 use crate::Object;
 use crate::TaskInputs;
+use crate::Value;
 use crate::config::Config;
 use crate::units::StorageUnit;
 use crate::v1::DEFAULT_DISK_MOUNT_POINT;
@@ -46,14 +47,16 @@ use crate::v1::validators::invalid_numeric_value_message;
 /// acceptable.
 const WILDCARD_CONTAINER: &str = "*";
 
-/// Returns whether the task has an explicit `container` (or `docker` alias)
-/// requirement set in either inputs or requirements.
-pub(crate) fn has_container_requirement(inputs: &TaskInputs, requirements: &Object) -> bool {
+/// Gets the effective container requirement and its key, including task input
+/// overrides and the `docker` alias.
+pub(crate) fn container_requirement<'a>(
+    inputs: &'a TaskInputs,
+    requirements: &'a Object,
+) -> Option<(&'static str, &'a Value)> {
     find_key_value(
         &[TASK_REQUIREMENT_CONTAINER, TASK_REQUIREMENT_CONTAINER_ALIAS],
         |key| inputs.requirement(key).or_else(|| requirements.get(key)),
     )
-    .is_some()
 }
 
 /// Resolves an image source string against the provided override map and
@@ -98,12 +101,7 @@ pub(crate) fn container(
     overrides: &ContainerImageOverrides,
     default: &str,
 ) -> Result<Vec<ImageSource>> {
-    let entry = find_key_value(
-        &[TASK_REQUIREMENT_CONTAINER, TASK_REQUIREMENT_CONTAINER_ALIAS],
-        |key| inputs.requirement(key).or_else(|| requirements.get(key)),
-    );
-
-    let Some((_, value)) = entry else {
+    let Some((_, value)) = container_requirement(inputs, requirements) else {
         let default = resolve_image_source(default, overrides, default)?;
         return Ok(vec![default]);
     };
@@ -801,6 +799,63 @@ mod tests {
             max_retries(&inputs, &requirements, &Default::default()).unwrap(),
             1234
         );
+    }
+
+    #[test]
+    fn container_requirement_key_follows_container_precedence() {
+        let mut both: IndexMap<String, Value> = Default::default();
+        both.insert(
+            "container".to_string(),
+            PrimitiveValue::new_string("ubuntu:latest").into(),
+        );
+        both.insert(
+            "docker".to_string(),
+            PrimitiveValue::new_string("alpine:3.18").into(),
+        );
+        let both = Object::new(both);
+        let docker = object_with_value("docker", PrimitiveValue::new_string("alpine:3.18").into());
+        let only_container = object_with_value(
+            "container",
+            PrimitiveValue::new_string("ubuntu:latest").into(),
+        );
+
+        let key_container = Some("container");
+        let key_docker = Some("docker");
+
+        for (requirements, input, expected, image) in [
+            (&only_container, None, key_container, "ubuntu:latest"),
+            (&docker, None, key_docker, "alpine:3.18"),
+            (&both, None, key_container, "ubuntu:latest"),
+            (&only_container, key_docker, key_container, "ubuntu:latest"),
+            (&both, key_docker, key_container, "ubuntu:latest"),
+            (&Object::empty(), key_container, key_container, "debian:12"),
+            (&Object::empty(), key_docker, key_docker, "debian:12"),
+            (&only_container, key_container, key_container, "debian:12"),
+            (&docker, key_container, key_container, "debian:12"),
+            (&docker, key_docker, key_docker, "debian:12"),
+            (&both, key_container, key_container, "debian:12"),
+            (&Object::empty(), None, None, DEFAULT_TASK_CONTAINER),
+        ] {
+            let mut inputs = TaskInputs::default();
+            if let Some(key) = input {
+                inputs.override_requirement(key, PrimitiveValue::new_string("debian:12"));
+            }
+
+            let key = container_requirement(&inputs, requirements).map(|(key, _)| key);
+            assert_eq!(key, expected, "input {input:?}, expected image {image}");
+
+            assert_eq!(
+                container(
+                    &inputs,
+                    requirements,
+                    &Default::default(),
+                    DEFAULT_TASK_CONTAINER
+                )
+                .unwrap()[0]
+                    .to_string(),
+                image
+            );
+        }
     }
 
     #[test]

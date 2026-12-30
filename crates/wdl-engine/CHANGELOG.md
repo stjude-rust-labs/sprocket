@@ -41,6 +41,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `select_first([opt])` when `opt` is unset, evaluates to `None` instead, and every other runtime
   error is reported rather than rendered as the empty string
   ([#1534](https://github.com/stjude-rust-labs/sprocket/pull/1534)).
+* Fixed the call cache reusing a task's result when the container image resolved for the task, such
+  as through a container image override, has changed; the container image sources resolved by the
+  backend are now compared when a cache entry is checked.
 
 ## 0.22.0 - 2026-12-09
 

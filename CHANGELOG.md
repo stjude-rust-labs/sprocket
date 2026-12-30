@@ -46,6 +46,9 @@ Rust library do not; executable compatibility is defined by the
   `select_first([opt])` when `opt` is unset, evaluates to `None` instead, and every other error,
   such as an out-of-range array index, is reported rather than rendered as the empty string
   ([#1534](https://github.com/stjude-rust-labs/sprocket/pull/1534)).
+* The call cache no longer reuses a task's result when the container image resolved for the task has
+  changed, such as when a `sprocket.lock` is added or updated to resolve the image to a digest; the
+  task is run again in the resolved image.
 
 ## 0.35.0 - 2026-12-09
 

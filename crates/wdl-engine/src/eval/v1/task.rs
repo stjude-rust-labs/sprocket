@@ -2059,18 +2059,20 @@ impl Evaluator {
                     // digest, so including the default here would be redundant;
                     // when it doesn't, a change to the configured default must
                     // invalidate the cache entry.
-                    let default_container =
-                        if requirements::has_container_requirement(&inputs, &requirements) {
-                            None
-                        } else {
-                            Some(self.engine().config().task.container.as_str())
-                        };
+                    let container_requirement_key =
+                        requirements::container_requirement(&inputs, &requirements)
+                            .map(|(key, _)| key);
+                    let default_container = container_requirement_key
+                        .is_none()
+                        .then_some(self.engine().config().task.container.as_str());
                     let request = KeyRequest {
                         document_uri: &state.document.uri(),
                         backend: self.engine().backend().name(),
                         task_name: task.name(),
                         inputs: &state.inputs,
                         command: &command,
+                        containers: &constraints.sources,
+                        container_requirement_key,
                         default_container,
                         shell: &self.engine().config().task.shell,
                         requirements: &requirements,
@@ -2726,6 +2728,8 @@ mod tests {
     use crate::EvaluationPath;
     use crate::EvaluationResult;
     use crate::Events;
+    use crate::ImageDigests;
+    use crate::ImageSource;
     use crate::Object;
     #[cfg(unix)]
     use crate::Outputs;
@@ -2884,6 +2888,23 @@ mod tests {
         root_dir: &Path,
         source: &str,
     ) -> (EvaluationResult<EvaluatedTask>, Vec<EngineEvent>) {
+        try_evaluate_task_with_engine_and_overrides(
+            engine,
+            root_dir,
+            source,
+            ContainerImageOverrides::default(),
+        )
+        .await
+    }
+
+    /// Evaluates a simple task that may fail evaluation with the given engine
+    /// and container image overrides and collects its events.
+    async fn try_evaluate_task_with_engine_and_overrides(
+        engine: Engine,
+        root_dir: &Path,
+        source: &str,
+        image_overrides: ContainerImageOverrides,
+    ) -> (EvaluationResult<EvaluatedTask>, Vec<EngineEvent>) {
         fs::write(root_dir.join("source.wdl"), source).expect("failed to write WDL source file");
 
         // Analyze the source file
@@ -2903,11 +2924,8 @@ mod tests {
         let document = results.first().expect("should have result").document();
         let events = Events::default().with_engine(100);
         let mut receiver = events.subscribe_engine().unwrap();
-        let evaluator = engine.create_v1_evaluator(
-            events,
-            CancellationContext::default(),
-            ContainerImageOverrides::default(),
-        );
+        let evaluator =
+            engine.create_v1_evaluator(events, CancellationContext::default(), image_overrides);
         let runs_dir = root_dir.join("runs");
         let evaluated = evaluator
             .evaluate_task(
@@ -4660,6 +4678,156 @@ task test {
             logs_contain("task execution was skipped"),
             "expected second attempt to skip execution"
         );
+    }
+
+    /// Tests that a cached result is not reused when the container image
+    /// resolved for the task, such as by a lockfile, has changed.
+    #[tokio::test]
+    async fn cache_with_resolved_container() {
+        struct ContainerBackend;
+
+        impl TaskExecutionBackend for ContainerBackend {
+            fn name(&self) -> &'static str {
+                "test-container"
+            }
+
+            fn constraints(
+                &self,
+                inputs: &TaskInputs,
+                requirements: &Object,
+                image_overrides: &ContainerImageOverrides,
+                _hints: &Object,
+            ) -> Result<TaskExecutionConstraints> {
+                let sources = super::requirements::container(
+                    inputs,
+                    requirements,
+                    image_overrides,
+                    "ubuntu:latest",
+                )?;
+                Ok(TaskExecutionConstraints {
+                    sources,
+                    cpu: 1.0,
+                    memory: 1024 * 1024,
+                    gpu: Vec::new(),
+                    fpga: Vec::new(),
+                    disks: Default::default(),
+                })
+            }
+
+            fn execute<'a>(
+                &'a self,
+                request: &'a ExecuteTaskRequest<'a>,
+            ) -> BoxFuture<'a, Result<Option<TaskExecutionResult>>> {
+                async move {
+                    let image = request.constraints.sources[0].clone();
+                    let work_dir = request.work_dir();
+                    let stdout = request.stdout_path();
+                    let stderr = request.stderr_path();
+                    fs::create_dir_all(&work_dir)?;
+                    fs::write(&stdout, image.to_string())?;
+                    fs::write(&stderr, "")?;
+
+                    Ok(Some(TaskExecutionResult {
+                        execution_name_override: None,
+                        image: Some(image),
+                        exit_code: 0,
+                        work_dir: EvaluationPath::from_local_path(work_dir),
+                        stdout: PrimitiveValue::new_file(
+                            stdout
+                                .into_os_string()
+                                .into_string()
+                                .expect("path should be UTF-8"),
+                        )
+                        .into(),
+                        stderr: PrimitiveValue::new_file(
+                            stderr
+                                .into_os_string()
+                                .into_string()
+                                .expect("path should be UTF-8"),
+                        )
+                        .into(),
+                        preemptions: 0,
+                    }))
+                }
+                .boxed()
+            }
+        }
+
+        const SOURCE: &str = r#"
+version 1.2
+
+task test {
+    command <<<true>>>
+
+    output {
+        String container = read_string(stdout())
+    }
+
+    requirements {
+        container: "ubuntu:latest"
+    }
+}
+"#;
+
+        /// Evaluates the task and returns whether the result was cached along
+        /// with the container the task ran in.
+        async fn evaluate(
+            engine: &Engine,
+            root_dir: &Path,
+            source: &str,
+            image_overrides: ContainerImageOverrides,
+        ) -> (bool, String) {
+            let (evaluated, _) = try_evaluate_task_with_engine_and_overrides(
+                engine.clone(),
+                root_dir,
+                source,
+                image_overrides,
+            )
+            .await;
+            let evaluated = evaluated.unwrap();
+            let cached = evaluated.cached();
+            let outputs = evaluated.into_outputs().unwrap();
+            let container = outputs
+                .get("container")
+                .unwrap()
+                .as_string()
+                .unwrap()
+                .to_string();
+            (cached, container)
+        }
+
+        let root_dir = tempdir().expect("failed to create temporary directory");
+        let mut config = Config::local();
+        config.task.cache = CallCachingMode::On;
+        config.task.cache_dir = root_dir.path().join("cache");
+        let engine =
+            Engine::new_with_backend(config, NotImplementedHttpClient, Box::new(ContainerBackend))
+                .await
+                .unwrap();
+
+        let locked = |image: &str| -> ContainerImageOverrides {
+            [(
+                "ubuntu:latest".parse::<ImageSource>().unwrap(),
+                ImageDigests::OciManifest(image.parse().unwrap()),
+            )]
+            .into_iter()
+            .collect()
+        };
+
+        let first = "ubuntu:latest@sha256:1234";
+        let second = "ubuntu:latest@sha256:5678";
+        for (overrides, cached, expected) in [
+            (locked(first), false, first),
+            (locked(second), false, second),
+            (locked(second), true, second),
+            (ContainerImageOverrides::default(), false, "ubuntu:latest"),
+            (locked(first), false, first),
+        ] {
+            assert_eq!(
+                evaluate(&engine, root_dir.path(), SOURCE, overrides).await,
+                (cached, expected.to_string())
+            );
+        }
     }
 
     #[tokio::test]
