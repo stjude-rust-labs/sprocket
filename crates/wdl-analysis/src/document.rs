@@ -334,8 +334,11 @@ pub struct Namespace {
     source: Arc<Url>,
     /// The namespace's document.
     document: Document,
-    /// Whether or not the namespace is used (i.e. referenced) in the document.
+    /// Whether or not the namespace is used in the document.
     used: bool,
+    /// Whether or not the namespace is explicitly referenced in the
+    /// document (e.g. via a `call` statement).
+    explicitly_referenced: bool,
     /// Structs imported from this namespace, keyed by their local name.
     ///
     /// NOTE: While this is separated from the [`Document`], imported
@@ -365,6 +368,23 @@ impl Namespace {
     /// Gets the imported document.
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// Whether the namespace is used in the document.
+    ///
+    /// NOTE: This is true for both implicit (referencing UDTs) and explicit
+    /// (e.g., `call ns.some_callable`) references. See
+    /// [`Namespace::explicitly_referenced()`] for purely explicit references.
+    pub fn used(&self) -> bool {
+        self.used
+    }
+
+    /// Whether the namespace itself is explicitly referenced in the document
+    /// (e.g., `call ns.some_callable`).
+    ///
+    /// See also: [`Namespace::used()`].
+    pub fn explicitly_referenced(&self) -> bool {
+        self.explicitly_referenced
     }
 }
 

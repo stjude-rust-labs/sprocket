@@ -118,6 +118,7 @@ Available rules:
   - ShellSplitting
   - StructOverMap
   - UnknownRuntimeKeys
+  - UnnecessaryAliasClause
   - UnnecessaryFunctionCall
   - UnusedCall
   - UnusedDeclaration

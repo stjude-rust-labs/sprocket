@@ -590,6 +590,7 @@ impl CachedItemRefMut<'_> {
                         source: _,
                         document: _,
                         used: _,
+                        explicitly_referenced: _,
                         imported_structs,
                         imported_enums,
                     } = n;

@@ -396,6 +396,10 @@
             },
             "StructOverMap": {
               "severity": "note"
+            },
+            "UnnecessaryAliasClause": {
+              "severity": "warning",
+              "check_used_namespaces": false
             }
           }
         }
@@ -802,6 +806,14 @@
           "$ref": "#/$defs/StructOverMapConfig",
           "default": {
             "severity": "note"
+          }
+        },
+        "UnnecessaryAliasClause": {
+          "description": "The `UnnecessaryAliasClause` rule.",
+          "$ref": "#/$defs/UnnecessaryAliasClauseConfig",
+          "default": {
+            "severity": "warning",
+            "check_used_namespaces": false
           }
         }
       },
@@ -1619,6 +1631,23 @@
           "description": "The severity of the rule's diagnostics: `off`, `note` or `warning`.",
           "$ref": "#/$defs/RuleSeverity",
           "default": "note"
+        }
+      },
+      "additionalProperties": false
+    },
+    "UnnecessaryAliasClauseConfig": {
+      "description": "Configuration for the `UnnecessaryAliasClause` lint rule.",
+      "type": "object",
+      "properties": {
+        "severity": {
+          "description": "The severity of the rule's diagnostics: `off`, `note` or `warning`.",
+          "$ref": "#/$defs/RuleSeverity",
+          "default": "warning"
+        },
+        "check_used_namespaces": {
+          "description": "Whether to also flag imports whose namespaces are used in the document.\n\nImports with `alias` statements still create a namespace (e.g., `foo`\nin `import \"foo.wdl\" alias Foo as FooAlias`). By default, any usage of\nthe `foo` namespace will suppress the diagnostic. This can be used to\nunconditionally flag `alias` clauses.\n\n##### Example\n\n```toml\n[check.rules.UnnecessaryAliasClause]\ncheck_used_namespaces = true\n```",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false

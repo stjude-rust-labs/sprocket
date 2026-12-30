@@ -58,7 +58,7 @@ const BAD_FORMATTING_EXPECTED: &[&str] = &[
 ];
 
 /// Examples that need a dummy file to import.
-const NEEDS_IMPORT: &[&str] = &["UnusedImport"];
+const NEEDS_IMPORT: &[&str] = &["UnusedImport", "UnnecessaryAliasClause"];
 
 /// The name of the dummy import file.
 const IMPORT_DOC_NAME: &str = "foo.wdl";

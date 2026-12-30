@@ -11,3 +11,4 @@ Rules with the tag `Clarity`:
   - NamingConvention
   - RedundantContainerArray
   - StructOverMap
+  - UnnecessaryAliasClause

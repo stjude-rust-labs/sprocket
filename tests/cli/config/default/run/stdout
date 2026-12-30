@@ -194,6 +194,10 @@ severity = "note"
 [check.rules.StructOverMap]
 severity = "note"
 
+[check.rules.UnnecessaryAliasClause]
+severity = "warning"
+check_used_namespaces = false
+
 [analyzer]
 lint = false
 

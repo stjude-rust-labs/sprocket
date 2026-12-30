@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+* New lint rule `UnnecessaryAliasClause` to detect usage of import `alias` clauses (e.g.,
+  `import "foo.wdl" alias X as Y`), encouraging the use of WDL 1.4 selective imports
+  (`import { X as Y } from "foo.wdl"`)
+  ([#1569](https://github.com/stjude-rust-labs/sprocket/pull/1569)).
+
 ### Changed
 
 * `BashSetSyntax` now highlights only the `command` keyword when a `command` section is missing a
