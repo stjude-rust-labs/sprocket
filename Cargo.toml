@@ -132,6 +132,7 @@ tokio-retry2 = "0.9.1"
 tokio-util = "0.7.18"
 toml = "1.1.2"
 toml-spanner = { version = "1.0.2", features = ["derive", "to-toml"] }
+toml_edit = "0.25.21"
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.0", features = ["cors", "trace"] }
 tracing = "0.1.44"
@@ -246,6 +247,7 @@ tokio.workspace = true
 tokio-retry2.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 toml-spanner.workspace = true
+toml_edit.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true

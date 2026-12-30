@@ -24,6 +24,8 @@ Rust library do not; executable compatibility is defined by the
 
 * The `UnusedImport` rule now flags empty member lists (e.g., `import {} from "foo.wdl"`)
   ([#1504](https://github.com/stjude-rust-labs/sprocket/pull/1504)).
+* `config default` now prints descriptions as comments above each configuration setting
+  ([#1516](https://github.com/stjude-rust-labs/sprocket/pull/1516)).
 
 ### Fixed
 
