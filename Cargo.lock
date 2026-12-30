@@ -5270,7 +5270,7 @@ dependencies = [
 
 [[package]]
 name = "sprocket"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5350,7 +5350,7 @@ dependencies = [
 
 [[package]]
 name = "sprocket-py"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "pyo3",
  "wdl-ast",
@@ -5370,7 +5370,7 @@ dependencies = [
 
 [[package]]
 name = "sprocket-test-types"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "indexmap 2.15.0",
@@ -6826,7 +6826,7 @@ dependencies = [
 
 [[package]]
 name = "wdl"
-version = "0.23.12"
+version = "0.23.13"
 dependencies = [
  "anyhow",
  "clap",
@@ -6844,7 +6844,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-analysis"
-version = "0.29.0"
+version = "0.29.1"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -6890,7 +6890,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-ast"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "approx",
  "macropol",
@@ -6906,7 +6906,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-diagnostics"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "clap",
@@ -6919,7 +6919,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-doc"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -6947,7 +6947,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-engine"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "anyhow",
  "approx",
@@ -7005,7 +7005,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-format"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "codespan-reporting",
@@ -7021,7 +7021,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-grammar"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "anyhow",
  "codespan-reporting",
@@ -7036,7 +7036,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-lint"
-version = "0.30.2"
+version = "0.30.3"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -7070,7 +7070,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-lsp"
-version = "0.25.3"
+version = "0.25.4"
 dependencies = [
  "anyhow",
  "async-lsp",
@@ -7101,7 +7101,7 @@ dependencies = [
 
 [[package]]
 name = "wdl-modules"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
