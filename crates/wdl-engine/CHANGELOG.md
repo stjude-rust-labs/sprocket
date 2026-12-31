@@ -17,6 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+* `chunk` now raises an error for a size of `0` instead of panicking
+  ([#1584](https://github.com/stjude-rust-labs/sprocket/pull/1584)).
 * Evaluating a task no longer panics when an optional `env` declaration (e.g. `env String? x`) has
   no value; the environment variable is now left unset
   ([#1547](https://github.com/stjude-rust-labs/sprocket/pull/1547)).
