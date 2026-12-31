@@ -33,10 +33,12 @@ fn chunk(context: CallContext<'_>) -> Result<Value, Diagnostic> {
         .as_integer()
         .expect("argument should be an integer");
 
-    if size < 0 {
+    // `slice::chunks` panics on a size of zero, and the spec requires an error
+    // for any size that is not positive.
+    if size <= 0 {
         return Err(function_call_failed(
             FUNCTION_NAME,
-            "chunk size cannot be negative",
+            "chunk size must be greater than zero",
             context.arguments[1].span,
         ));
     }
@@ -204,7 +206,23 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             diagnostic.message(),
-            "call to function `chunk` failed: chunk size cannot be negative"
+            "call to function `chunk` failed: chunk size must be greater than zero"
+        );
+
+        let diagnostic = eval_v1_expr(&env, V1::Two, "chunk([1, 2, 3], 0)")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "call to function `chunk` failed: chunk size must be greater than zero"
+        );
+
+        let diagnostic = eval_v1_expr(&env, V1::Two, "chunk([], 0)")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            diagnostic.message(),
+            "call to function `chunk` failed: chunk size must be greater than zero"
         );
     }
 }
