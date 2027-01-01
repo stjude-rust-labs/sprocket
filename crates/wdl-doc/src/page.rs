@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use maud::Markup;
-use maud::Render;
+use maud::Html;
+use maud::ToHtml;
 use maud::html;
 
 /// How a [`DeclarationHero`] title should be rendered.
@@ -36,30 +36,30 @@ pub(crate) struct DeclarationHero<'a> {
     /// How the title is rendered (code literal vs. plain text).
     title_kind: TitleKind,
     /// The rendered summary shown beneath the title.
-    summary: Markup,
+    summary: Html,
     /// The workspace-relative path to the source WDL document, if any.
     source_path: Option<&'a Path>,
     /// Badges rendered alongside the title.
-    badges: Vec<Markup>,
+    badges: Vec<Html>,
 }
 
 impl<'a> DeclarationHero<'a> {
     /// Create a new hero for a declaration of the given `kind` and `name`.
     ///
     /// The `summary` is rendered immediately and may be any [`Render`] value,
-    /// such as a plain string or previously rendered [`Markup`].
+    /// such as a plain string or previously rendered [`Html`].
     ///
     /// The title defaults to [`TitleKind::Identifier`], rendering `name` as a
     /// code literal; call [`DeclarationHero::title_kind`] to override this for
     /// friendly display names.
-    pub(crate) fn new(kind: &'a str, name: &'a str, summary: impl Render) -> Self {
+    pub(crate) fn new(kind: &'a str, name: &'a str, summary: impl ToHtml) -> Self {
         Self {
             kind,
             kind_class: None,
             pagefind_type: None,
             name,
             title_kind: TitleKind::default(),
-            summary: summary.render(),
+            summary: summary.to_html(),
             source_path: None,
             badges: Vec::new(),
         }
@@ -93,13 +93,13 @@ impl<'a> DeclarationHero<'a> {
     }
 
     /// Append a badge to be rendered alongside the title.
-    pub(crate) fn badge(mut self, badge: Markup) -> Self {
+    pub(crate) fn badge(mut self, badge: Html) -> Self {
         self.badges.push(badge);
         self
     }
 
     /// Render the hero as HTML.
-    pub(crate) fn render(&self, assets: &Path) -> Markup {
+    pub(crate) fn render(&self, assets: &Path) -> Html {
         let kind_class = match self.kind_class {
             Some(class) => format!("declaration-hero__kind {class}"),
             None => "declaration-hero__kind".to_string(),

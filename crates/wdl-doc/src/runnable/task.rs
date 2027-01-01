@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use maud::Markup;
+use maud::Html;
 use maud::html;
 use wdl_ast::AstNode;
 use wdl_ast::AstToken;
@@ -101,12 +101,12 @@ impl Task {
     ///
     /// This will render all metadata key-value pairs except for `description`
     /// and `outputs`.
-    pub fn render_meta(&self, _assets: &Path) -> Option<Markup> {
+    pub fn render_meta(&self, _assets: &Path) -> Option<Html> {
         self.meta().render_remaining(&[DESCRIPTION_KEY, "outputs"])
     }
 
     /// Render the runtime section of the task as HTML.
-    pub fn render_runtime_section(&self) -> Markup {
+    pub fn render_runtime_section(&self) -> Html {
         match &self.runtime_section {
             Some(runtime_section) => {
                 let rows = runtime_section
@@ -137,7 +137,7 @@ impl Task {
                                 div class="main__grid-header-cell" { "Attribute" }
                                 div class="main__grid-header-cell" { "Value" }
                                 div class="main__grid-header-separator" {}
-                                (PreEscaped(rows))
+                                (Html::from_already_escaped(rows.to_string()))
                             }
                         }
                     }
@@ -150,7 +150,7 @@ impl Task {
     }
 
     /// Render the command section of the task as HTML.
-    pub fn render_command_section(&self) -> Markup {
+    pub fn render_command_section(&self) -> Html {
         match &self.command_section {
             Some(command_section) => {
                 html! {
@@ -174,7 +174,7 @@ impl Task {
         assets: &Path,
         links: &PageLinkIndex,
         page_dir: &Path,
-    ) -> (Markup, PageSections) {
+    ) -> (Html, PageSections) {
         let mut headers = PageSections::default();
 
         let (input_markup, inner_headers) = self.render_inputs(assets, links, page_dir);
