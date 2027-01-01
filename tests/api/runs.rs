@@ -2180,6 +2180,7 @@ workflow test {
             inputs: json!({"test.name": "World"}).as_object().unwrap().clone(),
             target: None,
             index_on: None,
+            no_call_cache: false,
             rx: tx,
         })
         .await

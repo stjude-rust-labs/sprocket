@@ -989,7 +989,6 @@ impl<'a> State<'a> {
             decl_ty.is_optional(),
             &mut value,
             self.evaluator
-                .engine()
                 .call_cache()
                 .map(|c| !c.is_input_excluded(name.text()))
                 .unwrap_or(true),
@@ -2050,7 +2049,7 @@ impl Evaluator {
             state.localize_inputs(id).await?;
 
             // Calculate the cache key
-            let mut key = if let Some(cache) = self.engine().call_cache() {
+            let mut key = if let Some(cache) = self.call_cache() {
                 if hints::cacheable(&inputs, &hints, self.engine().config()) {
                     // The configured default container is only part of the
                     // cache key when the task has no `container` requirement of
@@ -2135,7 +2134,6 @@ impl Evaluator {
                 && !bypass_cache
             {
                 match self
-                    .engine()
                     .call_cache()
                     .expect("should have cache")
                     .get(cache_key, self.digests(), self.cancellation().first())
@@ -2326,7 +2324,6 @@ impl Evaluator {
                 && !matches!(outcome, Err(OutputsFailure::Validation(_)))
             {
                 match self
-                    .engine()
                     .call_cache()
                     .expect("should have cache")
                     .put(

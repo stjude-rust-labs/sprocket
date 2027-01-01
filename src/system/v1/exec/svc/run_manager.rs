@@ -210,6 +210,7 @@ impl RunManagerSvc {
                     inputs,
                     target,
                     index_on,
+                    no_call_cache,
                     rx,
                 } => {
                     trace!(
@@ -217,6 +218,7 @@ impl RunManagerSvc {
                         ?inputs,
                         ?target,
                         ?index_on,
+                        no_call_cache,
                         "received `Submit` command"
                     );
 
@@ -246,7 +248,7 @@ impl RunManagerSvc {
                     drop(session);
 
                     let result = self
-                        .submit_run(session_id, source, inputs, target, index_on)
+                        .submit_run(session_id, source, inputs, target, index_on, no_call_cache)
                         .await;
                     let _ = rx.send(result);
                 }
@@ -369,6 +371,7 @@ impl RunManagerSvc {
         inputs: JsonObject,
         target: Option<String>,
         index_on: Option<IndexPath>,
+        no_call_cache: bool,
     ) -> Result<SubmitResponse, SubmitRunError> {
         let state = self.shutdown.state();
         if state != CancellationContextState::NotCanceled {
@@ -415,6 +418,7 @@ impl RunManagerSvc {
             .report_mode(self.report_mode)
             .colorize(self.colorize)
             .image_overrides(self.image_overrides.clone())
+            .no_call_cache(no_call_cache)
             .build();
 
         let semaphore = self.semaphore.clone();
@@ -645,6 +649,7 @@ mod tests {
                 Default::default(),
                 None,
                 None,
+                false,
             )
             .await
             .expect("failed to submit run");
@@ -943,6 +948,7 @@ mod tests {
                 Default::default(),
                 Some("wait".into()),
                 None,
+                false,
             )
             .await;
 
@@ -977,6 +983,7 @@ mod tests {
                 Default::default(),
                 Some("wait".into()),
                 None,
+                false,
             )
             .await
             .expect("failed to submit run");
@@ -1010,6 +1017,7 @@ mod tests {
                 Default::default(),
                 Some("wait".into()),
                 None,
+                false,
             )
             .await
             .expect("failed to submit run");
@@ -1021,6 +1029,7 @@ mod tests {
                 Default::default(),
                 Some("wait".into()),
                 None,
+                false,
             )
             .await
             .expect("failed to submit run");
@@ -1079,6 +1088,7 @@ mod tests {
                 Default::default(),
                 Some("wait".into()),
                 None,
+                false,
             )
             .await
             .expect("failed to submit run");
@@ -1120,6 +1130,7 @@ mod tests {
             inputs: Default::default(),
             target: Some("wait".into()),
             index_on: None,
+            no_call_cache: false,
             rx: rx_tx,
         })
         .await

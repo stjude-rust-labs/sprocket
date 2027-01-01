@@ -1194,6 +1194,7 @@ pub async fn run(
         &run_dir,
         &base_dir,
         args.index_on.as_ref(),
+        args.no_call_cache,
     ));
 
     loop {

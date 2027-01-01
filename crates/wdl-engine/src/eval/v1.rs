@@ -39,6 +39,7 @@ use crate::EvaluationHttpClient;
 use crate::INITIAL_EXPECTED_NAMES;
 use crate::PrimitiveValue;
 use crate::Value;
+use crate::cache::CallCache;
 use crate::diagnostics::unknown_enum;
 use crate::diagnostics::unknown_enum_choice;
 use crate::digest::DigestCalculator;
@@ -97,6 +98,8 @@ struct EvaluatorInner {
     ///
     /// See [`ContainerImageOverrides`].
     image_overrides: Arc<ContainerImageOverrides>,
+    /// Whether call caching is enabled for this evaluator.
+    call_cache_enabled: bool,
 }
 
 /// Represents a WDL 1.x evaluator.
@@ -122,6 +125,7 @@ impl Evaluator {
         events: Events,
         cancellation: CancellationContext,
         image_overrides: ContainerImageOverrides,
+        call_cache_enabled: bool,
     ) -> Self {
         let http_client = EvaluationHttpClient::new(engine, &events);
 
@@ -150,6 +154,7 @@ impl Evaluator {
                 )),
                 digests,
                 image_overrides: Arc::new(image_overrides),
+                call_cache_enabled,
             }
             .into(),
         )
@@ -163,6 +168,15 @@ impl Evaluator {
     /// Gets the [`Engine`] associated with the evaluator.
     fn engine(&self) -> &Engine {
         &self.0.engine
+    }
+
+    /// Gets the [`CallCache`] for this evaluator, or `None` if call caching is disabled.
+    fn call_cache(&self) -> Option<&CallCache> {
+        if self.0.call_cache_enabled {
+            self.0.engine.call_cache()
+        } else {
+            None
+        }
     }
 
     /// Gets the [`EvaluationHttpClient`] associated with the evaluator.

@@ -52,6 +52,10 @@ pub struct SubmitRunRequest {
     #[serde(default)]
     #[schema(example = "an/index/path")]
     pub index_on: Option<String>,
+
+    /// When `true`, the run skips both reading from and writing to the cache.
+    #[serde(default)]
+    pub no_call_cache: bool,
 }
 
 /// Query parameters for listing runs.
@@ -247,6 +251,7 @@ pub async fn submit_run(
         inputs,
         target: request.target,
         index_on,
+        no_call_cache: request.no_call_cache,
         rx,
     })
     .await?;
@@ -420,6 +425,7 @@ mod tests {
             inputs: Value::Array(Vec::new()),
             target: None,
             index_on: None,
+            no_call_cache: false,
         };
 
         let error = submit_run(State(app_state().await), Json(request))
