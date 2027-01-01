@@ -48,6 +48,8 @@ pub enum RunManagerCmd {
         target: Option<String>,
         /// Optional index path to index the run outputs under.
         index_on: Option<IndexPath>,
+        /// Whether to disable the call cache for this run.
+        no_call_cache: bool,
         /// Channel to send the response back.
         rx: oneshot::Sender<Result<SubmitResponse, super::SubmitRunError>>,
     },

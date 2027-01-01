@@ -62,6 +62,10 @@ pub struct SubmitRunRequestArgs {
     /// regenerating it before submission.
     #[clap(long)]
     locked: bool,
+
+    /// Disables the use of the cache for this run.
+    #[clap(long)]
+    no_cache: bool,
 }
 
 /// Arguments for the `submit` subcommand.
@@ -140,6 +144,7 @@ pub async fn submit(args: Args, config: Config, output: CommandOutput) -> Comman
         inputs: target_json_inputs,
         target: args.run_request_args.target,
         index_on: args.run_request_args.index_on.map(|path| path.to_string()),
+        no_call_cache: args.run_request_args.no_cache,
     };
 
     let submit_response: serde_json::Value = send_json(
@@ -271,6 +276,7 @@ command <<<>>>
                     index_on: None,
                     target: Some("my_task".to_string()),
                     locked: false,
+                    no_cache: false,
                 },
             },
             config,
@@ -341,6 +347,7 @@ command <<<>>>
                     index_on: None,
                     target: Some("my_task".to_string()),
                     locked: false,
+                    no_cache: false,
                 },
             },
             Config::default(),
@@ -380,6 +387,7 @@ command <<<>>>
                     index_on: None,
                     target: Some("my_task".to_string()),
                     locked: false,
+                    no_cache: false,
                 },
             },
             Config::default(),

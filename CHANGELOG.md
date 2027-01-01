@@ -12,6 +12,9 @@ Rust library do not; executable compatibility is defined by the
 
 ### Added
 
+* Added `--no-cache` to `sprocket dev server submit` (and `no_call_cache` on `POST /api/v1/runs`)
+  to skip reading from and writing to the call cache for a single run
+  ([#1129](https://github.com/stjude-rust-labs/sprocket/issues/1129)).
 * Record the execution host(s) of LSF and Slurm task attempts; reported as `hosts` in the tasks and
   run-metrics APIs, local `metrics.json`, and `sprocket server metrics`
   ([#1496](https://github.com/stjude-rust-labs/sprocket/pull/1496)).

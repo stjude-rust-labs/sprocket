@@ -140,7 +140,18 @@ impl Engine {
         cancellation: CancellationContext,
         image_overrides: ContainerImageOverrides,
     ) -> v1::Evaluator {
-        v1::Evaluator::new(self, events, cancellation, image_overrides)
+        v1::Evaluator::new(self, events, cancellation, image_overrides, true)
+    }
+
+    /// Creates a new WDL 1.x evaluator with call caching turned off for just
+    /// this run, even if the engine has caching enabled.
+    pub fn create_v1_evaluator_without_call_cache(
+        &self,
+        events: Events,
+        cancellation: CancellationContext,
+        image_overrides: ContainerImageOverrides,
+    ) -> v1::Evaluator {
+        v1::Evaluator::new(self, events, cancellation, image_overrides, false)
     }
 
     /// Gets the configuration associated with the engine.

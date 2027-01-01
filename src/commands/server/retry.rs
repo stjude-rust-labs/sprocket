@@ -148,6 +148,7 @@ pub async fn retry(args: Args, config: Config, output: CommandOutput) -> Command
         inputs: JsonValue::Object(merged_inputs),
         target: effective_target,
         index_on: args.index_on.map(|path| path.to_string()),
+        no_call_cache: false,
     };
 
     let submit_response: JsonValue = send_json(

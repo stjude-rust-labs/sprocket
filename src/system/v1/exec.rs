@@ -403,6 +403,9 @@ pub struct RunnableExecutor {
     colorize: bool,
     /// See [`Evaluator`].image_overrides.
     image_overrides: ContainerImageOverrides,
+    /// Whether to disable the call cache for this run.
+    #[builder(default)]
+    no_call_cache: bool,
 }
 
 impl RunnableExecutor {
@@ -643,6 +646,7 @@ impl RunnableExecutor {
             &run_dir,
             &base_dir,
             self.index_on.as_ref(),
+            self.no_call_cache,
         )
         .await
         {
@@ -835,6 +839,7 @@ async fn execute_workflow_target(
     inputs: Inputs,
     run_dir: &RunDirectory,
     base_dir: &EvaluationPath,
+    no_call_cache: bool,
 ) -> Result<Option<Outputs>, EvaluationError> {
     // Write inputs to file
     let inputs_file = run_dir.inputs_file();
@@ -869,7 +874,11 @@ async fn execute_workflow_target(
         .await
         .context("failed to resolve input paths")?;
 
-    let evaluator = engine.create_v1_evaluator(events, cancellation, image_overrides);
+    let evaluator = if no_call_cache {
+        engine.create_v1_evaluator_without_call_cache(events, cancellation, image_overrides)
+    } else {
+        engine.create_v1_evaluator(events, cancellation, image_overrides)
+    };
 
     match evaluator
         .evaluate_workflow(document, workflow_name, inputs, run_dir.root())
@@ -903,6 +912,7 @@ async fn execute_task_target(
     inputs: Inputs,
     run_dir: &RunDirectory,
     base_dir: &EvaluationPath,
+    no_call_cache: bool,
 ) -> Result<Option<Outputs>, EvaluationError> {
     let task = document
         .local_task_by_name(target.name())
@@ -932,7 +942,11 @@ async fn execute_task_target(
         .await
         .context("failed to resolve input paths")?;
 
-    let evaluator = engine.create_v1_evaluator(events, cancellation, image_overrides);
+    let evaluator = if no_call_cache {
+        engine.create_v1_evaluator_without_call_cache(events, cancellation, image_overrides)
+    } else {
+        engine.create_v1_evaluator(events, cancellation, image_overrides)
+    };
     let evaluated_task = match evaluator
         .evaluate_task(document, task, inputs, run_dir.root())
         .await
@@ -970,6 +984,7 @@ async fn execute_task_target(
 ///   resolved. For the server, this is typically the server's working
 ///   directory. For the CLI, paths should already be absolute.
 /// * `index_on` - The index path to index the run outputs under, if provided.
+/// * `no_call_cache` - Whether to disable use of the call cache for this run.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_target(
     db: Arc<dyn Database>,
@@ -984,6 +999,7 @@ pub async fn execute_target(
     run_dir: &RunDirectory,
     base_dir: &EvaluationPath,
     index_on: Option<&IndexPath>,
+    no_call_cache: bool,
 ) -> Result<(), EvaluationError> {
     let cancellation_status = cancellation.clone();
     // Retry lock errors so temporary contention does not prevent execution.
@@ -1018,6 +1034,7 @@ pub async fn execute_target(
                     inputs,
                     run_dir,
                     base_dir,
+                    no_call_cache,
                 )
                 .await
             }
@@ -1034,6 +1051,7 @@ pub async fn execute_target(
                     inputs,
                     run_dir,
                     base_dir,
+                    no_call_cache,
                 )
                 .await
             }
